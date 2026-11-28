@@ -288,6 +288,7 @@ class SettingsRepository(
                 val internalized =
                     if (isFreeSlot) {
                         config.copy(
+                            displayName = appContext.getString(R.string.preset_siliconflow_free),
                             baseUrl = SiliconFlowFreeModels.BASE_URL,
                             models = SiliconFlowFreeModels.MODELS,
                             allowMissingApiKey = true,

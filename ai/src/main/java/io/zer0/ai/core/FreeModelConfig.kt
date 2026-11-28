@@ -6,18 +6,17 @@ import java.io.File
  * 免费模型配置（对外门面）。
  *
  * 用户未填 API Key 时，免费档使用**服务端不定期轮换**的接口地址、密钥与模型。
- * 客户端不再把某一家供应商写死为唯一真源：每次取用都经 [FreeModelConfigSource]
- * 按「服务端派发 → 本地缓存 → 内置默认」三层解析。
+ * 客户端从 [FreeModelConfigSource] 读取远端配置或本地缓存。内置默认值不含密钥，
+ * 因此首次离线且无缓存时免费模型不可调用。
  *
  * 策略：
  *  - 只有 [FREE_PROVIDER_ID]（或历史上迁移过来的免费槽）允许使用内置免费额度；
  *  - 用户一旦填了自己的 key，就完全走用户 key，免费派发不再生效；
- *  - 派发失败静默回退，不阻塞对话（但回退原因会记日志，不含密钥）。
+ *  - 派发失败保留最后一次可用缓存；缓存也不存在时返回无密钥默认值。
  *
  * 工程说明：
  *  - 本对象放在 ai 模块，因为 [OpenAIProvider] 需要直接解析 key；ai 不依赖 app。
- *  - 内置默认值里的密钥是**服务端下发的轮换凭据**，属于免费档可用性数据，
- *    不是用户资产；仍不得写入日志、诊断导出或崩溃报告。
+ *  - 远端密钥只用于免费档请求，不得写入日志、诊断导出或崩溃报告。
  */
 object FreeModelConfig {
 
@@ -40,11 +39,6 @@ object FreeModelConfig {
         "preset_siliconflow_free_legacy",
     )
 
-    /**
-     * 内置默认配置 —— 完全离线、派发端点不可达时的最后兜底。
-     *
-     * 这里的值是**本轮轮换到的有效凭据**；下一轮由服务端派发覆盖，不需要发版。
-     */
     /**
      * 内置默认配置 —— **只保留端点与模型形态，不含任何密钥**。
      *
@@ -105,9 +99,9 @@ object FreeModelConfig {
     fun current(): FreeModelRemoteConfig = source.current()
 
     /**
-     * 向服务端拉取最新配置（失败静默回退）。
+     * 向服务端拉取最新配置；失败时保留已缓存配置。
      *
-     * 调用时机：请求前（由 Provider 侧节流），或 app 启动/回到前台。
+     * 应用启动时主动刷新；调用方可使用 [force] 跳过进程内节流。
      */
     fun refresh(force: Boolean = false): FreeModelConfigSource.FetchOutcome = source.refresh(force)
 
