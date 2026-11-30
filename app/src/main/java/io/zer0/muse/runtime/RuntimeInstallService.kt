@@ -104,7 +104,7 @@ class RuntimeInstallService : Service() {
         return when (intent?.action) {
             ACTION_INSTALL_REVISION -> {
                 val revision = intent.getStringExtra(EXTRA_REVISION)
-                revision?.takeIf(String::isNotBlank)?.let(manager::installSelected)
+                revision?.takeIf(String::isNotBlank)?.let { manager.installSelected(id, it) }
                     ?: Result.failure(IllegalArgumentException("没有选择运行环境版本"))
             }
             ACTION_INSTALL_LOCAL -> {

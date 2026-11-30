@@ -106,6 +106,8 @@
     <string name="settings_provider_messages_path">메시지 경로</string>
     <string name="settings_provider_models_path">모델 경로</string>
     <string name="settings_provider_refresh_models">업스트림 모델 새로 고침</string>
+    <string name="settings_provider_free_model_refreshed">무료 모델이 %1$s(으)로 업데이트되었습니다</string>
+    <string name="settings_provider_free_model_refresh_failed">무료 모델 새로고침 실패: %1$s</string>
     <string name="settings_provider_edit_model_abilities">모델 능력 편집</string>
     <string name="settings_provider_ability_tools">도구 호출</string>
     <string name="settings_provider_ability_reasoning">추리</string>
@@ -242,40 +244,16 @@
     <string name="settings_mcp_no_messages">(메시지 없음)</string>
 
     <!-- ==================== WebServer Settings ==================== -->
-    <string name="settings_web_title">웹 서버</string>
-    <string name="settings_web_desc">브라우저를 통해 세션에 원격으로 액세스하려면 앱에서 내장형 웹 서버를 시작하세요(동일한 LAN 필요).</string>
-    <string name="settings_web_security_hint">보안 팁</string>
-    <string name="settings_web_access_warning">동일한 Wi-Fi에 있는 다른 사용자는 다음 주소 + PIN을 통해 액세스할 수 있습니다.</string>
-    <string name="settings_web_address_pin">주소: %1$s PIN: %2$s</string>
-    <string name="settings_web_pin_hint">PIN은 최초 웹 액세스 확인에만 사용됩니다.</string>
-    <string name="settings_web_enable">웹 서버 활성화</string>
-    <string name="settings_web_allow_lan">LAN 액세스 허용</string>
-    <string name="settings_web_https">HTTPS 사용</string>
-    <string name="settings_web_https_fingerprint">인증서 지문 (SHA-256)</string>
-    <string name="settings_web_port">포트</string>
-    <string name="settings_web_port_subtitle">%1$d (적용하려면 앱을 다시 시작하세요)</string>
-    <string name="settings_web_password">로그인 비밀번호</string>
-    <string name="settings_web_password_not_set">설정되지 않음</string>
-    <string name="settings_web_regenerate_password">비밀번호 재생성</string>
-    <string name="settings_web_new_password">새 비밀번호: %1$s</string>
-    <string name="settings_web_pin">웹 액세스 PIN</string>
     <string name="settings_web_pin_not_set">설정되지 않음(활성화되면 자동 생성됨)</string>
     <string name="settings_web_copy_pin">PIN 복사</string>
     <string name="settings_web_pin_copied">PIN 복사됨: %1$s</string>
     <string name="settings_web_regenerate_pin">PIN 재생성</string>
-    <string name="settings_web_new_pin">새 PIN: %1$s (적용하려면 앱을 다시 시작하세요)</string>
     <string name="settings_web_access_address">접속 주소</string>
     <string name="settings_web_not_running">서비스가 실행 중이 아니므로 주소를 사용할 수 없습니다</string>
     <string name="settings_web_copy_address">주소 복사</string>
     <string name="settings_web_address_copied">복사됨: %1$s</string>
-    <string name="settings_web_edit_port">포트 편집</string>
-    <string name="settings_web_port_number">포트 번호(1024-65535)</string>
-    <string name="settings_web_port_hint">8080/3000과 같은 일반적인 포트를 피하세요.</string>
-    <string name="settings_web_port_invalid">잘못된 포트(1024-65535)</string>
-    <string name="settings_web_port_updated">포트가 업데이트되었습니다. 적용하려면 앱을 다시 시작하세요.</string>
     <string name="settings_web_failed">실패: %1$s</string>
     <string name="settings_web_status_running">서비스 실행 중, 포트 %1$d</string>
-    <string name="settings_web_status_stopped">서비스가 실행 중이 아닙니다</string>
     <string name="settings_web_status_failed">서비스 시작 실패: %1$s</string>
 
     <!-- ==================== Chat Settings ==================== -->
@@ -393,18 +371,18 @@
     <string name="settings_chat_background_failed">이미지 처리에 실패했습니다. 다른 이미지로 시도하세요</string>
     <string name="cloud_backup_restore_failed_title">복원 실패</string>
     <string name="cloud_backup_restore_failed_desc">클라우드에서 데이터를 복원하지 못했습니다. 네트워크 연결과 클라우드 설정을 확인한 후 다시 시도하세요.</string>
-    <string name="settings_backup_log_title">최근 백업 기록</string>
+    <string name="settings_backup_log_title">로컬 데이터베이스 스냅샷</string>
     <string name="settings_backup_log_empty">백업 기록이 없습니다</string>
     <string name="settings_backup_log_success">성공</string>
     <string name="settings_backup_log_failed">실패</string>
     <string name="audit_log_category_agent">에이전트 실행</string>
     <string name="settings_backup_import_password_hint">백업 비밀번호(복호화에 필요한 경우)</string>
     <string name="cloud_backup_provider_secrets_require_password">공급자 키를 업로드하기 전에 백업 비밀번호를 설정하세요.</string>
-    <string name="settings_backup_log_restore_hint">클릭하여 복원(대화/메시지/메모리 전체) · %1$s</string>
+    <string name="settings_backup_log_restore_hint">스냅샷에 포함된 데이터베이스와 설정 복원 · %1$s</string>
     <string name="settings_backup_overwrite_confirm">선택한 백업이 현재의 모든 대화, 메시지, 메모리, 경험 데이터를 덮어씁니다(복원 전에 보호 복사본이 자동 생성됨). 계속할까요?</string>
     <string name="settings_backup_overwrite_confirm_action">계속</string>
     <string name="settings_backup_password_unavailable">백업 비밀번호가 만료되었습니다. 업로드 전에 새 백업 비밀번호를 설정하세요.</string>
-    <string name="settings_backup_restore_auto_confirm">선택한 자동 백업이 모든 대화, 메시지, 메모리, 경험 데이터를 덮어씁니다. 복원 전에 현재 데이터의 보호 복사본이 자동 생성되며 실패 시 자동으로 되돌릴 수 있습니다. 계속할까요?</string>
+    <string name="settings_backup_restore_auto_confirm">스냅샷에 포함된 데이터베이스와 설정이 기기의 해당 데이터를 덮어씁니다. 이전 스냅샷에는 일부 데이터베이스만 포함될 수 있습니다. 아바타 등 첨부 파일은 기기의 파일을 계속 사용합니다.</string>
     <string name="settings_backup_restore_auto_confirm_action">복원</string>
     <string name="settings_backup_restore_auto_confirm_title">자동 백업에서 복원할까요?</string>
     <string name="settings_backup_restore_auto_done">복원 완료: 대화 %1$d개, 메시지 %2$d개</string>

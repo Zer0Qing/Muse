@@ -195,6 +195,7 @@ class BotResultApplierTest {
 
         assertFalse("只返回文字不算完成", outcome.applied)
         assertTrue(targets.isEmpty())
+        assertTrue(repo.getTask(task.taskId)?.status != BotTaskStatus.SUCCEEDED)
     }
 
     @Test
@@ -216,6 +217,7 @@ class BotResultApplierTest {
 
         assertFalse(outcome.applied)
         assertTrue("要说明为什么没应用", outcome.blockedReason.contains("没有写入能力"))
+        assertEquals(BotTaskStatus.NEEDS_USER, repo.getTask(task.taskId)?.status)
         assertTrue("候选要留着，等用户手动处理", staging.read(stagedId) != null)
     }
 

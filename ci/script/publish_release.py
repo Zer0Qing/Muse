@@ -29,6 +29,9 @@ import sys
 import time
 from pathlib import Path
 
+from build_release_candidate import ABIS, DB, git, verify as verify_candidate
+from validate_release_manifest import validate_manifest
+
 MAX_UPLOAD_RETRIES = 3
 BACKOFF_BASE_SECONDS = 2
 
@@ -133,6 +136,17 @@ def verify_remote(tag: str, local_assets: list[Path]) -> None:
     print(f"[核对] 远端资产 {len(local_assets)} 项名称、大小和 SHA-256 全部一致")
 
 
+def verify_remote_tag(tag: str, commit: str) -> None:
+    ref = f"refs/tags/{tag}"
+    peeled = ref + "^{}"
+    refs = dict(
+        (name, digest)
+        for digest, name in (line.split() for line in git("ls-remote", "origin", ref, peeled).splitlines())
+    )
+    if refs.get(peeled, refs.get(ref)) != commit:
+        raise RuntimeError("远端发布标签与候选提交不一致。")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True, help="如 v1.0.76")
@@ -150,6 +164,23 @@ def main() -> int:
     print(f"[发布] tag={args.tag}, 资产 {len(local_assets)} 项: {[a.name for a in local_assets]}")
 
     try:
+        expected_apks = [f"Muse_{args.tag}_{abi}.apk" for abi in ABIS]
+        by_name = {asset.name: asset for asset in local_assets}
+        if len(by_name) != len(local_assets) or set(by_name) != {*expected_apks, "manifest.json"}:
+            raise RuntimeError("发布必须提供三个正式 APK 和一份 manifest.json，且每个资产只出现一次。")
+        manifest = by_name["manifest.json"]
+        apks = [by_name[name] for name in expected_apks]
+        commit = git("rev-parse", "--verify", f"refs/tags/{args.tag}^{{commit}}")
+        if git("rev-parse", "HEAD") != commit or git("diff", "HEAD", "--", DB.as_posix()):
+            raise RuntimeError("发布时需处于标签对应的源码基线。")
+        errors = validate_manifest(manifest, apks, DB, args.tag, commit)
+        if errors:
+            raise RuntimeError("\n".join(errors))
+        if os.environ.get("GITHUB_ACTIONS") != "true":
+            if any(apk.parent.resolve() != manifest.parent.resolve() for apk in apks):
+                raise RuntimeError("本地发布需从同一个已归档的候选目录读取三个 APK 和 manifest。")
+            verify_candidate(args.tag, manifest.parent)
+        verify_remote_tag(args.tag, commit)
         create_or_reuse_release(args.tag, args.body_file)
         remote_assets = {asset["name"]: asset for asset in fetch_remote_assets(args.tag)}
         for asset in local_assets:
@@ -157,7 +188,7 @@ def main() -> int:
             # 让同一轮执行中的重复路径也能看到刚上传的资产状态。
             remote_assets.pop(asset.name, None)
         verify_remote(args.tag, local_assets)
-    except RuntimeError as e:
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, RuntimeError) as e:
         print(f"FAIL: {e}")
         return 1
     print(f"PASS: Release {args.tag} 发布完成且已核对")

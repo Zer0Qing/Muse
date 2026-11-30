@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="structured_card_progress">%2$s개 중 %1$s개 완료</string>
+    <string name="structured_card_save_failed">변경사항을 저장하지 못했습니다. 다시 시도해 주세요.</string>
+    <string name="structured_card_unavailable">이 카드를 표시할 수 없습니다.</string>
+</resources>

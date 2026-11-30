@@ -49,7 +49,7 @@ class SideEffectClassificationTest {
 
     @Test
     fun `registry is optional so pure JVM tests still run`() {
-        assertTrue(scheduler.contains("toolRegistryRef: io.zer0.muse.tools.ToolRegistry? = null"))
+        assertTrue(scheduler.contains("val toolRegistry: io.zer0.muse.tools.ToolRegistry? = null"))
     }
 
     @Test

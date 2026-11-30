@@ -68,7 +68,7 @@ class StepRecordingWiringTest {
     fun `step index is per-run not global`() {
         assertTrue(
             "两个 run 并行时各自计数，不能互相干扰",
-            scheduler.contains("var stepCounter = 0"),
+            scheduler.contains("var stepCounter: Int = 0"),
         )
     }
 

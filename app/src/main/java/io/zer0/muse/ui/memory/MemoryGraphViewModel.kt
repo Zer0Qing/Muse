@@ -14,6 +14,9 @@ import io.zer0.memory.runtime.FactPinResult
 import io.zer0.memory.runtime.MemoryScopeKey
 import io.zer0.memory.runtime.MemoryUseCases
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,6 +53,8 @@ class MemoryGraphViewModel(
         val clusters: List<MemoryGraphCluster> = emptyList(),
         val isLoading: Boolean = false,
         val error: String? = null,
+        val scope: String? = null,
+        val spaceId: String? = null,
     )
 
     private fun storeForScope(scope: String?): FactStore = if (scope.isNullOrBlank() || scope == "main") {
@@ -66,10 +71,16 @@ class MemoryGraphViewModel(
 
     private val _state = MutableStateFlow(GraphState(isLoading = true))
     val state: StateFlow<GraphState> = _state.asStateFlow()
+    private var loadJob: Job? = null
+
+    private fun reloadCurrentScope(scope: String?, spaceId: String) {
+        if (_state.value.scope == scope && _state.value.spaceId == spaceId) load(scope, spaceId)
+    }
 
     fun load(scope: String?, spaceId: String) {
-        _state.value = _state.value.copy(isLoading = true, error = null)
-        viewModelScope.launch {
+        loadJob?.cancel()
+        _state.value = GraphState(isLoading = true, scope = scope, spaceId = spaceId)
+        loadJob = viewModelScope.launch {
             try {
                 val scopedStore = storeForScope(scope)
                 val scopedLinks = linksForScope(scope)
@@ -109,11 +120,13 @@ class MemoryGraphViewModel(
                 }
                 // 阶段 4: 自动聚类(按 category 初步分组)
                 val clusters = generateClusters(nodes)
-                _state.value = GraphState(nodes = nodes, edges = edges, clusters = clusters, isLoading = false)
+                currentCoroutineContext().ensureActive()
+                _state.value = GraphState(nodes = nodes, edges = edges, clusters = clusters, scope = scope, spaceId = spaceId)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.value = GraphState(isLoading = false, error = e.message ?: "load failed")
+                currentCoroutineContext().ensureActive()
+                _state.value = GraphState(error = e.message ?: "load failed", scope = scope, spaceId = spaceId)
             }
         }
     }
@@ -131,7 +144,7 @@ class MemoryGraphViewModel(
     fun deleteNode(factId: Long, scope: String?, spaceId: String) {
         viewModelScope.launch {
             val deleted = withContext(Dispatchers.IO) { deleteFactScoped(factId, scope, spaceId) }
-            if (deleted) load(scope, spaceId)
+            if (deleted) reloadCurrentScope(scope, spaceId)
         }
     }
 
@@ -139,7 +152,7 @@ class MemoryGraphViewModel(
     private suspend fun deleteFactScoped(factId: Long, scope: String?, spaceId: String): Boolean {
         val store = storeForScope(scope)
         val fact = store.getById(factId)
-        when {
+        return when {
             fact == null -> false
             fact.spaceId != spaceId -> false
             scope != null && fact.scope != scope -> false
@@ -172,16 +185,17 @@ class MemoryGraphViewModel(
         viewModelScope.launch {
             val saved = withContext(Dispatchers.IO) {
                 val store = storeForScope(scope)
-                val current = store.getById(factId)?.fact
+                val fact = store.getById(factId)
+                if (fact == null || fact.spaceId != spaceId || (scope != null && fact.scope != scope)) return@withContext false
+                val current = fact.fact
                 // v2.6.11: 兜底护栏 —— 传入内容若正好是现存全文的截断标题，说明调用方
                 // 拿的是显示用标题而不是全文，落库会把长事实截断，这里直接拒写。
                 val looksTruncated =
-                    current != null &&
-                        current.length > NODE_TITLE_MAX_LENGTH &&
+                    current.length > NODE_TITLE_MAX_LENGTH &&
                         newContent == current.take(NODE_TITLE_MAX_LENGTH)
                 if (looksTruncated) false else store.update(factId, newContent, scope)
             }
-            if (saved) load(scope, spaceId)
+            if (saved) reloadCurrentScope(scope, spaceId)
             onResult(saved)
         }
     }
@@ -190,7 +204,7 @@ class MemoryGraphViewModel(
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { toggleFactPin(factId, scope, spaceId) }
             // 只有确实改了事实行才动 UI —— 先翻图标再写库,失败时用户会以为已置顶。
-            if (result is FactPinResult.Changed) {
+            if (result is FactPinResult.Changed && _state.value.scope == scope && _state.value.spaceId == spaceId) {
                 _state.value = _state.value.copy(
                     nodes = _state.value.nodes.map {
                         if (it.factId == factId) it.copy(isPinned = result.pinned) else it
@@ -209,7 +223,7 @@ class MemoryGraphViewModel(
     private suspend fun toggleFactPin(factId: Long, scope: String?, spaceId: String): FactPinResult {
         val store = storeForScope(scope)
         val fact = store.getById(factId)
-        when {
+        return when {
             fact == null -> FactPinResult.Missing
             fact.scope != (scope ?: "main") || fact.spaceId != spaceId -> {
                 FactPinResult.Rejected("memory belongs to another space")
@@ -236,7 +250,7 @@ class MemoryGraphViewModel(
     fun deleteEdge(edgeId: Long, scope: String?, spaceId: String) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { linksForScope(scope).deleteById(edgeId) }
-            load(scope, spaceId)
+            reloadCurrentScope(scope, spaceId)
         }
     }
 
@@ -276,7 +290,7 @@ class MemoryGraphViewModel(
                     ),
                 )
             }
-            load(scope, spaceId)
+            reloadCurrentScope(scope, spaceId)
         }
     }
 
@@ -299,7 +313,7 @@ class MemoryGraphViewModel(
                     semanticProvider = semanticProvider,
                 )
             }
-            load(scope, spaceId)
+            reloadCurrentScope(scope, spaceId)
         }
     }
 
@@ -314,9 +328,11 @@ class MemoryGraphViewModel(
             val updated = edge.copy(weight = (edge.weight + 0.2f).coerceAtMost(1.0f))
             withContext(Dispatchers.IO) { scopedLinks.insert(updated) }
             // 局部刷新
-            _state.value = _state.value.copy(
-                edges = _state.value.edges.map { if (it.id == edgeId) it.copy(weight = updated.weight) else it },
-            )
+            if (_state.value.scope == scope && _state.value.spaceId == spaceId) {
+                _state.value = _state.value.copy(
+                    edges = _state.value.edges.map { if (it.id == edgeId) it.copy(weight = updated.weight) else it },
+                )
+            }
         }
     }
 

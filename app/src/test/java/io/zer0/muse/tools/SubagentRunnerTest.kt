@@ -403,6 +403,60 @@ class SubagentRunnerTest {
     }
 
     @Test
+    fun `one shot approval does not authorize a later call`() = runTest {
+        val chat = mockk<ChatService>(relaxed = true)
+        val registry = mockk<ToolRegistry>(relaxed = true)
+        every { registry.listTools() } returns listOf(
+            ToolRegistry.ToolDef("write_file", "写入", emptyMap(), riskLevel = ToolRiskLevel.NORMAL),
+        )
+        every { registry.listToolsAsToolDefinitions(any()) } returns listOf(ToolDefinition("write_file", "写入", "{}"))
+        every { registry.getToolRiskLevel("write_file") } returns ToolRiskLevel.NORMAL
+        coEvery { chat.completeText(any(), any(), any(), any(), any(), any(), any(), any()) } returnsMany listOf(
+            ChatCompletion(text = "", finishReason = "tool_calls", toolCalls = listOf(ToolCall("first", "write_file", "{}"))),
+            ChatCompletion(text = "", finishReason = "tool_calls", toolCalls = listOf(ToolCall("second", "write_file", "{}"))),
+            ChatCompletion(text = "完成", finishReason = "stop"),
+        )
+        coEvery { registry.executeFromJson("write_file", "{}") } returns "written"
+        val runner = SubagentRunner(chat, registry, mockThreadStore(), mockLimiter(), mockk(relaxed = true), ToolApprovalRouter())
+        var requests = 0
+
+        runner.run(SubagentRunner.Params(task = "写文件", onApprovalRequired = { _, _, _, _ ->
+            requests++
+            if (requests == 1) SubagentRunner.ApprovalRequestResult.Approved("first")
+            else SubagentRunner.ApprovalRequestResult.Denied("拒绝")
+        }))
+
+        assertEquals(2, requests)
+        coVerify(exactly = 1) { registry.executeFromJson("write_file", "{}") }
+    }
+
+    @Test
+    fun `a policy denial added during approval prevents execution`() = runTest {
+        val chat = mockk<ChatService>(relaxed = true)
+        val registry = mockk<ToolRegistry>(relaxed = true)
+        val config = mockk<ToolConfigStore>(relaxed = true)
+        every { registry.listTools() } returns listOf(
+            ToolRegistry.ToolDef("write_file", "写入", emptyMap(), riskLevel = ToolRiskLevel.NORMAL),
+        )
+        every { registry.listToolsAsToolDefinitions(any()) } returns listOf(ToolDefinition("write_file", "写入", "{}"))
+        every { registry.getToolRiskLevel("write_file") } returns ToolRiskLevel.NORMAL
+        coEvery { config.getConfiguredPolicy("write_file") } returns null
+        coEvery { chat.completeText(any(), any(), any(), any(), any(), any(), any(), any()) } returnsMany listOf(
+            ChatCompletion(text = "", finishReason = "tool_calls", toolCalls = listOf(ToolCall("first", "write_file", "{}"))),
+            ChatCompletion(text = "完成", finishReason = "stop"),
+        )
+        val runner = SubagentRunner(chat, registry, mockThreadStore(), mockLimiter(), config, ToolApprovalRouter())
+
+        runner.run(SubagentRunner.Params(task = "写文件", onApprovalRequired = { _, _, _, _ ->
+            coEvery { config.getConfiguredPolicy("write_file") } returns ToolApprovalPolicy.ALWAYS_DENY
+            SubagentRunner.ApprovalRequestResult.Approved("first")
+        }))
+
+        coVerify(exactly = 0) { registry.executeFromJson(any(), any()) }
+        coVerify(exactly = 0) { registry.executeFromJson(any(), any(), any<ToolExecutionContext>()) }
+    }
+
+    @Test
     fun `a user denied safe tool is never run through persistent approval`() = runTest {
         val chatService = mockk<ChatService>(relaxed = true)
         val registry = mockk<ToolRegistry>(relaxed = true)

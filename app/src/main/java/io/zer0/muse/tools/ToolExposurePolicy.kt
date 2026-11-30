@@ -362,6 +362,14 @@ object ToolExposurePolicy {
                 toolNames = setOf("echo"),
             ),
             ToolFamily(
+                keywords = setOf(
+                    "对比", "比较", "清单", "勾选", "compare", "comparison", "checklist", "check list",
+                    "比較", "チェックリスト", "비교", "체크리스트", "comparar", "comparación", "lista de verificación",
+                    "comparação", "lista de tarefas", "сравн", "чек-лист",
+                ),
+                toolNames = setOf("show_card", "update_card_data"),
+            ),
+            ToolFamily(
                 keywords = setOf("通知", "卡片", "进度", "todo", "提醒我", "喊我", "渲染", "图表", "数据可视化", "可视化", "render", "chart"),
                 toolNames =
                 setOf(

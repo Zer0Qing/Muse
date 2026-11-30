@@ -3,6 +3,7 @@ package io.zer0.muse.tools
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -54,6 +55,26 @@ class PhoneContextToolTest {
         assertTrue("应报可用: $text", text.contains("可用"))
         assertTrue("要说清是真没有: $text", text.contains("确实没有"))
         assertTrue("不该再出现未接入的说法: $text", !text.contains("还没有通知历史"))
+    }
+
+    @Test
+    fun `historical sensitive notification is hidden when package is locked`() {
+        val packageName = "com.eg.android.AlipayGphone"
+        val listener = io.zer0.muse.notification.MuseNotificationListenerService
+        listener.initialize(context)
+        listener.setPackageUnlocked(packageName, false)
+        val file = java.io.File(context.filesDir, io.zer0.muse.data.notification.NotificationHistoryStore.FILE_NAME)
+        val store = io.zer0.muse.data.notification.NotificationHistoryStore(file)
+        store.append(io.zer0.muse.data.notification.NotificationHistoryStore.Entry(
+            atMillis = System.currentTimeMillis(), packageName = packageName,
+            title = "private title", text = "private content",
+        ))
+
+        val text = PhoneContextTool.execute(mapOf("sources" to "notifications"), context)
+
+        assertTrue(text.contains("[敏感通知]"))
+        assertFalse(text.contains("private title"))
+        assertFalse(text.contains("private content"))
     }
 
     @Test

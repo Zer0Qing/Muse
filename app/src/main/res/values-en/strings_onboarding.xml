@@ -20,7 +20,7 @@
     <string name="onboarding_memory_switch_subtitle">Auto-organized after each chat; turn off anytime in Settings.</string>
 
     <!-- Step 3: Configure Provider -->
-    <string name="onboarding_provider_title">Connect a brain</string>
+    <string name="onboarding_provider_title">Configure a model</string>
     <string name="onboarding_provider_subtitle">Pick a model service, enter your key and test the connection. On success, we fetch the model list and match capabilities.</string>
     <string name="onboarding_provider_caps">Capabilities matched: Vision %1$d · Reasoning %2$d · Tools %3$d</string>
     <string name="onboarding_provider_select_label">Select Provider</string>
@@ -42,7 +42,7 @@
     <string name="onboarding_model_title">Pick a main model</string>
     <string name="onboarding_model_search_label">Search models</string>
     <string name="onboarding_model_empty_title">No Provider Configured</string>
-    <string name="onboarding_model_empty_desc">You can configure a provider and select a model later in Settings.</string>
+    <string name="onboarding_model_empty_desc">You can configure a provider later in Settings.</string>
 
     <!-- Step 5: Complete -->
     <string name="onboarding_complete_title">Ready</string>
@@ -56,12 +56,13 @@
     <string name="onboarding_tutorial_tools_title">Tools &amp; Knowledge Base</string>
     <string name="onboarding_tutorial_tools_desc">Alarms, weather, document search — just ask</string>
     <string name="onboarding_tutorial_backup_title">Data Backup</string>
-    <string name="onboarding_tutorial_backup_desc">WebDAV/S3 cloud backup keeps your data safe</string>
+    <string name="onboarding_tutorial_backup_desc">Restore chats, assistants, and attachments from a backup</string>
 
     <!-- Bottom buttons -->
     <string name="onboarding_button_start">Start Setup</string>
     <string name="onboarding_button_previous">Previous</string>
     <string name="onboarding_button_next">Next</string>
+    <string name="onboarding_button_open_home">Open home</string>
     <string name="onboarding_button_finish">Start chatting</string>
     <string name="onboarding_step_progress">Step %1$d of %2$d</string>
 </resources>

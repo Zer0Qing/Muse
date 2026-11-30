@@ -51,7 +51,7 @@ class EmptyStepLedgerGuardTest {
     @Test
     fun `empty ledger is not special cased at the applier layer`() {
         // 这里不能有"空账本"特判 —— 那一层区分不了两种成因。
-        val at = applier.indexOf("val sideEffects: List<String> =")
+        val at = applier.indexOf("val sideEffects = readSideEffects(")
         assertTrue(at > 0)
         val end = applier.indexOf("var decision = reviewer.review(", at)
         val block = applier.substring(at, end)

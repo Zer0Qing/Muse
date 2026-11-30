@@ -39,6 +39,7 @@ internal object BackupBinaryFiles {
         // 2026-11-01: 卡片数据改为按卡片分片（CardDataStore），单文件 card_data.json 只留作迁移源。
         // 不加这一条的话，分片之后卡片数据就不在备份范围里 —— 恢复后所有 show_card 内容丢失。
         "card_data/",
+        "${io.zer0.muse.data.card.ChecklistStateStore.DIRECTORY}/",
         // 2026-11-01: 渠道收件箱改为按条目分片（ChannelInbox），单文件 channel_inbox.json 只留作迁移源。
         // 不加这一条的话，恢复后待派发事件与近期入站历史全部丢失。
         "channel_inbox/",

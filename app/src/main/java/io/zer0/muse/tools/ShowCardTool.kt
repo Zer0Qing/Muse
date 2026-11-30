@@ -1,5 +1,8 @@
 package io.zer0.muse.tools
 
+import io.zer0.muse.data.card.CardTemplate
+import io.zer0.muse.data.card.StructuredCard
+
 /**
  * show_card 工具。
  *
@@ -30,7 +33,11 @@ object ShowCardTool {
 
     fun toolDef() = ToolRegistry.ToolDef(
         name = "show_card",
-        description = "在沙箱 WebView 展示交互式 HTML/SVG 卡片（对比、图表、仪表盘、表单）。" +
+        description = "展示交互卡片。对比和待办优先用模板：传 title、template、data（JSON 字符串），省略 code 和 height。" +
+            "comparison: {\"options\":[\"A\",\"B\"],\"rows\":[{\"label\":\"价格\",\"values\":[\"免费\",\"付费\"]}]}，2–4 个选项、1–12 行。" +
+            "checklist: {\"items\":[{\"id\":\"book\",\"label\":\"订票\",\"detail\":\"可选说明\"}]}，1–50 项；" +
+            "更新时，同一项保留原 id，新增项用新 id，勾选状态由用户保存。两种模板都可传 summary。" +
+            "自定义图表、仪表盘或表单可传 HTML/SVG 片段。" +
             "【规范】仅传内容片段，禁 DOCTYPE/html/head/body 与外链，竖屏优先，右上角 100×40 留空。" +
             "外框 <div class=\"m-shell\">，用宿主 .m-*（.m-stack/.m-split/.m-panel/.m-metrics/.m-table/.m-badge/.m-button/.m-input）" +
             "与 --muse-*（--muse-fg/--muted/--surface/--border/--accent/--good/--warn/--danger）。" +
@@ -43,16 +50,17 @@ object ShowCardTool {
             "【数据/高度】用 window.muse.cardId / getJSON() / data.onChange(fn)；后续 update_card_data(card_id,data_json) 更新。" +
             "height 支持 \"auto\"（默认）、固定 dp（如 \"520\"）或比例（\"16:9\"）。",
         parameters = mapOf(
-            "title" to "Required. Short snake_case identifier (e.g. 'q4_revenue_chart').",
-            "code" to "Required. HTML or SVG fragment rooted in <div class=\"m-shell\"> using host .m-* classes and " +
+            "title" to "Required. A short user-facing title.",
+            "template" to "Optional. comparison or checklist. Provide structured data and omit code.",
+            "code" to "Required unless template is set. HTML or SVG fragment rooted in <div class=\"m-shell\"> using host .m-* classes and " +
                 "--muse-* CSS variables; no inline JS handlers (onclick etc.).",
-            "data" to "Optional. JSON bound to this card; read via window.muse.getData() / window.muse.getJSON().",
+            "data" to "JSON text containing an object for templates. Custom HTML/SVG can read optional data via window.muse.getData().",
             "height" to "Optional. Card height: \"auto\" (fit content, default), " +
                 "\"520\" or \"520dp\" (fixed dp, content scrolls inside), or \"16:9\" (aspect ratio). " +
                 "Prefer giving an explicit size for dashboards and multi-row layouts — " +
                 "content-fit measurement underestimates async content.",
         ),
-        required = setOf("title", "code"),
+        required = setOf("title"),
         category = "built-in",
         // v2.6.10: 卡片是纯展示动作,渲染在沙盒 WebView 里,无设备副作用。
         // 归 SAFE 后不再逐次审批 —— 否则 ASK 模式下每张卡都等用户点同意,
@@ -74,6 +82,19 @@ object ShowCardTool {
     fun execute(args: Map<String, String>, messageId: String? = null): String {
         val title = args["title"]?.trim()
             ?: return "Error: title parameter is required."
+        val idNote = messageId?.takeIf { it.isNotBlank() }
+            ?.let { " Card bound to message $it; pass it as card_id to update this card later." }
+            .orEmpty()
+        val templateName = args["template"]?.trim()?.takeIf { it.isNotEmpty() }
+        if (templateName != null) {
+            val template = CardTemplate.fromName(templateName)
+                ?: return "Error: template must be comparison or checklist."
+            if (!args["code"].isNullOrBlank()) return "Error: omit code when using a template."
+            if (StructuredCard.supportedData(template, args["data"], title) == null) {
+                return "Error: invalid ${template.toolName} data. Supply a title and the fields described in the tool schema."
+            }
+            return "Card '$title' prepared for display.$idNote"
+        }
         val code = args["code"]?.trim()
             ?: return "Error: code parameter is required."
         if (title.isEmpty() || code.isEmpty()) {
@@ -83,9 +104,6 @@ object ShowCardTool {
         val dataNote = if (data.isNullOrBlank()) "" else " Bound data: ${data.length} chars."
         val height = args["height"]?.trim()
         val heightNote = if (height.isNullOrBlank() || height == "auto") "" else " Height: $height."
-        val idNote = messageId?.takeIf { it.isNotBlank() }
-            ?.let { " Card bound to message $it; pass it as card_id to update this card later." }
-            .orEmpty()
         return "Card '$title' rendered. Code length: ${code.length} chars.$dataNote$heightNote$idNote"
     }
 }

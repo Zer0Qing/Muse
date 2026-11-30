@@ -106,6 +106,8 @@
     <string name="settings_provider_messages_path">Messages Path</string>
     <string name="settings_provider_models_path">Models Path</string>
     <string name="settings_provider_refresh_models">Refresh upstream models</string>
+    <string name="settings_provider_free_model_refreshed">Free model updated to %1$s</string>
+    <string name="settings_provider_free_model_refresh_failed">Failed to refresh free model: %1$s</string>
     <string name="settings_provider_edit_model_abilities">Edit Model Abilities</string>
     <string name="settings_provider_ability_tools">Tool Calling</string>
     <string name="settings_provider_ability_reasoning">Reasoning</string>
@@ -242,40 +244,16 @@
     <string name="settings_mcp_no_messages">(No messages)</string>
 
     <!-- ==================== WebServer Settings ==================== -->
-    <string name="settings_web_title">Web Server</string>
-    <string name="settings_web_desc">Start an embedded web server in the app to remotely access sessions via a browser (same LAN required)</string>
-    <string name="settings_web_security_hint">Security Tip</string>
-    <string name="settings_web_access_warning">Others on the same Wi-Fi can access via the following address + PIN</string>
-    <string name="settings_web_address_pin">Address: %1$s    PIN: %2$s</string>
-    <string name="settings_web_pin_hint">The PIN is only for first-time web access verification; the browser saves the token after login</string>
-    <string name="settings_web_enable">Enable Web Server</string>
-    <string name="settings_web_allow_lan">Allow LAN access</string>
-    <string name="settings_web_https">Enable HTTPS</string>
-    <string name="settings_web_https_fingerprint">Certificate fingerprint (SHA-256)</string>
-    <string name="settings_web_port">Port</string>
-    <string name="settings_web_port_subtitle">%1$d (applied immediately)</string>
-    <string name="settings_web_password">Login Password</string>
-    <string name="settings_web_password_not_set">Not set</string>
-    <string name="settings_web_regenerate_password">Regenerate Password</string>
-    <string name="settings_web_new_password">New password: %1$s</string>
-    <string name="settings_web_pin">Web Access PIN</string>
     <string name="settings_web_pin_not_set">Not set (auto-generated when enabled)</string>
     <string name="settings_web_copy_pin">Copy PIN</string>
     <string name="settings_web_pin_copied">PIN copied: %1$s</string>
     <string name="settings_web_regenerate_pin">Regenerate PIN</string>
-    <string name="settings_web_new_pin">New PIN: %1$s (effective immediately)</string>
     <string name="settings_web_access_address">Access Address</string>
     <string name="settings_web_not_running">Service is not running; the address is unavailable</string>
     <string name="settings_web_copy_address">Copy Address</string>
     <string name="settings_web_address_copied">Copied: %1$s</string>
-    <string name="settings_web_edit_port">Edit Port</string>
-    <string name="settings_web_port_number">Port Number (1024-65535)</string>
-    <string name="settings_web_port_hint">Avoid common ports like 8080/3000. Saving restarts the Web service immediately.</string>
-    <string name="settings_web_port_invalid">Invalid port (1024-65535)</string>
-    <string name="settings_web_port_updated">Port updated and Web service reapplied</string>
     <string name="settings_web_failed">Failed: %1$s</string>
     <string name="settings_web_status_running">Service running on port %1$d</string>
-    <string name="settings_web_status_stopped">Service is not running</string>
     <string name="settings_web_status_failed">Service failed to start: %1$s</string>
 
     <!-- ==================== Chat Settings ==================== -->
@@ -397,14 +375,14 @@
     <string name="settings_chat_background_failed">Image processing failed, please try another one</string>
     <string name="cloud_backup_restore_failed_title">Restore failed</string>
     <string name="cloud_backup_restore_failed_desc">Could not restore data from the cloud. Check your network and cloud backup settings, then retry.</string>
-    <string name="settings_backup_log_title">Recent backups</string>
+    <string name="settings_backup_log_title">Local database snapshots</string>
     <string name="settings_backup_log_empty">No backup records yet</string>
     <string name="settings_backup_log_success">Success</string>
     <string name="settings_backup_log_failed">Failed</string>
     <string name="audit_log_category_agent">Agent runs</string>
     <string name="settings_backup_import_password_hint">Backup password (if needed to decrypt)</string>
     <string name="cloud_backup_provider_secrets_require_password">Set a backup password before uploading provider secrets.</string>
-    <string name="settings_backup_log_restore_hint">Click to restore (all sessions, messages, memories) · %1$s</string>
+    <string name="settings_backup_log_restore_hint">Restore databases and settings in this snapshot · %1$s</string>
     <string name="settings_backup_overwrite_confirm">The selected backup will overwrite all current sessions, messages, memories, and experience data (a protected copy is automatically created before restoring). Continue?</string>
     <string name="settings_backup_overwrite_confirm_action">Overwrite &amp; Restore</string>
     <string name="settings_backup_import_mode_title">Choose import mode</string>
@@ -430,7 +408,7 @@
     <string name="settings_backup_summary_skipped_files">Skipped %1$d attachments/avatars for exceeding the size limit</string>
     <string name="settings_backup_summary_skipped_miniphone">Skipped %1$d legacy MiniPhone sessions (feature removed)</string>
     <string name="settings_backup_password_unavailable">The backup password is no longer valid. Set a new backup password before uploading.</string>
-    <string name="settings_backup_restore_auto_confirm">The selected automatic backup will overwrite all sessions, messages, memories, and experience data. A protective copy of the current data is generated before restoring, and it can be rolled back automatically on failure. Continue?</string>
+    <string name="settings_backup_restore_auto_confirm">Databases and settings in this snapshot will replace their local copies. Older snapshots may include only some databases. Attachments such as avatars will still use local files.</string>
     <string name="settings_backup_restore_auto_confirm_action">Restore</string>
     <string name="settings_backup_restore_auto_confirm_title">Restore from automatic backup?</string>
     <string name="settings_backup_restore_auto_done">Restore complete: %1$d sessions, %2$d messages</string>

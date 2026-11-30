@@ -186,21 +186,9 @@
     <string name="settings_screen_data_backup">Full backup</string>
     <string name="settings_screen_data_import">Data Import</string>
     <!-- Web access (Settings -> Connection): address / PIN / QR code -->
-    <string name="settings_screen_web_access">Web access</string>
-    <string name="settings_web_access_intro">Open the address below in a browser on your iPhone or PC and enter the PIN to use the web version.</string>
-    <string name="settings_web_access_enable">Enable web access</string>
     <string name="settings_web_access_lan">Allow LAN access</string>
-    <string name="settings_web_access_lan_on">Phones and PCs on the same Wi-Fi can open it</string>
     <string name="settings_web_access_lan_off">Local access only</string>
-    <string name="settings_web_access_local_only_hint">Local access only — other devices cannot scan this QR code</string>
     <string name="settings_web_access_no_ip">No LAN IP found: join a Wi-Fi network, or check whether the router isolates devices</string>
-    <string name="settings_web_access_scan_hint">Scan with your phone camera to open</string>
-    <string name="settings_web_access_first_login_hint">The first visit asks for the 6-digit PIN above</string>
-    <string name="settings_web_access_pin_regenerated">New PIN: %1$s — other devices must sign in again</string>
-    <string name="settings_web_access_qr_cd">QR code for the web access address</string>
-    <string name="settings_web_access_tip_iphone">On iPhone, open it in Safari, then Share → Add to Home Screen for a full-screen app</string>
-    <string name="settings_web_access_tip_same_wifi">Your phone and this device must be on the same Wi-Fi</string>
-    <string name="settings_web_access_tip_disable">Turning the switch off disconnects other devices immediately</string>
     <string name="settings_screen_rag">Knowledge Retrieval</string>
     <!-- Data &amp; Privacy group (PII Guard) -->
     <string name="settings_screen_pii_guard">PII Privacy Protection</string>

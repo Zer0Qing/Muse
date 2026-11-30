@@ -6,8 +6,6 @@
     <string name="notif_channel_chat_completed_desc">后台流式生成完成时通知</string>
     <string name="notif_channel_chat_live_update_name">生成进度</string>
     <string name="notif_channel_chat_live_update_desc">流式生成中的实时进度通知</string>
-    <string name="notif_channel_web_server_name">Web 服务器</string>
-    <string name="notif_channel_web_server_desc">Web 服务器运行状态通知</string>
     <string name="notif_channel_proactive_message_name">主动消息</string>
     <string name="notif_channel_proactive_message_desc">助手主动给你发消息时的通知</string>
     <!-- 通知标题/正文 -->
@@ -18,8 +16,6 @@
     <string name="notif_proactive_action_dismiss">这次不用</string>
     <string name="notif_live_progress_title">正在生成 · %1$s</string>
     <string name="notif_live_progress_text">%1$d 字</string>
-    <string name="notif_web_server_title">muse Web 服务器运行中</string>
-    <string name="notif_web_server_text">端口 %1$d · LAN 设备可访问</string>
     <!-- v1.133: 应用更新通知(复用 CHANNEL_CHAT_COMPLETED 渠道) -->
     <string name="update_notif_title">发现新版本</string>
     <string name="update_notif_text">%1$s 已发布，点击查看详情</string>

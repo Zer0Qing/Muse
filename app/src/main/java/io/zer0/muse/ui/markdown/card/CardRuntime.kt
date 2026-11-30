@@ -62,7 +62,7 @@ internal fun CardRuntime(spec: CardSpec, host: CardHost, modifier: Modifier = Mo
     var webViewRef by remember { mutableStateOf<android.webkit.WebView?>(null) }
 
     val bridge = remember(host.onAction, host.onSilentAsk, host.onSaveState, host.readData, host.cardId) {
-        val canAttach = host.onAction != null || host.onSilentAsk != null || host.onSaveState != null
+        val canAttach = host.onAction != null || host.onSilentAsk != null || host.onSaveState != null || host.readData != null
         if (!canAttach) {
             null
         } else {
@@ -118,7 +118,7 @@ internal fun CardRuntime(spec: CardSpec, host: CardHost, modifier: Modifier = Mo
     val cardId = host.cardId
     val focused = cardId != null && focusedId == cardId
     val capDp = MAX_INLINE_CARD_DP
-    val hasOverflow = hasInlineOverflow(contentHeightPx, capDp)
+    val hasOverflow = spec.allowFocusOverflow && hasInlineOverflow(contentHeightPx, capDp)
     val internalScroll = spec.size is CardSize.Auto &&
         resolveCardScrollMode(focused, hasOverflow) == CardScrollMode.InternalScroll
     // Fixed 卡片在未超出时也按内容高度展开，仅 Ratio 与聚焦溢出模式才启用卡内滚动。
@@ -150,6 +150,9 @@ internal fun CardRuntime(spec: CardSpec, host: CardHost, modifier: Modifier = Mo
                 // 高度接口无条件注册：与「能不能回传」无关。
                 webView.addJavascriptInterface(sink, CardScript.HEIGHT_SINK_NAME)
                 bridge?.let { webView.addJavascriptInterface(it, CardScript.BRIDGE_NAME) }
+                host.onChecklistChange?.let {
+                    webView.addJavascriptInterface(ChecklistChangeBridge(it), ChecklistChangeBridge.NAME)
+                }
                 webViewRef = webView
             },
             onWebViewReleased = { webViewRef = null },
@@ -177,6 +180,15 @@ internal fun CardRuntime(spec: CardSpec, host: CardHost, modifier: Modifier = Mo
                     },
             )
         }
+    }
+}
+
+private class ChecklistChangeBridge(private val change: (String, Boolean) -> Boolean) {
+    @android.webkit.JavascriptInterface
+    fun setChecked(itemId: String, checked: Boolean): Boolean = change(itemId, checked)
+
+    companion object {
+        const val NAME = "MuseChecklist"
     }
 }
 

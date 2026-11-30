@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connection_service_title">Verbindungsdienst</string>
+    <string name="connection_service_intro">Verbindet A2A-Clients und Nachrichtenkanäle. A2A-Clients können mit der PIN ein Zugriffstoken abrufen.</string>
+    <string name="connection_service_enable">Verbindungsdienst aktivieren</string>
+    <string name="connection_service_pin">Verbindungs-PIN</string>
+    <string name="connection_service_lan_on">Geräte im selben Netzwerk können sich verbinden</string>
+    <string name="connection_service_pin_regenerated">Neue PIN: %1$s</string>
+    <string name="connection_service_notification_desc">Status des Verbindungsdienstes</string>
+    <string name="connection_service_notification_title">Verbindungsdienst läuft</string>
+    <string name="connection_service_notification_text">Port %1$d</string>
+    <string name="connection_service_diagnostics">Anfragen an den Verbindungsdienst</string>
+</resources>

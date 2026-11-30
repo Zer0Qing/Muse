@@ -528,7 +528,14 @@ private fun McpServerDetailsDialog(
                 if (status.connection == McpConnectionState.FAILED) {
                     status.issue?.let { Text(stringResource(it.label()), style = MaterialTheme.typography.bodySmall) }
                 }
-                McpRecoveryActions(status, details.enabled, authorize, onOpenRuntime, onEdit) { registry.reconnect(details.id) }
+                McpRecoveryActions(
+                    status = status,
+                    enabled = details.enabled,
+                    onAuthorize = authorize,
+                    onInstallRuntime = onOpenRuntime,
+                    onEdit = onEdit,
+                    onRetry = { registry.reconnect(details.id) },
+                )
                 McpToolsList(status)
                 McpAssistantBindingList(assistants, selected) { assistantId ->
                     selected = if (assistantId in selected) selected - assistantId else selected + assistantId
@@ -1195,8 +1202,10 @@ private sealed interface McpDraftValidation {
 private fun validateMcpDraft(existing: McpServerConfig?, state: McpServerDraftState): McpDraftValidation {
     val local = state.transportType == McpTransportType.STDIO
     val address = runCatching { java.net.URI(state.url.trim()) }.getOrNull()
-    val validAddress = address?.scheme?.lowercase() in setOf("http", "https") &&
-        address.host != null && address.userInfo == null && address.fragment == null
+    val validAddress = address?.let {
+        it.scheme?.lowercase() in setOf("http", "https") &&
+            it.host != null && it.userInfo == null && it.fragment == null
+    } == true
     val environment = if (local) parseConfigPairs(state.environmentText, '=', ::isMcpEnvironmentName) else emptyMap()
     val headers = if (local) emptyMap() else parseConfigPairs(state.headersText, ':', MCP_HEADER_NAME::matches)
     val error = when {

@@ -262,7 +262,6 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
             onOpenCloudBackup = { includeSecrets ->
                 navController.navigateSingleTop(SettingsCloudBackupRoute(includeSecrets))
             },
-            onOpenWebAccess = { navController.navigateSingleTop(SettingsWebAccessRoute) },
         )
     }
     // 运行时安装与状态（数据与备份上方）
@@ -619,7 +618,7 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
             onOpenToolPermissions = { navController.navigateSingleTop(ToolsSettingsRoute) },
         )
     }
-    // 网页版访问 — 设置 → 连接 → 网页版访问（地址 / PIN / 二维码）
+    // 渠道和 A2A 的连接配置。
     composable<SettingsWebAccessRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },

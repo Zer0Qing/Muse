@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connection_service_title">Служба соединений</string>
+    <string name="connection_service_intro">Подключает клиенты A2A и каналы сообщений. Клиенты A2A могут получить токен доступа с помощью PIN-кода.</string>
+    <string name="connection_service_enable">Включить службу соединений</string>
+    <string name="connection_service_pin">PIN-код соединения</string>
+    <string name="connection_service_lan_on">Устройства в одной сети могут подключаться</string>
+    <string name="connection_service_pin_regenerated">Новый PIN-код: %1$s</string>
+    <string name="connection_service_notification_desc">Состояние службы соединений</string>
+    <string name="connection_service_notification_title">Служба соединений работает</string>
+    <string name="connection_service_notification_text">Порт %1$d</string>
+    <string name="connection_service_diagnostics">Запросы службы соединений</string>
+</resources>

@@ -24,7 +24,7 @@ class StagingWiringTest {
     fun `scheduler accepts a staging store`() {
         assertTrue(
             "调度器必须能拿到暂存区，否则候选只能直接写目标",
-            scheduler.contains("private val staging: StagedArtifactStore?"),
+            scheduler.contains("val staging: StagedArtifactStore? = null"),
         )
     }
 
@@ -61,7 +61,7 @@ class StagingWiringTest {
 
     @Test
     fun `staging is optional so pure JVM tests still run`() {
-        assertTrue(scheduler.contains("staging == null"))
+        assertTrue(scheduler.contains("val store = staging ?: return null"))
     }
 
     @Test

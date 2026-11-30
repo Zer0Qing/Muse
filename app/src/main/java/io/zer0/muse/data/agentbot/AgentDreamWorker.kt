@@ -272,7 +272,7 @@ class AgentDreamEngine(
         memoryStore.archiveExpiredTemporaryFacts(now)
     } catch (e: CancellationException) {
         throw e
-    } catch (e: java.io.IOException) {
+    } catch (e: Exception) {
         Logger.w(TAG, "归档过期临时记忆失败: " + e.message, e)
         warnings += WARNING_ARCHIVE
         0
@@ -500,7 +500,7 @@ class DefaultAgentDreamMemoryStore(
 
     private suspend fun mergeEquivalentClusters(
         store: FactStore,
-        group: List<FactEntity>,
+        group: List<FactStore.Fact>,
         scope: String,
         spaceId: String,
         alreadyMerged: Int,
@@ -586,6 +586,11 @@ class DefaultAgentDreamMemoryStore(
         expiresAt = row.expiresAt.orEmpty(),
         scope = row.scope,
         spaceId = row.spaceId,
+    )
+
+    private data class ArchiveSources(
+        val store: FactStore,
+        val expired: List<FactEntity>,
     )
 
     private data class TargetKey(val assistantId: String, val scope: String, val spaceId: String)

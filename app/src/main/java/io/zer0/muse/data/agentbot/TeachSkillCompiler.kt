@@ -133,7 +133,7 @@ class TeachSkillCompiler(
             parseRefinement(raw)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: java.io.IOException) {
+        } catch (e: Exception) {
             Logger.w(TAG, "示范技能提炼模型调用失败，使用规则编译: ${e.message}", e)
             null
         }

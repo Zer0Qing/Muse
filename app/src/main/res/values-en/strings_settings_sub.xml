@@ -691,7 +691,6 @@
     <string name="settings_diagnostics_jank_counts">jank / slow / blocked</string>
     <string name="settings_diagnostics_worst">Slowest message</string>
     <string name="settings_diagnostics_thresholds">Thresholds</string>
-    <string name="settings_diagnostics_webhost">Web Host requests</string>
     <string name="settings_diagnostics_samples">Samples</string>
     <string name="settings_diagnostics_no_requests">No requests yet</string>
     <string name="settings_diagnostics_few_samples">few samples</string>

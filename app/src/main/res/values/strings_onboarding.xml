@@ -20,7 +20,7 @@
     <string name="onboarding_memory_switch_subtitle">对话结束自动整理，随时可在设置中关闭</string>
 
     <!-- 步骤 3:配置供应商 -->
-    <string name="onboarding_provider_title">接上大脑</string>
+    <string name="onboarding_provider_title">配置模型</string>
     <string name="onboarding_provider_subtitle">选择模型供应商，填写 API Key 并测试连接，通过后自动获取可用模型。</string>
     <string name="onboarding_provider_caps">能力已匹配：视觉 %1$d · 推理 %2$d · 工具 %3$d</string>
     <string name="onboarding_provider_select_label">选择模型供应商</string>
@@ -41,7 +41,7 @@
     <string name="onboarding_model_title">挑一个主力模型</string>
     <string name="onboarding_model_search_label">搜索模型</string>
     <string name="onboarding_model_empty_title">还没配置模型供应商</string>
-    <string name="onboarding_model_empty_desc">可稍后在设置中配置模型供应商并选择模型</string>
+    <string name="onboarding_model_empty_desc">可稍后在设置中配置供应商</string>
 
     <!-- 步骤 5:完成页 -->
     <string name="onboarding_complete_title">准备好了</string>
@@ -55,12 +55,13 @@
     <string name="onboarding_tutorial_tools_title">工具与知识库</string>
     <string name="onboarding_tutorial_tools_desc">设闹钟、查天气、搜文档，直接说就行</string>
     <string name="onboarding_tutorial_backup_title">数据备份</string>
-    <string name="onboarding_tutorial_backup_desc">支持 WebDAV/S3 云备份，换机不丢数据</string>
+    <string name="onboarding_tutorial_backup_desc">从备份恢复聊天、助手和附件</string>
 
     <!-- 底部按钮 -->
     <string name="onboarding_button_start">开始设置</string>
     <string name="onboarding_button_previous">上一步</string>
     <string name="onboarding_button_next">下一步</string>
+    <string name="onboarding_button_open_home">进入首页</string>
     <string name="onboarding_button_finish">开始聊天</string>
     <string name="onboarding_step_progress">第 %1$d 步 / 共 %2$d 步</string>
 </resources>

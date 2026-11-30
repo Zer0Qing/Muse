@@ -49,7 +49,7 @@ class AgentBotKeepAliveTest {
     fun `onCreate never lets an exception escape`() {
         assertTrue(
             "Service onCreate 抛异常会被系统反复重启 —— 用户看到一开就闪退",
-            service.contains("catch (t: Throwable)"),
+            service.contains("runCatching { initForeground() }.onFailure"),
         )
     }
 

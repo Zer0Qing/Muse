@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="structured_card_progress">%2$s 件中 %1$s 件完了</string>
+    <string name="structured_card_save_failed">変更を保存できませんでした。もう一度お試しください。</string>
+    <string name="structured_card_unavailable">このカードは表示できません。</string>
+</resources>

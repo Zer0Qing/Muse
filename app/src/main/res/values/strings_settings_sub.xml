@@ -696,7 +696,6 @@
     <string name="settings_diagnostics_jank_counts">掉帧 / 卡顿 / 阻塞</string>
     <string name="settings_diagnostics_worst">最慢一条</string>
     <string name="settings_diagnostics_thresholds">分档阈值</string>
-    <string name="settings_diagnostics_webhost">Web Host 请求</string>
     <string name="settings_diagnostics_samples">样本数</string>
     <string name="settings_diagnostics_no_requests">尚无请求</string>
     <string name="settings_diagnostics_few_samples">样本不足</string>

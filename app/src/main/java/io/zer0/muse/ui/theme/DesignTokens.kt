@@ -187,8 +187,7 @@ object MuseAnimation {
     val GrowEase: Easing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1.0f)
 
     // ── 弹簧档位令牌 ──────────────────────────────────────────────────
-    // 数值与 web/apps/client/src/design/tokens.json 的 motion.springs 对齐,
-    // 由 DesignTokenParityTest 校验,两处必须一起改。
+    // 改动弹簧参数时同步更新设计令牌测试基线。
 
     /** 跟手档阻尼比: 按压缩放、小状态翻转、内容块位移。 */
     const val RESPONSIVE_DAMPING = 0.75f

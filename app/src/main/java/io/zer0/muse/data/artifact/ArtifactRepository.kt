@@ -2,6 +2,28 @@ package io.zer0.muse.data.artifact
 
 import kotlinx.coroutines.flow.Flow
 
+internal fun artifactLibrarySearchPattern(query: String): String {
+    if (query.isBlank()) return ""
+    return buildString {
+        append('*')
+        query.trim().forEach { char ->
+            when (char) {
+                '*', '?', '[' -> append('[').append(char).append(']')
+                else -> {
+                    // SQLite LIKE folds ASCII only; include both cases for ordinary Unicode letters.
+                    val variants = setOf(char, char.lowercaseChar(), char.uppercaseChar())
+                    if (variants.size == 1) append(char) else {
+                        append('[')
+                        variants.forEach { append(it) }
+                        append(']')
+                    }
+                }
+            }
+        }
+        append('*')
+    }
+}
+
 /**
  * Artifact 仓库:封装 [ArtifactDao],暴露同名的增删查方法。
  */
@@ -26,4 +48,9 @@ class ArtifactRepository(
 
     // v2.0.1: 产物中心 — 全量产物流
     fun observeAll(): Flow<List<ArtifactEntity>> = dao.observeAll()
+
+    fun observeLibraryHasItems(): Flow<Boolean> = dao.observeLibraryHasItems()
+
+    fun observeLibraryPage(query: String, category: String, limit: Int): Flow<List<ArtifactLibraryRow>> =
+        dao.observeLibraryPage(query, category, limit)
 }

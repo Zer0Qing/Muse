@@ -450,12 +450,12 @@ class MuseCrashHandler private constructor(private val appContext: Context) : Th
          *
          * v2.0+: 同步写 SP 持久化层,记录崩溃时间和提示信息(非崩溃场景 trace 为提示文案)。
          */
-        fun markSafeMode(appContext: Context) {
+        fun markSafeMode(appContext: Context, reason: String = "Koin 启动失败(应用初始化阶段异常,非主线程崩溃)") {
             File(appContext.filesDir, SAFE_MODE_FLAG).writeText("1")
             val now = SimpleDateFormat(CRASH_TIME_DISPLAY_FMT, Locale.US).format(Date())
             // 非崩溃场景(startKoin 失败等),trace 字段写入提示文案,
             // 让 SafeModeScreen 能区分展示
-            writeSafeModeSp(appContext, now, "Koin 启动失败(应用初始化阶段异常,非主线程崩溃)")
+            writeSafeModeSp(appContext, now, reason)
         }
 
         /**

@@ -39,6 +39,6 @@ class TransitionResultHonoredTest {
         assertTrue(scheduler.contains("reconcileReviewingResults()"))
         assertTrue(scheduler.contains("repository.reviewingTasks()"))
         assertTrue(scheduler.contains("reviewer.recover(task, run, resultEvent.payloadRef)"))
-        assertTrue("未转入审核的候选要清理", scheduler.contains("if (!stagedArtifactsTransferred) stagedArtifactRefs.forEach"))
+        assertTrue("未转入审核的候选要清理", scheduler.contains("if (!artifacts.transferred) artifacts.refs.forEach"))
     }
 }

@@ -2,6 +2,9 @@ package io.zer0.muse.data
 
 import android.app.Application
 import android.content.Context
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.Preferences
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.mockk
 import io.zer0.muse.R
@@ -23,6 +26,28 @@ class SettingsRepositoryTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
     private fun newRepository(): SettingsRepository = SettingsRepository(context, mockk(relaxed = true))
+
+    @Test
+    fun localRecoveryRestoresExactPreferencesIncludingRemovedKeys() = runBlocking {
+        val store = context.museSettingsDataStore
+        val existing = stringPreferencesKey("recovery_existing")
+        val added = stringPreferencesKey("recovery_added")
+        store.edit {
+            it[existing] = "before"
+            it.remove(added)
+        }
+        val repository = newRepository()
+        lateinit var saved: Preferences
+        repository.captureLocalPreferencesForRecovery { saved = it }
+        store.edit {
+            it[existing] = "after"
+            it[added] = "new"
+        }
+
+        repository.restoreLocalPreferencesForRecovery(saved)
+
+        assertEquals(saved.asMap(), store.data.first().asMap())
+    }
 
     @Test
     fun enterGuestMode_keepsOnboardingNickname() = runBlocking {

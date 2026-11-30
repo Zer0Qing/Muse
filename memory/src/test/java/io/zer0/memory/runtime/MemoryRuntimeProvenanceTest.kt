@@ -60,7 +60,6 @@ class MemoryRuntimeProvenanceTest {
 
         val next = MemoryCompiledProjection.onProjectionFailure(
             previous = previous,
-            reason = "upstream 502",
             now = "2026-11-17T11:00:00Z",
         ) ?: error("投影失败时必须保留上一版行，不能返回 null")
 

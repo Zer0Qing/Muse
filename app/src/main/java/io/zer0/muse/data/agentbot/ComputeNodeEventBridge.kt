@@ -165,7 +165,7 @@ class ComputeNodeEventBridge(
         )
     } catch (e: CancellationException) {
         throw e
-    } catch (e: java.io.IOException) {
+    } catch (e: Exception) {
         Logger.w(TAG, "发布离机事件失败($nodeId/$eventKey): ${e.message}", e)
         null
     }

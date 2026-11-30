@@ -84,6 +84,8 @@ class ShareIntentHandler(private val context: Context) {
         /** 打开设置-数据与备份。 */
         object OpenSettingsData : ShareResult()
 
+        object OpenConnectionService : ShareResult()
+
         /** 打开设置-云备份。 */
         object OpenCloudBackup : ShareResult()
 
@@ -205,6 +207,7 @@ class ShareIntentHandler(private val context: Context) {
             "chat" -> ShareResult.OpenChat
             "home" -> ShareResult.OpenHome
             "settings-data" -> ShareResult.OpenSettingsData
+            "connection-service" -> ShareResult.OpenConnectionService
             "cloud-backup" -> ShareResult.OpenCloudBackup
             "settings-about" -> ShareResult.OpenSettingsAbout
             "settings-agent" -> ShareResult.OpenSettingsAgent

@@ -161,13 +161,22 @@ object ModelContextWindowRegistry {
         // Kimi 系列(v1=8K/32K/128K, k2=128K/256K)
         "kimi-k2" to 128000,
         "kimi-k2.7" to 256000,
-        // Agnes 系列(chat=256K/128K, image/video=0 不适用)
+        // Agnes 系列（chat / image / video）
+        //
+        // 上下文用 **262144（256K）而不是官方声明的 512K**，这是刻意的：
+        // 官方 wiki 写 512K，但真机只在 379k 输入下验过，写满会让上下文预算
+        // 高估实际可容纳量，结果是请求被上游 400。
+        // 这个保守值必须与 PresetProviders.agnes() 的 chatModel(contextWindow) 一致，
+        // 否则两处各说各的，同一模型会出现两套预算。
+        //
+        // 2.5 Flash 官方公告 2026-11-30 下线，免费档默认已迁到 3.0 Flash。
         "agnes-2.0-flash" to 131072,
         "agnes-2.0-pro" to 131072,
         "agnes-2.5-flash" to 262144,
         "agnes-2.5-pro-alpha" to 262144,
         "agnes-2.5-pro-beta" to 262144,
         "agnes-3.0-flash" to 262144,
+        "agnes-3.0-pro" to 262144,
         "agnes-image-2.1-flash" to 0,
         "agnes-image-2.0" to 0,
         "agnes-image-2.5-flash" to 0,

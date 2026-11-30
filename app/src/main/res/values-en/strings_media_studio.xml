@@ -37,6 +37,7 @@
     <string name="media_studio_task_retry">Retry</string>
     <string name="media_studio_task_dismiss">Dismiss</string>
     <string name="media_studio_task_interrupted">Background task interrupted by app restart</string>
+    <string name="media_studio_submission_unknown">Submission status is unknown. Check the provider for the task and any charges.</string>
 
     <string name="media_studio_filter_all">All</string>
     <string name="media_studio_filter_images">Images</string>

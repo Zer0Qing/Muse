@@ -17,6 +17,37 @@ class VideoProviderM4Test {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Test
+    fun `restored provider contexts query original endpoints with credentials`() = runBlocking {
+        val server = MockWebServer()
+        repeat(3) { server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":"pending","data":{"task_status":"processing"}}""")) }
+        server.start()
+        try {
+            val baseUrl = server.url("/v1").toString().trimEnd('/')
+            val request = VideoGenRequest(prompt = "test", model = "model-a", apiKey = "secret", baseUrl = baseUrl)
+            val providers = listOf(
+                GenericOpenAiVideoProvider(OkHttpClient()),
+                AgnesVideoProvider(OkHttpClient()),
+                KlingVideoProvider(OkHttpClient()),
+            )
+            providers.forEach { provider ->
+                provider.restorePollContext("saved-id", request)
+                provider.poll("saved-id")
+            }
+            val genericRequest = server.takeRequest()
+            val agnesRequest = server.takeRequest()
+            val klingRequest = server.takeRequest()
+            assertEquals("/v1/videos/generations/saved-id", genericRequest.path)
+            assertEquals("/agnesapi?video_id=saved-id&model_name=model-a", agnesRequest.path)
+            assertEquals("/v1/videos/generations/saved-id", klingRequest.path)
+            listOf(genericRequest, agnesRequest, klingRequest).forEach { request ->
+                assertEquals("Bearer secret", request.getHeader("Authorization"))
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun `kling uses pro mode for 1080p and serializes aspectRatio and negativePrompt`() {
         val kling = KlingVideoProvider(OkHttpClient())
         val body = kling.buildRequestBody(

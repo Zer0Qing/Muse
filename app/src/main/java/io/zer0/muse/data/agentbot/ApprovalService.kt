@@ -211,7 +211,7 @@ class ApprovalService(
             onSettled?.invoke(taskId, approvalId, status)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: java.io.IOException) {
+        } catch (e: Exception) {
             Logger.w("ApprovalService", "审批已结算但任务复位失败: $taskId", e)
         }
     }

@@ -32,7 +32,7 @@ import kotlin.uuid.Uuid
 class PublicationService(
     private val db: MuseDb,
     private val repository: AgentBotRepository,
-    sessionRepository: SessionRepository,
+    private val sessionRepository: SessionRepository,
 ) {
 
     /** 一条待发布 item。 */
@@ -387,7 +387,7 @@ class PublicationService(
         citationsByItem: List<List<String>> = emptyList(),
     ): Result {
         if (sessionRepository.getSessionById(sessionId) == null) {
-            Logger.w(TAG, "发布目标会话不存在，保留待发布条目: $sessionId")
+            Logger.w("PublicationService", "发布目标会话不存在，保留待发布条目: $sessionId")
             return Result(0, 0, 0, emptyList())
         }
         val pending = db.publicationOutboxDao().listByPublication(publicationId)

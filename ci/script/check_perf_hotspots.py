@@ -48,6 +48,8 @@ SCAN_DIRS = [
 EXEMPT_FILES = {"Logger.kt", "DebugLogStore.kt"}
 
 VAL_DECL = re.compile(r"^\s*(?:private |internal |public |protected |const )?val \w+\s*(?::[^=]+)?=")
+TOP_LEVEL_COLLECTION = re.compile(r"^(?:private |internal |public )?val \w+\s*(?::[^=]+)?=\s*(?:listOf|setOf|mapOf)\s*\(")
+STRING_LITERAL = re.compile(r'"(?:\\.|[^"\\])*"')
 COMPOSABLE = re.compile(r"^\s*@Composable\b")
 RULES = {
     # 只认真正的 File.appendText；自定义方法名 appendText(...) 在下面按行排除
@@ -71,6 +73,7 @@ def scan_file(path: Path) -> dict[str, int]:
     lines = text.splitlines()
     mentions_deque = "ConcurrentLinkedDeque" in text
     composable_window = 0
+    collection_depth = 0
 
     for line in lines:
         stripped = line.strip()
@@ -87,7 +90,25 @@ def scan_file(path: Path) -> dict[str, int]:
             counts["log_append_text"] = counts.get("log_append_text", 0) + 1
 
         # 声明式赋值（类/对象级 val）不算"每次调用新建"
-        declared = bool(VAL_DECL.match(line))
+        collection_match = TOP_LEVEL_COLLECTION.match(line) if collection_depth == 0 else None
+        if collection_match and ('"""' in line or "/*" in line):
+            static_collection = False
+        elif collection_match:
+            collection_depth = 1
+            delimiters = STRING_LITERAL.sub('""', line[collection_match.end():]).split("//", 1)[0]
+            collection_depth += delimiters.count("(") - delimiters.count(")")
+            static_collection = True
+        elif collection_depth > 0:
+            if '"""' in line or "/*" in line:
+                collection_depth = 0
+                static_collection = False
+            else:
+                static_collection = True
+                delimiters = STRING_LITERAL.sub('""', line).split("//", 1)[0]
+                collection_depth += delimiters.count("(") - delimiters.count(")")
+        else:
+            static_collection = False
+        declared = bool(VAL_DECL.match(line)) or static_collection
         if not declared and RULES["inline_json"].search(line):
             counts["inline_json"] = counts.get("inline_json", 0) + 1
         if not declared and RULES["inline_regex"].search(line):

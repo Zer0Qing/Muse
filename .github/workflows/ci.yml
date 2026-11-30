@@ -40,13 +40,7 @@ jobs:
         with:
           # The legacy `tools` SDK package was removed from current runners.
           # v2.2.x: 终端 PTY 原生库构建需 NDK + CMake(自写 forkpty JNI)
-          packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.0.12077973 cmake;3.22.1
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+          packages: platform-tools platforms;android-36 build-tools;35.0.0 ndk;27.0.12077973 cmake;3.22.1
       # P4-9: 消费 pr_check 的 lanes 输出 — 纯文档/其他 PR 不再触发 Android 全量构建。
       # push/tag/schedule 因无法对比 PR base,一律 full。
       - name: Compute affected lanes (PR path filtering)
@@ -70,22 +64,16 @@ jobs:
               f.write('scopes=' + ','.join(sorted(scopes)) + '\n')
           print(f"affected scopes: {sorted(scopes)} run_full={heavy}")
           PYEOF
-      - name: Build Web Host UI assets
-        if: steps.lanes.outputs.run_full == 'true'
-        working-directory: web
-        run: |
-          npm ci
-          npm run build
-      - name: Pack embedded runtimes (Node + Python)
+      - name: Check runtime manifests and proot libraries
         if: steps.lanes.outputs.run_full == 'true'
         run: |
-          sudo apt-get install -y patchelf
-          bash tools/runtime-pack/build-runtime-pack.sh both
-          bash tools/python-pack/build-python-pack.sh both
-          if (-not (Test-Path 'app/src/main/jniLibs/arm64-v8a/libmuse_node.so')) { throw 'runtime-pack 产出缺失: libmuse_node.so' }
-          if (-not (Test-Path 'app/src/main/jniLibs/arm64-v8a/libpython3.14.so')) { throw 'python-pack 产出缺失: libpython3.14.so' }
-          if (-not (Test-Path 'app/src/main/assets/muse-runtime-assets.zip')) { throw 'runtime-pack 产出缺失: muse-runtime-assets.zip' }
-          if (-not (Test-Path 'app/src/main/assets/muse-python-assets.zip')) { throw 'python-pack 产出缺失: muse-python-assets.zip' }
+          python3 ci/script/check_runtime_manifests.py --repo .
+          if ($LASTEXITCODE -ne 0) { throw 'Runtime manifest check failed' }
+          foreach ($abi in @("arm64-v8a", "x86_64")) {
+            foreach ($library in @("libmuse_proot.so", "libmuse_proot_loader.so", "libtalloc.so", "libandroid-shmem.so")) {
+              if (-not (Test-Path "app/src/main/jniLibs/$abi/$library")) { throw "Missing runtime library $abi/$library" }
+            }
+          }
       - name: Grant execute permission for gradlew
         run: |
           $path = (Resolve-Path './gradlew').Path
@@ -180,7 +168,7 @@ jobs:
         uses: android-actions/setup-android@v4
         with:
           # v2.2.x: 终端 PTY 原生库构建需 NDK + CMake
-          packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.0.12077973 cmake;3.22.1
+          packages: platform-tools platforms;android-36 build-tools;35.0.0 ndk;27.0.12077973 cmake;3.22.1
       - name: Grant execute permission for gradlew
         run: |
           $path = (Resolve-Path './gradlew').Path
@@ -235,27 +223,16 @@ jobs:
         uses: android-actions/setup-android@v4
         with:
           # v2.2.x: 终端 PTY 原生库构建需 NDK + CMake
-          packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.0.12077973 cmake;3.22.1
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Build Web Host UI assets
-        working-directory: web
+          packages: platform-tools platforms;android-36 build-tools;35.0.0 ndk;27.0.12077973 cmake;3.22.1
+      - name: Check runtime manifests and proot libraries
         run: |
-          npm ci
-          npm run build
-      - name: Pack embedded runtimes (Node + Python)
-        run: |
-          sudo apt-get install -y patchelf
-          bash tools/runtime-pack/build-runtime-pack.sh both
-          bash tools/python-pack/build-python-pack.sh both
-          if (-not (Test-Path 'app/src/main/jniLibs/arm64-v8a/libmuse_node.so')) { throw 'runtime-pack 产出缺失: libmuse_node.so' }
-          if (-not (Test-Path 'app/src/main/jniLibs/arm64-v8a/libpython3.14.so')) { throw 'python-pack 产出缺失: libpython3.14.so' }
-          if (-not (Test-Path 'app/src/main/assets/muse-runtime-assets.zip')) { throw 'runtime-pack 产出缺失: muse-runtime-assets.zip' }
-          if (-not (Test-Path 'app/src/main/assets/muse-python-assets.zip')) { throw 'python-pack 产出缺失: muse-python-assets.zip' }
+          python3 ci/script/check_runtime_manifests.py --repo .
+          if ($LASTEXITCODE -ne 0) { throw 'Runtime manifest check failed' }
+          foreach ($abi in @("arm64-v8a", "x86_64")) {
+            foreach ($library in @("libmuse_proot.so", "libmuse_proot_loader.so", "libtalloc.so", "libandroid-shmem.so")) {
+              if (-not (Test-Path "app/src/main/jniLibs/$abi/$library")) { throw "Missing runtime library $abi/$library" }
+            }
+          }
       - name: Grant execute permission for gradlew
         run: |
           $path = (Resolve-Path './gradlew').Path

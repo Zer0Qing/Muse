@@ -35,6 +35,8 @@ import io.zer0.muse.runtime.RuntimeManager
 import io.zer0.muse.runtime.RuntimeState
 import io.zer0.muse.runtime.RuntimeStore
 import io.zer0.muse.runtime.RuntimeVersion
+import io.zer0.muse.runtime.currentRevision
+import io.zer0.muse.runtime.hasRollbackVersion
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.icons.MuseIcons

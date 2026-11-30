@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -24,6 +25,18 @@ interface MediaGenDao {
     @Query("SELECT * FROM media_gen_assets ORDER BY createdAt DESC LIMIT 200")
     fun observeAllAssets(): Flow<List<MediaGenAssetEntity>>
 
+    @Query(
+        """
+        SELECT * FROM media_gen_assets
+        WHERE :query = '' OR prompt GLOB :query OR modelId GLOB :query
+        ORDER BY createdAt DESC, id DESC LIMIT :limit
+        """,
+    )
+    fun observeAssetPage(query: String, limit: Int): Flow<List<MediaGenAssetEntity>>
+
+    @Query("SELECT * FROM media_gen_assets WHERE id = :id")
+    fun observeAsset(id: String): Flow<MediaGenAssetEntity?>
+
     @Query("SELECT * FROM media_gen_tasks WHERE id = :id")
     suspend fun getTaskById(id: String): MediaGenTaskEntity?
 
@@ -39,6 +52,12 @@ interface MediaGenDao {
     @Query("UPDATE media_gen_tasks SET elapsedSeconds = :elapsedSeconds, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateTaskProgress(id: String, elapsedSeconds: Int, updatedAt: Long)
 
+    @Query("UPDATE media_gen_tasks SET paramsJson = :paramsJson, updatedAt = :updatedAt WHERE id = :id AND status = 'RUNNING'")
+    suspend fun updateRunningTaskParams(id: String, paramsJson: String, updatedAt: Long): Int
+
+    @Query("UPDATE media_gen_tasks SET status = :status, errorMessage = :errorMessage, updatedAt = :updatedAt WHERE id = :id AND status = 'RUNNING'")
+    suspend fun finishRunningTask(id: String, status: String, errorMessage: String?, updatedAt: Long): Int
+
     @Query(
         "UPDATE media_gen_tasks SET status = 'FAILED', errorMessage = :errorMessage, " +
             "updatedAt = :updatedAt WHERE status IN ('QUEUED', 'RUNNING')",
@@ -50,6 +69,13 @@ interface MediaGenDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAssets(assets: List<MediaGenAssetEntity>)
+
+    @Transaction
+    suspend fun finishRunningTaskWithAssets(id: String, assets: List<MediaGenAssetEntity>, updatedAt: Long): Boolean {
+        if (finishRunningTask(id, MediaGenTaskEntity.STATUS_SUCCEEDED, null, updatedAt) != 1) return false
+        insertAssets(assets)
+        return true
+    }
 
     @Query("UPDATE media_gen_assets SET favorite = :favorite WHERE id = :id")
     suspend fun setAssetFavorite(id: String, favorite: Boolean)

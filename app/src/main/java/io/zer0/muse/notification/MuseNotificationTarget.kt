@@ -61,6 +61,11 @@ sealed interface MuseNotificationTarget {
         override val requestKey: String = "settings-data"
     }
 
+    data object ConnectionService : MuseNotificationTarget {
+        override val deepLink: Uri = Uri.parse("muse://connection-service")
+        override val requestKey: String = "connection-service"
+    }
+
     data object CloudBackup : MuseNotificationTarget {
         override val deepLink: Uri = Uri.parse("muse://cloud-backup")
         override val requestKey: String = "cloud-backup"

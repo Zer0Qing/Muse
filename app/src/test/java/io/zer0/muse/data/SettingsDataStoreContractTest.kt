@@ -4,9 +4,14 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -75,6 +80,29 @@ class SettingsDataStoreContractTest {
             // 经由另一条取用路径也必须看见同一条数据（不同实例 = 各自缓存视图）
             assertEquals("ok", context.applicationContext.museSettingsDataStore.data.first()[probeKey])
         }
+    }
+
+    @Test
+    fun `恢复期间真实 DataStore 的并发写入在恢复后执行`() = runBlocking {
+        val store = RuntimeEnvironment.getApplication().museSettingsDataStore
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val restore = async {
+            store.withExclusiveWrites {
+                store.edit { it[probeKey] = "before" }
+                started.complete(Unit)
+                release.await()
+                store.edit { it[probeKey] = "restored" }
+            }
+        }
+        withTimeout(5_000) { started.await() }
+        val writer = async { store.edit { it[probeKey] = "after" } }
+        delay(100)
+        assertFalse(writer.isCompleted)
+        assertEquals("before", store.data.first()[probeKey])
+        release.complete(Unit)
+        withTimeout(5_000) { restore.await(); writer.await() }
+        assertEquals("after", store.data.first()[probeKey])
     }
 
     @Test

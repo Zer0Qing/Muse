@@ -6,10 +6,9 @@ import kotlinx.serialization.Serializable
 /**
  * A2A (Agent-to-Agent) 1.0 协议数据模型。
  *
- * 参考 A2A 规范：Agent Card（`/.well-known/agent-card.json`）+ JSON-RPC 2.0 端点（`/a2a`）。
+ * Agent Card（`/.well-known/agent-card.json`）与 JSON-RPC 2.0 端点（`/a2a`）。
  * 本文件只定义线协议结构；执行逻辑见 [A2aHandler]。
  *
- * 设计：与 Muse 现有 `HostWebSocketGateway` 私有协议并存 —— 后者是长连接事件推送，
  * A2A 是请求-响应式 JSON-RPC，供外部 agent/平台按标准调用。
  */
 

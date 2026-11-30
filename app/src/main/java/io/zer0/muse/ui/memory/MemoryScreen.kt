@@ -1314,7 +1314,7 @@ private fun MemoryConstellationTab(
         initialValue = io.zer0.muse.data.MemoryGraphConfig(),
     )
     var showGraphSettings by remember { mutableStateOf(false) }
-    var graphEditTarget by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    var graphEditTarget by remember(scope, spaceId) { mutableStateOf<Pair<Long, String>?>(null) }
     val ioScope = rememberCoroutineScope()
 
     LaunchedEffect(scope, spaceId) { graphViewModel.load(scope, spaceId) }
@@ -1332,7 +1332,7 @@ private fun MemoryConstellationTab(
 
     Box(modifier = containerModifier) {
         when {
-            graphState.isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            graphState.isLoading || graphState.scope != scope || graphState.spaceId != spaceId -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 MuseLoadingState()
             }
             graphState.nodes.isEmpty() -> Box(Modifier.fillMaxSize().padding(MuseSpacing.xl), contentAlignment = Alignment.Center) {

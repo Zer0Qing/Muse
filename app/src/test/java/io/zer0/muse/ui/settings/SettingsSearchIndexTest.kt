@@ -168,15 +168,15 @@ class SettingsSearchIndexTest {
     }
 
     @Test
-    fun `web access entry is indexed in the connection group`() {
-        val record = records.single { it.titleRes == R.string.settings_screen_web_access }
-        assertEquals("网页版访问必须挂在「连接」分类下", SettingsGroupKind.CONNECTION, record.group)
-        assertTrue("网页版访问必须可点进页面", record.action is SettingsEntryAction.Navigate)
+    fun `connection service entry is indexed in the connection group`() {
+        val record = records.single { it.titleRes == R.string.connection_service_title }
+        assertEquals("连接服务必须挂在「连接」分类下", SettingsGroupKind.CONNECTION, record.group)
+        assertTrue("连接服务必须可点进页面", record.action is SettingsEntryAction.Navigate)
 
-        listOf("网页版", "二维码", "局域网").forEach { keyword ->
+        listOf("连接服务", "A2A", "局域网").forEach { keyword ->
             assertTrue("关键词「$keyword」缺失，搜索命中不到", record.keywords.contains(keyword))
         }
-        assertTrue("拼音关键词缺失", record.keywords.contains("wangyeban"))
+        assertTrue("拼音关键词缺失", record.keywords.contains("lianjiefuwu"))
     }
 
     @Test

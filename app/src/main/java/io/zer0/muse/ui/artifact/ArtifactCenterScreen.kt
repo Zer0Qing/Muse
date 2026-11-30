@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -24,11 +26,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,11 +49,11 @@ import coil.compose.AsyncImage
 import io.zer0.muse.R
 import io.zer0.muse.data.artifact.ArtifactEntity
 import io.zer0.muse.data.artifact.ArtifactRepository
+import io.zer0.muse.data.artifact.artifactLibrarySearchPattern
 import io.zer0.muse.data.media.MediaAssetStorage
 import io.zer0.muse.data.media.MediaGenAssetEntity
 import io.zer0.muse.data.media.MediaGenTaskEntity
 import io.zer0.muse.data.media.MediaGenerationManager
-import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseChip
@@ -74,6 +79,9 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.largeCard
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.distinctUntilChanged
 import org.koin.compose.koinInject
 import java.io.File
 
@@ -181,19 +189,11 @@ fun ArtifactCenterScreen(
     repository: ArtifactRepository = koinInject(),
     mediaManager: MediaGenerationManager = koinInject(),
     mediaStorage: MediaAssetStorage = koinInject(),
-    sessionRepository: SessionRepository = koinInject(),
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val widthClass = rememberWindowWidthClass()
-
-    val artifacts by repository.observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
-    val mediaAssets by mediaManager.observeAssets().collectAsStateWithLifecycle(initialValue = emptyList())
-    val sessions by sessionRepository.observeAllSessions().collectAsStateWithLifecycle(initialValue = emptyList())
-    val sessionTitlesById = remember(sessions) {
-        sessions.associate { it.id to it.title }
-    }
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedFilter by rememberSaveable { mutableStateOf(LibraryFilter.ALL) }
@@ -204,18 +204,55 @@ fun ArtifactCenterScreen(
     var deleteMediaTarget by remember { mutableStateOf<MediaGenAssetEntity?>(null) }
     var previewMediaImage by remember { mutableStateOf<MediaGenAssetEntity?>(null) }
     var playingMediaVideo by remember { mutableStateOf<MediaGenAssetEntity?>(null) }
+    var pageSize by rememberSaveable { mutableIntStateOf(60) }
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
 
-    val items = remember(artifacts, mediaAssets, sessionTitlesById, selectedFilter, searchQuery) {
-        filterAndMergeLibraryItems(
-            artifacts = artifacts,
-            mediaAssets = mediaAssets,
-            sessionTitlesById = sessionTitlesById,
-            filter = selectedFilter,
-            query = searchQuery,
-        )
+    var committedQuery by remember { mutableStateOf(searchQuery.trim()) }
+    LaunchedEffect(searchQuery) {
+        kotlinx.coroutines.delay(180)
+        committedQuery = searchQuery.trim()
     }
+    val normalizedQuery = remember(committedQuery) { artifactLibrarySearchPattern(committedQuery) }
+    val artifactsFlow = remember(normalizedQuery, selectedFilter, pageSize) {
+        repository.observeLibraryPage(normalizedQuery, selectedFilter.name, pageSize + 1)
+    }
+    val mediaAssetsFlow = remember(normalizedQuery, selectedFilter, pageSize) {
+        if (selectedFilter == LibraryFilter.ALL || selectedFilter == LibraryFilter.MEDIA) {
+            mediaManager.observeAssetsPage(normalizedQuery, pageSize + 1)
+        } else {
+            kotlinx.coroutines.flow.flowOf(emptyList())
+        }
+    }
+    val libraryItemsFlow = remember(artifactsFlow, mediaAssetsFlow, pageSize) {
+        kotlinx.coroutines.flow.combine(artifactsFlow, mediaAssetsFlow) { artifacts, mediaAssets ->
+            val merged = artifacts.map { row ->
+                LibraryItem.Artifact(row.artifact, row.sourceSessionTitle?.takeIf(String::isNotBlank))
+            } + mediaAssets.map { LibraryItem.Media(it) }
+            merged.sortedByDescending { it.createdAt }.take(pageSize) to (merged.size > pageSize)
+        }.flowOn(kotlinx.coroutines.Dispatchers.Default)
+    }
+    val libraryPage by libraryItemsFlow.collectAsStateWithLifecycle(initialValue = emptyList<LibraryItem>() to false)
+    val (items, hasMore) = libraryPage
+    val hasAnyItemsFlow = remember(repository) { repository.observeLibraryHasItems() }
+    val hasAnyLibraryData by hasAnyItemsFlow.collectAsStateWithLifecycle(initialValue = false)
 
-    val hasAnyLibraryData = artifacts.isNotEmpty() || mediaAssets.isNotEmpty()
+    LaunchedEffect(committedQuery, selectedFilter) {
+        pageSize = 60
+        listState.requestScrollToItem(0)
+        gridState.requestScrollToItem(0)
+    }
+    LaunchedEffect(widthClass, items.lastOrNull()?.key, hasMore) {
+        if (!hasMore) return@LaunchedEffect
+        snapshotFlow {
+            if (widthClass == WindowWidthClass.Expanded) {
+                gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+            } else {
+                listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+            }
+        }.distinctUntilChanged().first { index -> index != null && index >= items.lastIndex - 4 }
+        pageSize += 60
+    }
 
     MusePageScaffold(
         topBar = {
@@ -263,6 +300,7 @@ fun ArtifactCenterScreen(
             } else if (widthClass == WindowWidthClass.Expanded) {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
+                    state = gridState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(
                         start = MusePaddings.screen,
@@ -292,6 +330,7 @@ fun ArtifactCenterScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(
                         start = MusePaddings.screen,
@@ -445,7 +484,9 @@ fun ArtifactCenterScreen(
     }
 
     playingMediaVideo?.let { asset ->
-        val live = mediaAssets.firstOrNull { it.id == asset.id } ?: asset
+        val assetFlow = remember(asset.id) { mediaManager.observeAsset(asset.id) }
+        val updatedAsset by assetFlow.collectAsStateWithLifecycle(initialValue = asset)
+        val live = updatedAsset ?: asset
         val playableUri = File(live.localPath).takeIf { it.exists() }?.let { "file://${it.absolutePath}" }
             ?: live.remoteUrl
             ?: live.localPath

@@ -179,7 +179,7 @@ class FreeModelConfigSourceTest {
             {
               "version": 1,
               "baseUrl": "https://apihub.agnes-ai.com/v1",
-              "model": "agnes-2.5-flash",
+              "model": "agnes-3.0-flash",
               "apiKey": "sk-test",
               "displayName": "",
               "contextWindow": 512000,
@@ -193,13 +193,13 @@ class FreeModelConfigSourceTest {
         val s = source(response = served)
         s.refresh(force = true)
         val config = s.current()
-        assertEquals("agnes-2.5-flash", config.model)
+        assertEquals("agnes-3.0-flash", config.model)
         assertEquals("https://apihub.agnes-ai.com/v1", config.baseUrl)
         assertEquals(512_000, config.contextWindow)
         assertEquals(65_536, config.maxOutputTokens)
         assertTrue("vision 必须解析", config.supportsVision)
         assertTrue("tools 必须解析", config.supportsTools)
         assertTrue("reasoning 必须解析", config.supportsReasoning)
-        assertTrue("空 displayName 时回退到 model", config.effectiveDisplayName == "agnes-2.5-flash")
+        assertTrue("空 displayName 时回退到 model", config.effectiveDisplayName == "agnes-3.0-flash")
     }
 }

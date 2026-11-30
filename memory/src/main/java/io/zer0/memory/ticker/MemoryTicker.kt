@@ -295,8 +295,8 @@ class MemoryTicker(
 
     // v1.0.51: healthFlow 初始化为当前 health 快照,而非空 map,
     // 订阅方首次读取即可看到全部步骤的初始健康状态(而非等首次 publishHealth)
-    private val healthFlow = MutableStateFlow<Map<String, StepHealth>>(health.toMap())
-    val healthFlow: StateFlow<Map<String, StepHealth>> = healthFlow.asStateFlow()
+    private val mutableHealthFlow = MutableStateFlow<Map<String, StepHealth>>(health.toMap())
+    val healthFlow: StateFlow<Map<String, StepHealth>> = mutableHealthFlow.asStateFlow()
 
     /**
      * v1.0.51: 存量记忆迁移进度 — 升级后首次启动补跑历史 session 摘要时实时报告。
@@ -313,8 +313,8 @@ class MemoryTicker(
         val done: Boolean,
     )
 
-    private val backfillProgressFlow = MutableStateFlow<BackfillProgress?>(null)
-    val backfillProgressFlow: StateFlow<BackfillProgress?> = backfillProgressFlow.asStateFlow()
+    private val mutableBackfillProgressFlow = MutableStateFlow<BackfillProgress?>(null)
+    val backfillProgressFlow: StateFlow<BackfillProgress?> = mutableBackfillProgressFlow.asStateFlow()
 
     /**
      * v1.0.51: per-step 错误去重签名 — 替代原全局单一 _lastErrorSig。
@@ -403,7 +403,7 @@ class MemoryTicker(
     }
 
     private fun publishHealth() {
-        healthFlow.value = health.toMap()
+        mutableHealthFlow.value = health.toMap()
     }
 
     private fun logStepError(label: String, err: Throwable) {
@@ -1361,12 +1361,12 @@ class MemoryTicker(
 
     /** v1.0.51: 报告 backfill 进度(供 UI 实时展示)。 */
     fun reportBackfillProgress(progress: BackfillProgress) {
-        backfillProgressFlow.value = progress
+        mutableBackfillProgressFlow.value = progress
     }
 
     /** v1.0.51: 清除 backfill 进度(迁移完成后调用,UI 进度条自动隐藏)。 */
     fun clearBackfillProgress() {
-        backfillProgressFlow.value = null
+        mutableBackfillProgressFlow.value = null
     }
 
     /**

@@ -138,8 +138,7 @@ class KlingVideoProvider(
                     ?: error("Kling submit 响应缺少 data: $respBody")
                 val taskId = data["task_id"]?.jsonPrimitive?.content
                     ?: error("Kling submit 响应缺少 task_id: $respBody")
-                apiKeyForQuery[taskId] = request.apiKey
-                baseUrlForQuery[taskId] = request.baseUrl?.trim()?.trimEnd('/')?.ifBlank { baseUrl } ?: baseUrl
+                restorePollContext(taskId, request)
                 Logger.i(TAG, "submit 成功: taskId=$taskId")
                 VideoSubmitResult(taskId = taskId, isAsync = true, modelName = request.model)
             }
@@ -152,6 +151,11 @@ class KlingVideoProvider(
      * 轮询调度(自适应频率 / 错误计数)由 [VideoGenerationService] 统一处理。
      * 本方法在网络异常时返回 PENDING + errorMessage,让上层按连续错误计数处理。
      */
+    override fun restorePollContext(taskId: String, request: VideoGenRequest) {
+        apiKeyForQuery[taskId] = request.apiKey
+        baseUrlForQuery[taskId] = request.baseUrl?.trim()?.trimEnd('/')?.ifBlank { baseUrl } ?: baseUrl
+    }
+
     override suspend fun poll(taskId: String): VideoPollResult = withContext(Dispatchers.IO) {
         val r = resultOf {
             val effectiveBase = baseUrlForQuery[taskId] ?: baseUrl

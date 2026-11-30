@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="structured_card_progress">%1$s / %2$s 已完成</string>
+    <string name="structured_card_save_failed">勾选未保存，请重试</string>
+    <string name="structured_card_unavailable">暂时无法显示卡片</string>
+</resources>

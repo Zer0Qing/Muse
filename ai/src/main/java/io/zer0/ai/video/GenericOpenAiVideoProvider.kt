@@ -138,12 +138,7 @@ class GenericOpenAiVideoProvider(
                     ?: root["task"]?.jsonPrimitive?.content
                     ?: error("视频生成响应中未找到视频 URL 或 task_id: $respBody")
 
-                taskContext[taskId] = TaskContext(
-                    apiKey = request.apiKey,
-                    baseUrl = baseUrl,
-                    path = path,
-                    modelName = request.model,
-                )
+                restorePollContext(taskId, request)
                 Logger.i(TAG, "submit 异步任务: taskId=$taskId")
                 VideoSubmitResult(taskId = taskId, isAsync = true, modelName = request.model)
             }
@@ -155,6 +150,12 @@ class GenericOpenAiVideoProvider(
      *
      * GET {baseUrl}{path}/{taskId}
      */
+    override fun restorePollContext(taskId: String, request: VideoGenRequest) {
+        val baseUrl = (request.baseUrl ?: DEFAULT_BASE_URL).trimEnd('/')
+        val path = request.videoGenerationsPath?.trim()?.trim('/')?.ifBlank { DEFAULT_PATH } ?: DEFAULT_PATH
+        taskContext[taskId] = TaskContext(request.apiKey, baseUrl, path, request.model)
+    }
+
     override suspend fun poll(taskId: String): VideoPollResult = withContext(Dispatchers.IO) {
         val r = resultOf {
             val ctx = taskContext[taskId]

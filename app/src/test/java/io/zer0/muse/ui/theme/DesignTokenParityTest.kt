@@ -18,21 +18,7 @@ import org.junit.Test
 import java.io.File
 import kotlin.math.abs
 
-/**
- * Web 端设计令牌与 Android 端 Kotlin 常量的漂移检测。
- *
- * 单一来源是 `web/apps/client/src/design/tokens.json`（Web 侧读取它，
- * 由 `src/design/token-css.ts` 生成 `--muse-*` CSS 变量）。Android 侧的权威值仍是
- * `ui/theme` 目录下的 Kotlin 文件里的常量。任何一侧单改（改颜色、改字号、改圆角、改动效时长）
- * 都会让本测试变红——这就是它的唯一职责，不做业务断言。
- *
- * 覆盖范围：全部颜色（含默认预设主题的 colorScheme 槽位）、完整字号阶梯（字号/行高/字重/
- * 字距）、全部圆角、全部动效时长与位移比例、弹簧三档参数、间距、高程、图标尺寸、组件专属几何。
- *
- * 注意：`colors.web.*` 是 Web 外壳的历史色板（SaaS 暖米色布局），Android 侧没有对应
- * 常量，因此只做键集守卫、不逐值比对；`motion.easings` 的贝塞尔控制点在 Compose 的
- * Easing 对象上读不回来，同样只做键集守卫。
- */
+/** 检测 Android 设计令牌与测试基线之间的意外偏移。 */
 class DesignTokenParityTest {
 
     private val tokens: JsonObject by lazy { loadTokens() }
@@ -43,7 +29,7 @@ class DesignTokenParityTest {
     fun `tokens json is reachable from the repository root`() {
         val file = File(repoRoot(), TOKENS_RELATIVE_PATH)
         assertTrue(
-            "找不到 Web 设计令牌文件：${file.absolutePath}（当前工作目录 ${File(".").absolutePath}）。" +
+            "找不到设计令牌基线文件：${file.absolutePath}（当前工作目录 ${File(".").absolutePath}）。" +
                 "请确认 tokens.json 仍在 ${TOKENS_RELATIVE_PATH}，不要静默跳过本测试。",
             file.isFile,
         )
@@ -657,7 +643,7 @@ class DesignTokenParityTest {
         val file = File(repoRoot(), TOKENS_RELATIVE_PATH)
         if (!file.isFile) {
             throw AssertionError(
-                "找不到 Web 设计令牌文件：${file.absolutePath}（当前工作目录 ${File(".").absolutePath}）。" +
+                "找不到设计令牌基线文件：${file.absolutePath}（当前工作目录 ${File(".").absolutePath}）。" +
                     "本测试不允许静默跳过：请确认 tokens.json 位于仓库根的 $TOKENS_RELATIVE_PATH。",
             )
         }
@@ -681,7 +667,7 @@ class DesignTokenParityTest {
     }
 
     private companion object {
-        const val TOKENS_RELATIVE_PATH = "web/apps/client/src/design/tokens.json"
+        const val TOKENS_RELATIVE_PATH = "app/src/test/resources/design/tokens.json"
         val rgbaPattern = Regex("^rgba\\(([^)]*)\\)$")
         val webLightKeys = setOf(
             "bg", "bgDeep", "surface", "surfaceRaised", "surfaceMuted", "ink", "inkSoft", "inkMuted",

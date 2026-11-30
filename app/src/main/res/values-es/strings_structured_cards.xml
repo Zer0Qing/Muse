@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="structured_card_progress">%1$s de %2$s completados</string>
+    <string name="structured_card_save_failed">No se pudo guardar el cambio. Inténtalo de nuevo.</string>
+    <string name="structured_card_unavailable">Esta tarjeta no está disponible.</string>
+</resources>

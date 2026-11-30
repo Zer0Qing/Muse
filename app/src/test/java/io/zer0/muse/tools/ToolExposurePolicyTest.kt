@@ -88,6 +88,17 @@ class ToolExposurePolicyTest {
     )
 
     @Test
+    fun `comparison and checklist intent keep card tools visible without forcing a call`() {
+        val tools = manyTools + tool("update_card_data")
+        for (prompt in listOf("帮我对比这三个方案", "给我一份出发前的勾选清单", "Compare these plans", "Make a trip checklist")) {
+            val exposed = ToolExposurePolicy.filterToolsForRequest(prompt, tools)
+            assertTrue(exposed.any { it.name == "show_card" })
+            assertTrue(exposed.any { it.name == "update_card_data" })
+            assertFalse(ToolExposurePolicy.shouldRequireTool(prompt, exposed.filterNot { it.name.startsWith("mcp_") }))
+        }
+    }
+
+    @Test
     fun `session keywords expose the session family`() {
         // v2.6.2（用户反馈）: 助手翻看其他会话 —— “会话”类关键词应带出 session_read。
         val filtered = ToolExposurePolicy.filterToolsForRequest("帮我看看之前的会话都聊了什么", manyTools)

@@ -48,6 +48,7 @@ switch ($Lane) {
             'ci/test/test_check_ktlint_report.py',
             'ci/test/test_check_detekt_debt.py',
             'ci/test/test_baseline_fail_closed.py',
+            'ci/test/test_perf_hotspots.py',
             'ci/test/test_check_localizations.py',
             'ci/test/test_repo_hygiene.py',
             'ci/test/test_migration_coverage.py',

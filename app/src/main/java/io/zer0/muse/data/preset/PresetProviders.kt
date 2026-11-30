@@ -983,12 +983,36 @@ class PresetProviders(
         category = ProviderCategory.OFFICIAL,
         models = listOf(
             // chat 模型(支持视觉输入 + 工具调用)
-            // 上下文按实测下限保守取值：379k token 输入仍能正常响应，
-            // 这里填 256k 留足安全边界，不标虚高的 512k。
+            // 2026-11-30 起 2.5 Flash 下线，默认模型换成 3.0 Flash。
+            //
+            // 上下文仍按**实测下限**保守取值，不直接写官方声明的 512K：
+            // 官方 wiki 写 512K，但真机 379k 输入才验过，写满会让上下文预算
+            // 高估实际可容纳量，结果就是请求被上游 400。宁可少报，
+            // 让用户自己改大，也不要报一个没验过的上限。
+            // 3.0 Flash 与 2.5 的上下文/输出上限官方声明一致，所以沿用 256K。
+            chatModel(
+                "preset_agnes",
+                "agnes-3.0-flash",
+                "Agnes 3.0 Flash",
+                contextWindow = 262_144,
+                supportsTools = true,
+                supportsVision = true,
+            ),
+            // 2.5 Flash 保留在清单里直到下线：
+            // 已经选它的用户不会因为升级 APK 突然发现模型不见了；
+            // 上游下线后请求会自然报错，那时用户自己会换。
             chatModel(
                 "preset_agnes",
                 "agnes-2.5-flash",
-                "Agnes 2.5 Flash",
+                "Agnes 2.5 Flash（即将下线）",
+                contextWindow = 262_144,
+                supportsTools = true,
+                supportsVision = true,
+            ),
+            chatModel(
+                "preset_agnes",
+                "agnes-3.0-pro",
+                "Agnes 3.0 Pro",
                 contextWindow = 262_144,
                 supportsTools = true,
                 supportsVision = true,

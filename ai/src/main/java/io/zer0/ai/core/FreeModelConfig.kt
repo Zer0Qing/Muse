@@ -52,7 +52,9 @@ object FreeModelConfig {
     val BUILT_IN_DEFAULT: FreeModelRemoteConfig = FreeModelRemoteConfig(
         version = 0,
         baseUrl = "https://apihub.agnes-ai.com/v1",
-        model = "agnes-2.5-flash",
+        // 2.5 Flash 官方公告 2026-11-30 下线，默认值跟着迁到 3.0 Flash。
+        // 3.0 Flash 在 2.5 基础上多支持视频画面输入（video_url），上下文与输出上限一致。
+        model = "agnes-3.0-flash",
         apiKey = "",
         displayName = "",
         contextWindow = 512_000,
@@ -191,9 +193,14 @@ object FreeModelConfig {
 
     /**
      * 历史兼容模型 id —— 已配置过它们的用户不该因轮换突然拿不到 key。
+     *
+     * 含 agnes-2.5-flash：它将在 2026-11-30 下线，默认模型已迁到 3.0 Flash。
+     * 保留在兼容列表里是为了让「服务端派发配置还没刷新」的窗口期内，
+     * 本地缓存里仍写着 2.5 的客户端不至于立刻拿不到 key；下线后自然失效。
      */
     private val LEGACY_FREE_MODEL_IDS: Set<String> = setOf(
         "THUDM/GLM-4-9B-0414",
         "Qwen/Qwen3-8B",
+        "agnes-2.5-flash",
     )
 }

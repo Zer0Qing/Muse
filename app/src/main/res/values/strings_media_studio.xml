@@ -37,6 +37,7 @@
     <string name="media_studio_task_retry">重试</string>
     <string name="media_studio_task_dismiss">移除</string>
     <string name="media_studio_task_interrupted">应用重启导致后台任务中断</string>
+    <string name="media_studio_submission_unknown">提交结果未知，请先到供应商查看任务和费用。</string>
 
     <string name="media_studio_filter_all">全部</string>
     <string name="media_studio_filter_images">图片</string>

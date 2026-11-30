@@ -106,6 +106,8 @@
     <string name="settings_provider_messages_path">Caminho de mensagens</string>
     <string name="settings_provider_models_path">Caminho dos modelos</string>
     <string name="settings_provider_refresh_models">Atualizar modelos upstream</string>
+    <string name="settings_provider_free_model_refreshed">Modelo gratuito atualizado para %1$s</string>
+    <string name="settings_provider_free_model_refresh_failed">Falha ao atualizar o modelo gratuito: %1$s</string>
     <string name="settings_provider_edit_model_abilities">Editar habilidades do modelo</string>
     <string name="settings_provider_ability_tools">Chamada de ferramenta</string>
     <string name="settings_provider_ability_reasoning">Raciocínio</string>
@@ -242,40 +244,16 @@
     <string name="settings_mcp_no_messages">(Sem mensagens)</string>
 
     <!-- ==================== WebServer Settings ==================== -->
-    <string name="settings_web_title">Servidor Web</string>
-    <string name="settings_web_desc">Inicie um servidor web incorporado no aplicativo para acessar sessões remotamente através de um navegador (é necessária a mesma LAN)</string>
-    <string name="settings_web_security_hint">Dica de segurança</string>
-    <string name="settings_web_access_warning">Outras pessoas no mesmo Wi-Fi podem acessar através do seguinte endereço + PIN</string>
-    <string name="settings_web_address_pin">Endereço: %1$s PIN: %2$s</string>
-    <string name="settings_web_pin_hint">O PIN serve apenas para verificação de acesso à web pela primeira vez;</string>
-    <string name="settings_web_enable">Habilitar servidor web</string>
-    <string name="settings_web_allow_lan">Permitir acesso LAN</string>
-    <string name="settings_web_https">Ativar HTTPS</string>
-    <string name="settings_web_https_fingerprint">Impressao digital do certificado (SHA-256)</string>
-    <string name="settings_web_port">Porta</string>
-    <string name="settings_web_port_subtitle">%1$d (reinicie o aplicativo para aplicar)</string>
-    <string name="settings_web_password">Senha de login</string>
-    <string name="settings_web_password_not_set">Não definido</string>
-    <string name="settings_web_regenerate_password">Regenerar senha</string>
-    <string name="settings_web_new_password">Nova senha: %1$s</string>
-    <string name="settings_web_pin">PIN de acesso à Web</string>
     <string name="settings_web_pin_not_set">Não definido (gerado automaticamente quando ativado)</string>
     <string name="settings_web_copy_pin">Copiar PIN</string>
     <string name="settings_web_pin_copied">PIN copiado: %1$s</string>
     <string name="settings_web_regenerate_pin">Regenerar PIN</string>
-    <string name="settings_web_new_pin">Novo PIN: %1$s (reinicie o aplicativo para aplicar)</string>
     <string name="settings_web_access_address">Endereço de acesso</string>
     <string name="settings_web_not_running">O serviço não está em execução; o endereço está indisponível</string>
     <string name="settings_web_copy_address">Copiar endereço</string>
     <string name="settings_web_address_copied">Copiado: %1$s</string>
-    <string name="settings_web_edit_port">Editar porta</string>
-    <string name="settings_web_port_number">Número da porta (1024-65535)</string>
-    <string name="settings_web_port_hint">Evite portas comuns como 8080/3000.</string>
-    <string name="settings_web_port_invalid">Porta inválida (1024-65535)</string>
-    <string name="settings_web_port_updated">Porta atualizada, reinicie o aplicativo para aplicar</string>
     <string name="settings_web_failed">Falha: %1$s</string>
     <string name="settings_web_status_running">Serviço em execução na porta %1$d</string>
-    <string name="settings_web_status_stopped">O serviço não está em execução</string>
     <string name="settings_web_status_failed">Falha ao iniciar o serviço: %1$s</string>
 
     <!-- ==================== Chat Settings ==================== -->
@@ -394,18 +372,18 @@
     <string name="settings_chat_background_failed">Falha ao processar a imagem; tente outra</string>
     <string name="cloud_backup_restore_failed_title">Falha na restauração</string>
     <string name="cloud_backup_restore_failed_desc">Não foi possível restaurar os dados da nuvem. Verifique a conexão de rede e as configurações de backup na nuvem e tente novamente.</string>
-    <string name="settings_backup_log_title">Cópias recentes</string>
+    <string name="settings_backup_log_title">Snapshots locais dos bancos de dados</string>
     <string name="settings_backup_log_empty">Nenhuma cópia ainda</string>
     <string name="settings_backup_log_success">Sucesso</string>
     <string name="settings_backup_log_failed">Falha</string>
     <string name="audit_log_category_agent">Execuções do agente</string>
     <string name="settings_backup_import_password_hint">Senha do backup (se necessária para descriptografar)</string>
     <string name="cloud_backup_provider_secrets_require_password">Defina uma senha de backup para enviar uma cópia com chaves de provedores.</string>
-    <string name="settings_backup_log_restore_hint">Clique para restaurar (todas as conversas, mensagens e memórias) · %1$s</string>
+    <string name="settings_backup_log_restore_hint">Restaure os bancos de dados e as configurações deste snapshot · %1$s</string>
     <string name="settings_backup_overwrite_confirm">O backup selecionado substituirá todas as conversas, mensagens, memórias e dados de experiência atuais (uma cópia de proteção será criada automaticamente antes de restaurar). Continuar?</string>
     <string name="settings_backup_overwrite_confirm_action">Continuar</string>
     <string name="settings_backup_password_unavailable">A senha do backup expirou. Configure uma nova senha de backup antes de enviar.</string>
-    <string name="settings_backup_restore_auto_confirm">O backup automático selecionado substituirá todas as conversas, mensagens, memórias e dados de experiência. Uma cópia de proteção dos dados atuais será gerada antes de restaurar, e é possível reverter automaticamente em caso de falha. Continuar?</string>
+    <string name="settings_backup_restore_auto_confirm">Os bancos de dados e as configurações do snapshot substituirão os dados locais correspondentes. Snapshots antigos podem incluir apenas alguns bancos de dados. Anexos, como avatares, continuarão usando os arquivos locais.</string>
     <string name="settings_backup_restore_auto_confirm_action">Restaurar</string>
     <string name="settings_backup_restore_auto_confirm_title">Restaurar do backup automático?</string>
     <string name="settings_backup_restore_auto_done">Restauração concluída: %1$d conversas, %2$d mensagens</string>

@@ -177,21 +177,9 @@
     <string name="settings_screen_data_backup">Backup completo</string>
     <string name="settings_screen_data_import">Importação de dados</string>
     <!-- Acesso web (Ajustes -> Conexão): endereço / PIN / QR code -->
-    <string name="settings_screen_web_access">Acesso web</string>
-    <string name="settings_web_access_intro">Abra o endereço abaixo no navegador do iPhone ou do PC e informe o PIN para usar a versão web.</string>
-    <string name="settings_web_access_enable">Ativar acesso web</string>
     <string name="settings_web_access_lan">Permitir acesso na rede local</string>
-    <string name="settings_web_access_lan_on">Celulares e PCs na mesma Wi-Fi podem abrir</string>
     <string name="settings_web_access_lan_off">Apenas neste dispositivo</string>
-    <string name="settings_web_access_local_only_hint">Apenas neste dispositivo: outros não conseguem escanear este QR code</string>
     <string name="settings_web_access_no_ip">Nenhum IP local encontrado: conecte-se a uma Wi-Fi ou verifique se o roteador isola dispositivos</string>
-    <string name="settings_web_access_scan_hint">Escaneie com a câmera do celular para abrir</string>
-    <string name="settings_web_access_first_login_hint">O primeiro acesso pede o PIN de 6 dígitos acima</string>
-    <string name="settings_web_access_pin_regenerated">Novo PIN: %1$s; os outros dispositivos precisam entrar de novo</string>
-    <string name="settings_web_access_qr_cd">QR code do endereço de acesso web</string>
-    <string name="settings_web_access_tip_iphone">No iPhone, abra no Safari e use Compartilhar → Adicionar à Tela de Início para usar em tela cheia</string>
-    <string name="settings_web_access_tip_same_wifi">O celular e este dispositivo precisam estar na mesma Wi-Fi</string>
-    <string name="settings_web_access_tip_disable">Ao desligar a chave, os outros dispositivos são desconectados imediatamente</string>
     <string name="settings_screen_rag">Recuperação de Conhecimento</string>
     <!-- Data &amp; Privacy group (PII Guard) -->
     <string name="settings_screen_pii_guard">Proteção de privacidade de informações de identificação pessoal</string>

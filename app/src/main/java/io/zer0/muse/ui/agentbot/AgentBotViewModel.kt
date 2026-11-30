@@ -92,6 +92,8 @@ import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
 import io.zer0.muse.data.skill.SkillRepository
 import io.zer0.muse.data.withResolvedEndpoint
 import io.zer0.muse.ui.chat.readImageContentBase64
+import io.zer0.ai.core.Model
+import io.zer0.ai.core.ProviderConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -146,7 +148,7 @@ class AgentBotViewModel(
     private val scheduler: BotTaskScheduler,
     private val publication: PublicationService,
     private val approvals: ApprovalService,
-    allowances: ConversationToolAllowanceStore,
+    private val allowances: ConversationToolAllowanceStore,
     private val coordinator: ForegroundCoordinator,
     private val sessions: io.zer0.muse.data.session.SessionRepository,
     private val resultApplier: BotResultApplier,
@@ -277,6 +279,9 @@ class AgentBotViewModel(
     private var suggestionGenerationJob: Job? = null
     private var suggestionContextKey: String? = null
     private var conversationSuggestion: AgentSuggestion? = null
+    private val generatedSuggestionTurns = mutableSetOf<String>()
+    private val suggestionResultsByTurn = mutableMapOf<String, AgentSuggestion?>()
+    private val suggestionRoutesByMessageId = mutableMapOf<String, Pair<ProviderConfig, Model>>()
     private var enabledRoutineCount = 0
 
     private val _aboutYouProfile = MutableStateFlow(AboutYouProfile())
@@ -530,37 +535,37 @@ class AgentBotViewModel(
             enabledRoutineCount = enabledRoutineCount,
             hasConversationHistory = hasConversationHistory,
         )
-        val liveSuggestions = AgentSuggestionEngine.generate(input)
+        val liveSuggestions = AgentSuggestionEngine.generate(input, dismissedSuggestionIds)
         val recentMessages = messages.takeLast(6)
         val latestMessage = recentMessages.lastOrNull()
         val hasCompletedTurn = latestMessage?.role == AgentBotUiState.Role.BOT &&
             recentMessages.dropLast(1).any { it.role == AgentBotUiState.Role.USER }
-        val contextKey = if (hasCompletedTurn) {
-            buildString {
-                append(currentBotId).append('|').append(currentSessionId)
-                append("|route:").append(modelRoutes.value.foreground)
-                recentMessages.forEach { message ->
-                    append('|').append(message.messageId).append(':').append(message.text.take(700))
-                }
-                append("|tasks:").append(projection?.inProgress.orEmpty().joinToString { it.taskId })
-                append("|approvals:").append(projection?.pendingApprovals.orEmpty().joinToString { it.approvalId })
-            }
-        } else {
-            null
+        val latestId = latestMessage?.messageId
+        val contextKey = latestId?.takeIf { hasCompletedTurn }?.let {
+            "$currentBotId|$currentSessionId|$it"
         }
 
         if (contextKey != suggestionContextKey) {
             suggestionGenerationJob?.cancel()
             suggestionGenerationJob = null
             suggestionContextKey = contextKey
-            conversationSuggestion = null
-            if (contextKey != null) {
-                suggestionGenerationJob = viewModelScope.launch {
-                    val suggestion = generateConversationSuggestion(recentMessages, projection, contextKey)
-                    if (suggestionContextKey == contextKey) {
-                        conversationSuggestion = suggestion
-                        publishSuggestions(liveSuggestions)
-                    }
+            conversationSuggestion = contextKey?.let { suggestionResultsByTurn[it] }
+        }
+        val route = latestId?.let(suggestionRoutesByMessageId::get)
+        if (contextKey != null && route != null && contextKey !in generatedSuggestionTurns &&
+            suggestionGenerationJob?.isActive != true
+        ) {
+            suggestionGenerationJob = viewModelScope.launch {
+                kotlinx.coroutines.delay(SUGGESTION_DEBOUNCE_MS)
+                val currentMessages = transcript.value.takeLast(6)
+                if (suggestionContextKey != contextKey || currentMessages.lastOrNull()?.messageId != latestId) return@launch
+                generatedSuggestionTurns.add(contextKey)
+                trimSuggestionState()
+                val suggestion = generateConversationSuggestion(currentMessages, lastProjection, contextKey, route)
+                if (suggestionContextKey == contextKey) {
+                    suggestionResultsByTurn[contextKey] = suggestion
+                    conversationSuggestion = suggestion
+                    refreshSuggestions()
                 }
             }
         }
@@ -569,17 +574,26 @@ class AgentBotViewModel(
 
     private fun publishSuggestions(liveSuggestions: List<AgentSuggestion>) {
         val contextual = conversationSuggestion
-        _suggestions.value = (if (contextual == null) liveSuggestions else listOf(contextual) + liveSuggestions)
+        val candidates = (if (contextual == null) liveSuggestions else listOf(contextual) + liveSuggestions)
             .distinctBy { it.id }
             .sortedByDescending { it.priority }
-            .take(3)
             .filterNot { it.id in dismissedSuggestionIds }
+        _suggestions.value = candidates.take(3)
+    }
+
+    private fun trimSuggestionState() {
+        while (generatedSuggestionTurns.size > MAX_SUGGESTION_TURNS) {
+            val oldest = generatedSuggestionTurns.firstOrNull() ?: break
+            generatedSuggestionTurns.remove(oldest)
+            suggestionResultsByTurn.remove(oldest)
+        }
     }
 
     private suspend fun generateConversationSuggestion(
         messages: List<AgentBotUiState.PublishedMessage>,
         projection: AgentBotProjection?,
         contextKey: String,
+        suggestionRoute: Pair<ProviderConfig, Model>,
     ): AgentSuggestion? {
         val latestMessage = messages.lastOrNull()
         if (latestMessage == null || latestMessage.role != AgentBotUiState.Role.BOT ||
@@ -587,45 +601,10 @@ class AgentBotViewModel(
         ) {
             return null
         }
+        val (provider, model) = suggestionRoute
         val chatService = runCatching { koinContext?.getOrNull<io.zer0.ai.ChatService>() }
             .onFailure { Logger.w("AgentBotVM", "Failed to resolve suggestion model: ${it.message}", it) }
             .getOrNull() ?: return null
-        val assistant = try {
-            assistantRepository?.getById(currentBotId)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: java.io.IOException) {
-            Logger.w("AgentBotVM", "Failed to read current assistant model: ${error.message}", error)
-            null
-        }
-        val store = configStore
-        val router = modelRouter
-        val routed = if (router != null && store != null) {
-            runCatching { router.resolve(AgentModelRouter.Role.FOREGROUND, store) }
-                .onFailure { Logger.w("AgentBotVM", "Failed to resolve foreground model: ${it.message}", it) }
-                .getOrNull() ?: (null to null)
-        } else {
-            null to null
-        }
-        val (providerConfig, routedModel) = if (routed.second != null) {
-            routed
-        } else if (assistant?.modelId != null && store != null) {
-            val providers = try {
-                store.getAllProviders()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: java.io.IOException) {
-                Logger.w("AgentBotVM", "Failed to load provider list: ${error.message}", error)
-                emptyList()
-            }
-            val matchedProvider = assistant.providerId?.takeIf { it.isNotBlank() }?.let { providerId ->
-                providers.firstOrNull { it.id == providerId && it.models.any { model -> model.id == assistant.modelId } }
-            } ?: providers.firstOrNull { provider -> provider.models.any { it.id == assistant.modelId } }
-            val matchedModel = matchedProvider?.models?.firstOrNull { it.id == assistant.modelId }
-            if (matchedModel != null) matchedProvider to matchedModel else routed
-        } else {
-            routed
-        }
         val liveContext = buildString {
             val activeTasks = projection?.inProgress.orEmpty().take(3)
             val approvals = projection?.pendingApprovals.orEmpty().take(3)
@@ -638,7 +617,7 @@ class AgentBotViewModel(
                 approvals.forEach {
                     append(
                         "- ",
-                    ).append(it.toolName.take(100)).append(": ").append(it.argumentsPreview.take(140)).append('\n')
+                    ).append(it.toolName.take(100)).append('\n')
                 }
             }
         }.ifBlank { "No active tasks or pending approvals." }
@@ -664,8 +643,8 @@ class AgentBotViewModel(
                         content = "Recent conversation:\n$conversation\n\nLive state:\n$liveContext",
                     ),
                 ),
-                model = routedModel,
-                providerConfig = providerConfig,
+                model = model,
+                providerConfig = provider,
                 temperature = 0.2f,
                 maxTokens = 120,
                 reasoningLevel = io.zer0.ai.core.ReasoningLevel.OFF,
@@ -682,8 +661,12 @@ class AgentBotViewModel(
         val parsed = runCatching { Json.parseToJsonElement(jsonText).jsonObject }
             .onFailure { Logger.w("AgentBotVM", "Failed to parse conversation suggestion: ${it.message}", it) }
             .getOrNull() ?: return null
-        val title = parsed["title"]?.jsonPrimitive?.contentOrNull?.trim()?.take(36).orEmpty()
-        val prompt = parsed["prompt"]?.jsonPrimitive?.contentOrNull?.trim()?.take(220).orEmpty()
+        val title = parsed["title"]
+            ?.let { element -> runCatching { element.jsonPrimitive.takeIf { it.isString }?.contentOrNull }.getOrNull() }
+            ?.trim()?.take(36).orEmpty()
+        val prompt = parsed["prompt"]
+            ?.let { element -> runCatching { element.jsonPrimitive.takeIf { it.isString }?.contentOrNull }.getOrNull() }
+            ?.trim()?.take(220).orEmpty()
         return if (title.isBlank() || prompt.isBlank()) {
             null
         } else AgentSuggestion(
@@ -2666,6 +2649,11 @@ class AgentBotViewModel(
             } else {
                 routedFromRouter
             }
+            val suggestionRoute = if (routedProvider != null && routedModel != null) {
+                routedProvider to routedModel
+            } else {
+                null
+            }
 
             val webSearchEnabled = runCatching {
                 settingsRepository?.webSearchConfigFlow?.first()?.enabled == true
@@ -2770,6 +2758,15 @@ class AgentBotViewModel(
             // 2. 落盘后的自然流式回复并入对话流
             if (outcome.publishedMessageId.isNotBlank()) {
                 published = true
+                suggestionRoute?.let { route ->
+                    suggestionRoutesByMessageId[outcome.publishedMessageId] = route
+                    if (suggestionRoutesByMessageId.size > 8) {
+                        suggestionRoutesByMessageId.keys
+                            .take(suggestionRoutesByMessageId.size - 8)
+                            .forEach(suggestionRoutesByMessageId::remove)
+                    }
+                    if (isCurrentScope()) refreshSuggestions()
+                }
                 // Agent 侧此前完全没接产物抽取：模型写一篇长报告，产物库永远是空的。
                 // 与单聊同一套判定（显式 <artifact> / 富卡片 / 长文交付物），只入库不改正文。
                 syncArtifactsForPublishedReply(
@@ -4436,6 +4433,8 @@ class AgentBotViewModel(
 
     companion object {
         private const val ROUTINE_APPROVE_OPTION_ID = "approve_routine"
+        private const val SUGGESTION_DEBOUNCE_MS = 250L
+        private const val MAX_SUGGESTION_TURNS = 8
         private const val ROUTINE_DISMISS_OPTION_ID = "dismiss_routine"
         private val cardJson = Json { ignoreUnknownKeys = true }
 

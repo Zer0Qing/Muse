@@ -25,7 +25,7 @@
 
 - Feishu: crie um app em open.feishu.cn, ative im:message, adicione o bot a um grupo; no console de API chame GET /im/v1/chats e copie o chat_id (comeca com oc_). Preencha App ID / App Secret / chat_id no Muse.
 
-- QQ: crie um bot em bot.q.qq.com e preencha AppID / AppSecret. O openid aparece automaticamente apos o bot receber uma mensagem (WebServer deve ser acessivel).
+- QQ: crie um bot em bot.q.qq.com e preencha AppID / AppSecret. O openid aparece automaticamente apos o bot receber uma mensagem (serviço de conexão deve ser acessivel).
 
 - Uso: diga "envie isto para o Feishu" e a IA usa a ferramenta de envio (com aprovacao).
 

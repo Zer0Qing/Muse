@@ -6,8 +6,6 @@
     <string name="notif_channel_chat_completed_desc">백그라운드 스트리밍 생성이 완료되면 알림</string>
     <string name="notif_channel_chat_live_update_name">세대 진행</string>
     <string name="notif_channel_chat_live_update_desc">스트리밍 생성 중 실시간 진행 알림</string>
-    <string name="notif_channel_web_server_name">웹 서버</string>
-    <string name="notif_channel_web_server_desc">웹 서버 실행 상태 알림</string>
     <string name="notif_channel_proactive_message_name">사전 메시지</string>
     <string name="notif_channel_proactive_message_desc">어시스턴트가 적극적으로 메시지를 보낼 때 알림</string>
     <!-- Notification title/content -->
@@ -16,8 +14,6 @@
     <string name="notif_proactive_action_dismiss">지금은 괜찮아요</string>
     <string name="notif_live_progress_title">생성 중 · %1$s</string>
     <string name="notif_live_progress_text">%1$d 문자</string>
-    <string name="notif_web_server_title">Muse 웹 서버 실행 중</string>
-    <string name="notif_web_server_text">포트 %1$d · LAN 장치에 액세스할 수 있습니다.</string>
     <!-- v1.133: App update notification (reuses CHANNEL_CHAT_COMPLETED) -->
     <string name="update_notif_title">새 버전 사용 가능</string>
     <string name="update_notif_text">%1$s이 출시되었습니다. 세부정보를 보려면 탭하세요.</string>

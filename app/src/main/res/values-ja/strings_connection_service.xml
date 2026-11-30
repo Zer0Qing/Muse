@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connection_service_title">接続サービス</string>
+    <string name="connection_service_intro">A2A クライアントとメッセージチャネルを接続します。A2A クライアントは PIN でアクセストークンを取得できます。</string>
+    <string name="connection_service_enable">接続サービスを有効にする</string>
+    <string name="connection_service_pin">接続 PIN</string>
+    <string name="connection_service_lan_on">同じネットワークの端末から接続できます</string>
+    <string name="connection_service_pin_regenerated">新しい PIN：%1$s</string>
+    <string name="connection_service_notification_desc">接続サービスの状態</string>
+    <string name="connection_service_notification_title">接続サービスを実行中</string>
+    <string name="connection_service_notification_text">ポート %1$d</string>
+    <string name="connection_service_diagnostics">接続サービスのリクエスト</string>
+</resources>

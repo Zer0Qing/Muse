@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -71,6 +72,7 @@ import io.zer0.muse.ui.navigation.SettingsAboutRoute
 import io.zer0.muse.ui.navigation.SettingsAgentRoute
 import io.zer0.muse.ui.navigation.SettingsCloudBackupRoute
 import io.zer0.muse.ui.navigation.SettingsDataRoute
+import io.zer0.muse.ui.navigation.SettingsWebAccessRoute
 import io.zer0.muse.ui.navigation.SettingsMemoryRoute
 import io.zer0.muse.ui.navigation.SettingsModelRoute
 import io.zer0.muse.ui.navigation.SettingsRoute
@@ -80,6 +82,8 @@ import io.zer0.muse.ui.navigation.chatNavGraph
 import io.zer0.muse.ui.navigation.settingsNavGraph
 import io.zer0.muse.ui.navigation.toolsNavGraph
 import io.zer0.muse.ui.onboarding.OnboardingScreen
+import io.zer0.muse.ui.settings.CloudBackupPage
+import io.zer0.muse.ui.settings.SettingsDataPage
 import io.zer0.muse.ui.quicknotes.QuickCaptureEdgeOverlay
 import io.zer0.muse.ui.quicknotes.QuickCaptureOverlayService
 import io.zer0.muse.ui.quicknotes.QuickNotesViewModel
@@ -507,6 +511,8 @@ private fun MuseNavGraph(
     // 老用户兼容:已有 Provider 配置的跳过完整引导
     val onboardingShown by settings.onboardingShownFlow.collectAsStateWithLifecycle(initialValue = true)
     var onboardingCompleted by rememberSaveable { mutableStateOf(false) }
+    var onboardingRestoreOpen by rememberSaveable { mutableStateOf(false) }
+    var onboardingCloudBackup by rememberSaveable { mutableStateOf<Boolean?>(null) }
     // 引导覆盖层阶段还没有 NavHost,完成页的跳转只能记一笔,等主导航出现后再走。
     var pendingOnboardingRoute by rememberSaveable { mutableStateOf<String?>(null) }
     val showOnboarding = settingsReady && !onboardingShown && !onboardingCompleted
@@ -600,13 +606,28 @@ private fun MuseNavGraph(
             if (settingsReady) {
                 // 开机引导页:首次启动且未完成引导时,全屏覆盖显示引导
                 if (showOnboarding) {
-                    OnboardingScreen(
-                        onComplete = { onboardingCompleted = true },
-                        onOpenSection = { route ->
-                            pendingOnboardingRoute = route
-                            onboardingCompleted = true
-                        },
-                    )
+                    val cloudSecrets = onboardingCloudBackup
+                    when {
+                        cloudSecrets != null -> {
+                            BackHandler { onboardingCloudBackup = null }
+                            CloudBackupPage(includeSecrets = cloudSecrets, onBack = { onboardingCloudBackup = null })
+                        }
+                        onboardingRestoreOpen -> {
+                            BackHandler { onboardingRestoreOpen = false }
+                            SettingsDataPage(
+                                onBack = { onboardingRestoreOpen = false },
+                                onOpenCloudBackup = { onboardingCloudBackup = it },
+                            )
+                        }
+                        else -> OnboardingScreen(
+                            onComplete = { onboardingCompleted = true },
+                            onRestoreBackup = { onboardingRestoreOpen = true },
+                            onOpenSection = { route ->
+                                pendingOnboardingRoute = route
+                                onboardingCompleted = true
+                            },
+                        )
+                    }
                 } else {
                     // Phase 8.10: 消费分享/Deep Link 结果
                     LaunchedEffect(pendingShareResult) {
@@ -730,6 +751,9 @@ private fun MuseNavGraph(
                             }
                             is ShareIntentHandler.ShareResult.OpenSettingsData -> {
                                 navController.navigate(SettingsDataRoute)
+                            }
+                            is ShareIntentHandler.ShareResult.OpenConnectionService -> {
+                                navController.navigate(SettingsWebAccessRoute)
                             }
                             is ShareIntentHandler.ShareResult.OpenCloudBackup -> {
                                 navController.navigate(SettingsCloudBackupRoute())

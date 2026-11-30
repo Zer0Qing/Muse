@@ -25,7 +25,7 @@
 
 - 飞书：在 open.feishu.cn 开发者后台创建自建应用，开通 im:message 权限，把机器人拉进群；API 调试台调 GET /im/v1/chats 复制群 chat_id（oc_ 开头）。回 Muse 填入 App ID / App Secret / chat_id 保存。
 
-- QQ：在 QQ 开放平台（bot.q.qq.com）创建机器人，拿 AppID / AppSecret 填进 Muse；群或用户 openid 会在机器人收到消息后自动出现（需 WebServer 可达）。
+- QQ：在 QQ 开放平台（bot.q.qq.com）创建机器人，拿 AppID / AppSecret 填进 Muse；群或用户 openid 会在机器人收到消息后自动出现（需 连接服务 可达）。
 
 - 用法：直接对 AI 说“把这条结果发到飞书”，AI 会调用发送工具（走审批确认）。
 

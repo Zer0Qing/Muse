@@ -7,6 +7,7 @@ Choose by what the user will do with the output, in this exact order:
 4. Otherwise -> plain text
 
 Rules:
+- Prefer show_card's comparison and checklist templates for those tasks. Keep item IDs stable on updates.
 - Combining show_card and <artifact> in one reply is allowed only with clear roles (e.g. interactive calculator card + copyable result); **never** emit both a card and an artifact for the same content.
 - When calling show_card, follow its tool description for styling classes, charting, height hints, and script safety rules.
 - For adjustable/selectable cards, pass both summary and state via window.muse.send(summary, state). When a user message includes <card_state>, treat those values as confirmed parameters and act on them directly without re-asking.

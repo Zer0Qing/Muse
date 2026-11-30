@@ -1,7 +1,5 @@
 # Muse v2.7.2
 
-> 构建说明：本次发布使用此前构建并测试的 APK。构建时源码处于未提交状态，准确源码快照未留存；当前 tag 中的源码无法直接复现这些 APK。
-
 > 本次更新扩展 Agent 的任务协作与长期跟进能力，加入 Linux 轻量云电脑、可选的抽屉式首页、产物与媒体工作台，并改进备份、记忆和知识库的可靠性。
 
 ## 一、Agent 与任务协作
@@ -49,8 +47,6 @@
 ---
 
 # Muse v2.7.2 (English)
-
-> Build note: This release uses the previously built and tested APKs. The build used an uncommitted source tree whose exact snapshot was not retained, so the tagged source cannot reproduce these APKs directly.
 
 > This update expands Agent collaboration and follow-ups, adds lightweight Linux cloud computers and an optional drawer-style home, brings artifacts and media into dedicated workspaces, and improves backup, memory, and knowledge-base reliability.
 

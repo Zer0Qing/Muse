@@ -78,7 +78,7 @@ data class AgentSuggestionInput(
  * 同一类建议使用稳定 id，供界面在用户关闭后按 id 记住本次隐藏。
  */
 object AgentSuggestionEngine {
-    fun generate(input: AgentSuggestionInput): List<AgentSuggestion> {
+    fun generate(input: AgentSuggestionInput, excludedIds: Set<String> = emptySet()): List<AgentSuggestion> {
         val candidates = buildList {
             input.dreamNextDaySignals
                 .filter { it.itemCount > 0 }
@@ -169,15 +169,20 @@ object AgentSuggestionEngine {
         }
         return candidates
             .sortedWith(compareByDescending<AgentSuggestion> { it.priority }.thenBy { it.id })
+            .filterNot { it.id in excludedIds }
             .take(3)
     }
 
     /** 消费一份 Dream 报告；报告没有次日信号时退化为普通生成。 */
-    fun generate(input: AgentSuggestionInput, report: AgentDreamReport?): List<AgentSuggestion> =
+    fun generate(
+        input: AgentSuggestionInput,
+        report: AgentDreamReport?,
+        excludedIds: Set<String> = emptySet(),
+    ): List<AgentSuggestion> =
         if (report == null || report.nextDaySignals.isEmpty()) {
-            generate(input)
+            generate(input, excludedIds)
         } else {
-            generate(input.copy(dreamNextDaySignals = report.nextDaySignals))
+            generate(input.copy(dreamNextDaySignals = report.nextDaySignals), excludedIds)
         }
 
     private fun AgentDreamNextDaySignal.toSuggestion(): AgentSuggestion = when (kind) {

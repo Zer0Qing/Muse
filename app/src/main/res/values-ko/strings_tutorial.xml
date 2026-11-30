@@ -21,7 +21,7 @@
     <string name="settings_tutorial_ch4_s13_title">메시지 다중 선택 모드</string>
     <string name="settings_tutorial_ch8_title">연결과 확장(2.0 신기능)</string>
     <string name="settings_tutorial_ch8_s1_title">메시지 채널: AI를 페이슈/QQ에 연결</string>
-    <string name="settings_tutorial_ch8_s1_content">설정 → 메시지 채널에서 Muse를 일상 IM에 연결합니다.\n\n- 페이슈: open.feishu.cn에서 자체 앱을 만들고 im:message 권한을 열고 봇을 그룹에 추가하세요. API 콘솔에서 GET /im/v1/chats를 호출해 chat_id(oc_로 시작)를 복사. Muse에 App ID / App Secret / chat_id를 입력해 저장.\n\n- QQ: bot.q.qq.com에서 봇을 만들고 AppID / AppSecret을 입력. 그룹/사용자 openid는 봇이 메시지를 받으면 자동으로 나타납니다(WebServer 접근 필요).\n\n- 사용법: \'이 결과를 페이슈로 보내줘\'라고 하면 AI가 전송 도구를 호출합니다(승인 필요).\n\n- 수신: 플랫폼에서 온 메시지는 채널 페이지 \'최근 수신\'에 표시됩니다.</string>
+    <string name="settings_tutorial_ch8_s1_content">설정 → 메시지 채널에서 Muse를 일상 IM에 연결합니다.\n\n- 페이슈: open.feishu.cn에서 자체 앱을 만들고 im:message 권한을 열고 봇을 그룹에 추가하세요. API 콘솔에서 GET /im/v1/chats를 호출해 chat_id(oc_로 시작)를 복사. Muse에 App ID / App Secret / chat_id를 입력해 저장.\n\n- QQ: bot.q.qq.com에서 봇을 만들고 AppID / AppSecret을 입력. 그룹/사용자 openid는 봇이 메시지를 받으면 자동으로 나타납니다(연결 서비스 접근 필요).\n\n- 사용법: \'이 결과를 페이슈로 보내줘\'라고 하면 AI가 전송 도구를 호출합니다(승인 필요).\n\n- 수신: 플랫폼에서 온 메시지는 채널 페이지 \'최근 수신\'에 표시됩니다.</string>
     <string name="settings_tutorial_ch8_s2_title">OAuth 커넥터: 외부 서비스 인증</string>
     <string name="settings_tutorial_ch8_s2_content">설정 → 커넥터에서 모든 OAuth2 서비스(GitHub, Notion, 캘린더류 등)를 연결할 수 있습니다.\n\n- 준비: 공급자 콘솔에서 OAuth 앱을 만들고 리디렉트 URI를 io.zer0.muse://oauth/callback으로 설정.\n\n- 설정: 인증 URL, 토큰 URL, 스코프, Client ID / Secret을 입력하고 저장.\n\n- 연결: \'연결\'을 눌러 브라우저에서 인증을 완료하세요. 자격 증명은 로컬에 암호화 저장됩니다.\n\n- 용도: 향후 데이터 기능을 위한 공용 인증 채널.</string>
     <string name="settings_tutorial_ch8_s3_title">인터랙티브 카드: 표시에서 조작까지</string>

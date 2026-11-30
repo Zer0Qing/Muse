@@ -20,7 +20,7 @@
     <string name="onboarding_memory_switch_subtitle">Organizadas ao fim de cada conversa; desligue quando quiser.</string>
 
     <!-- Step 3: Configure Provider -->
-    <string name="onboarding_provider_title">Conecte um cérebro.</string>
+    <string name="onboarding_provider_title">Configurar um modelo</string>
     <string name="onboarding_provider_subtitle">Escolha um serviço, insira a chave e teste a conexão. Ao conectar, buscamos a lista de modelos e combinamos as capacidades.</string>
     <string name="onboarding_provider_caps">Capacidades mapeadas: Visão %1$d · Raciocínio %2$d · Ferramentas %3$d</string>
     <string name="onboarding_provider_select_label">Selecione o provedor</string>
@@ -42,7 +42,7 @@
     <string name="onboarding_model_title">Escolha um modelo principal.</string>
     <string name="onboarding_model_search_label">Pesquisar modelos</string>
     <string name="onboarding_model_empty_title">Nenhum provedor configurado</string>
-    <string name="onboarding_model_empty_desc">Você pode configurar um provedor e selecionar um modelo posteriormente em Configurações.</string>
+    <string name="onboarding_model_empty_desc">Você pode configurar um provedor mais tarde em Configurações.</string>
 
     <!-- Step 5: Complete -->
     <string name="onboarding_complete_title">Tudo pronto.</string>
@@ -56,12 +56,13 @@
     <string name="onboarding_tutorial_tools_title">Ferramentas &amp; Base de Conhecimento</string>
     <string name="onboarding_tutorial_tools_desc">Alarmes, clima, busca de documentos: é só pedir</string>
     <string name="onboarding_tutorial_backup_title">Backup de dados</string>
-    <string name="onboarding_tutorial_backup_desc">Backup na nuvem WebDAV/S3</string>
+    <string name="onboarding_tutorial_backup_desc">Restaure conversas, assistentes e anexos de um backup</string>
 
     <!-- Bottom buttons -->
     <string name="onboarding_button_start">Iniciar configuração</string>
     <string name="onboarding_button_previous">Anterior</string>
     <string name="onboarding_button_next">Próximo</string>
+    <string name="onboarding_button_open_home">Abrir tela inicial</string>
     <string name="onboarding_button_finish">Vamos conversar</string>
     <string name="onboarding_step_progress">Etapa %1$d de %2$d</string>
 </resources>

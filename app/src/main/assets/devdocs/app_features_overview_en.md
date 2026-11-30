@@ -115,12 +115,11 @@ Appearance personalization. Entry: Settings (设置) → Appearance (外观).
 - Preset theme: multiple built-in color schemes
 - Font, Markdown spacing, etc. adjustable
 
-### 13. WebServer (WebServerSection)
-Embedded Ktor server. Entry: Settings (设置) → Web Server (Web 服务器).
+### 13. Connection service
+Connects messaging channel callbacks and A2A clients. Entry: Settings → Connections → Connection service.
 
-- Remote invocation of app capabilities over HTTP + JWT within the local network
-- mDNS service discovery (MdnsService); local network devices can auto-discover
-- Used for remote control of Muse from a PC or other devices
+- A2A requests require authentication; the PIN can be used to obtain an access token
+- Local access is the default; LAN access can be enabled when needed
 
 ### 14. Backup (BackupSection)
 Data export/import and cloud backup. Entry: Settings (设置) → Backup (备份).
@@ -256,7 +255,7 @@ The settings page (SettingsScreen) is divided into the following sections, from 
 - Proxy (ProxySettingsPage)
 - Experimental (ExperimentsSettingsPage)
 - Stats (StatsPage)
-- Web Server (WebServerSection)
+- Connection service (channel callbacks and A2A)
 
 ### 6. About
 - Tutorial (SettingsTutorialPage)

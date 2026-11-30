@@ -6,8 +6,6 @@
     <string name="notif_channel_chat_completed_desc">バックグラウンドストリーミング生成完了時の通知</string>
     <string name="notif_channel_chat_live_update_name">世代の進行状況</string>
     <string name="notif_channel_chat_live_update_desc">ストリーミング生成中のリアルタイムの進行状況通知</string>
-    <string name="notif_channel_web_server_name">ウェブサーバー</string>
-    <string name="notif_channel_web_server_desc">Webサーバー稼働状況通知</string>
     <string name="notif_channel_proactive_message_name">積極的なメッセージ</string>
     <string name="notif_channel_proactive_message_desc">アシスタントが積極的にメッセージを送信したときの通知</string>
     <!-- Notification title/content -->
@@ -16,8 +14,6 @@
     <string name="notif_proactive_action_dismiss">今はいらない</string>
     <string name="notif_live_progress_title">生成中 · %1$s</string>
     <string name="notif_live_progress_text">%1$d 文字</string>
-    <string name="notif_web_server_title">Muse Webサーバーが稼働中</string>
-    <string name="notif_web_server_text">ポート %1$d · LAN デバイスがアクセス可能</string>
     <!-- v1.133: App update notification (reuses CHANNEL_CHAT_COMPLETED) -->
     <string name="update_notif_title">新しいバージョンが利用可能になりました</string>
     <string name="update_notif_text">%1$s がリリースされました。タップして詳細を表示します</string>

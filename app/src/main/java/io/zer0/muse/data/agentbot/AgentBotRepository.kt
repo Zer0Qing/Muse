@@ -200,7 +200,7 @@ class AgentBotRepository(
     ): BotTaskEntity? = writeLock.withLock {
         if (identity.validate() != null) return@withLock null
         var created: BotTaskEntity? = null
-        val operation: suspend () -> Unit = {
+        val operation: suspend () -> Unit = operation@{
             val currentRevision = eventDao.latestUserInputSequence(identity.assistantId, identity.sessionId) ?: 0L
             if (currentRevision == identity.requestRevision) {
                 created = createTaskLocked(
@@ -276,7 +276,7 @@ class AgentBotRepository(
      */
     suspend fun transition(taskId: String, event: BotTaskStatusMachine.Event): BotTaskEntity? = writeLock.withLock {
         var updatedResult: BotTaskEntity? = null
-        val operation: suspend () -> Unit = {
+        val operation: suspend () -> Unit = operation@{
             val current = taskDao.getById(taskId)
             if (current != null) {
                 val next = BotTaskStatusMachine.next(current.status, event)
@@ -298,7 +298,7 @@ class AgentBotRepository(
 
     suspend fun claimAndOpenRun(taskId: String): Pair<BotTaskEntity, TaskRunEntity>? = writeLock.withLock {
         var claimed: Pair<BotTaskEntity, TaskRunEntity>? = null
-        val operation: suspend () -> Unit = {
+        val operation: suspend () -> Unit = operation@{
             val current = taskDao.getById(taskId)
             val next = current?.let { BotTaskStatusMachine.next(it.status, BotTaskStatusMachine.Event.START) }
             if (current != null && next != null) {
@@ -333,7 +333,7 @@ class AgentBotRepository(
      */
     suspend fun finishExecution(taskId: String, runId: String, taskRevision: Int, resultPayload: String): Boolean = writeLock.withLock {
         var finished = false
-        val operation: suspend () -> Unit = {
+        val operation: suspend () -> Unit = operation@{
             val task = taskDao.getById(taskId)
             val run = runDao.getById(runId)
             val dedupeKey = "task-result:$taskId:$runId"
@@ -389,7 +389,7 @@ class AgentBotRepository(
         val publicationAllowed = transition == BotTaskStatusMachine.Event.REVIEW_ACCEPT
         val expectedReviewTransition = BotReviewWorker().transitionFor(
             BotReviewWorker.Decision(disposition = fact.disposition),
-        )
+        ) ?: return@withLock ReviewCommitResult.STALE
         val expectedPublicationKey = PublicationService.publicationKeyFor(taskId, runId, taskRevision)
         if (!isReviewPayloadConsistent(
                 fact = fact,
@@ -781,7 +781,7 @@ class AgentBotRepository(
         risk: String,
     ): ApprovalRequestEntity? = writeLock.withLock {
         var created: ApprovalRequestEntity? = null
-        val operation: suspend () -> Unit = {
+        val operation: suspend () -> Unit = operation@{
             val task = taskDao.getById(taskId)
             val run = runDao.getById(runId)
             val existingStep = stepDao.listByRun(runId).firstOrNull { it.stepId == stepId }
@@ -855,7 +855,7 @@ class AgentBotRepository(
         sideEffect: String,
     ): ApprovalRequestEntity? = writeLock.withLock {
         var consumed: ApprovalRequestEntity? = null
-        val operation: suspend () -> Unit = {
+        val operation: suspend () -> Unit = operation@{
             val task = taskDao.getById(taskId)
             val run = runDao.getById(runId)
             val step = stepDao.listByRun(runId).firstOrNull { it.stepId == stepId }

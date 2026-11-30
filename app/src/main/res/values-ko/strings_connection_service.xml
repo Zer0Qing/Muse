@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connection_service_title">연결 서비스</string>
+    <string name="connection_service_intro">A2A 클라이언트와 메시지 채널을 연결합니다. A2A 클라이언트는 PIN으로 액세스 토큰을 받을 수 있습니다.</string>
+    <string name="connection_service_enable">연결 서비스 사용</string>
+    <string name="connection_service_pin">연결 PIN</string>
+    <string name="connection_service_lan_on">같은 네트워크의 기기에서 연결할 수 있습니다</string>
+    <string name="connection_service_pin_regenerated">새 PIN: %1$s</string>
+    <string name="connection_service_notification_desc">연결 서비스 상태</string>
+    <string name="connection_service_notification_title">연결 서비스 실행 중</string>
+    <string name="connection_service_notification_text">포트 %1$d</string>
+    <string name="connection_service_diagnostics">연결 서비스 요청</string>
+</resources>

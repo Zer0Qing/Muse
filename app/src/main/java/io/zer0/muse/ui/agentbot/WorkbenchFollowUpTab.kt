@@ -636,7 +636,7 @@ private fun LiveMissionTaskList(
 
 @Composable
 private fun LiveVirtualDisplayCard(
-    displayId: String,
+    displayId: Int,
     packageName: String,
     previewOpen: Boolean,
     onTogglePreview: () -> Unit,

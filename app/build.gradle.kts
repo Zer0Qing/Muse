@@ -28,19 +28,6 @@ composeCompiler {
     metricsDestination = layout.buildDirectory.dir("compose_metrics")
 }
 
-val museWebAssetsDir = layout.buildDirectory.dir("generated/museWebAssets").get().asFile
-// 用 Sync 而不是 Copy：web 端每次构建产出的是按内容哈希命名的新文件名，
-// Copy 只增不删，旧哈希会一直留在目标目录里跟着 APK 一起发出去（2026-11-01 实测累积 57 份，
-// 而 index.html 只引用其中 2 份）。Sync 会在拷贝后删除目标目录里源端已不存在的文件，
-// 让生成目录与 dist 严格一致；目标目录只由本任务写入，删除范围可控。
-val syncMuseWebAssets =
-    tasks.register<Sync>("syncMuseWebAssets") {
-        val webDist = rootProject.file("web/apps/client/dist")
-        from(webDist)
-        into(File(museWebAssetsDir, "muse-web"))
-        onlyIf { webDist.isDirectory }
-    }
-
 // v2.2.1: 无障碍独立 Provider APK 随包资产 — 按变体各取各的签名产物
 // (debug 主应用 ↔ debug Provider;release 主应用 ↔ release Provider,同一把 keystore)。
 // 签名级权限 A11Y_BRIDGE 要求主应用与 Provider 同签名,故 release 不允许回退 debug 变体。
@@ -107,13 +94,11 @@ val syncVdServerJar =
     }
 
 tasks.named("preBuild") {
-    dependsOn(syncMuseWebAssets)
     dependsOn(syncVdServerJar)
 }
 
 android {
 
-    sourceSets.getByName("main").assets.srcDir(museWebAssetsDir)
     sourceSets.getByName("main").assets.srcDir(vdServerAssetsDir)
     // R9: 迁移矩阵测试通过 MigrationTestHelper 读取导出的 schema JSON(125→129 全链校验)。
     sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
@@ -562,7 +547,7 @@ dependencies {
     // 原因:vosk-android native lib 每 ABI 约 8-9MB,4 个 ABI 共 34MB,占 APK 体积过大。
     // 改为:默认走云端 ASR(DashScope/Step),无 API Key 时回退系统 Intent(SpeechInput)。
 
-    // Phase 8.11: Ktor 嵌入式 Web 服务器(CIO 引擎 + JWT + ContentNegotiation + CORS)
+    // 渠道回调和 A2A 的连接服务。
     implementation(libs.ktor.server.core)
     implementation(libs.ktor.server.cio)
     // v2.6.17: HTTPS 由 CIO 引擎的 sslConnector 提供。Netty 引擎已移除：
@@ -572,13 +557,11 @@ dependencies {
     // 不引 ktor-server-auth-jwt：它的取凭证/失败路径引用 com.auth0.jwk.JwkException，
     // 而 jwks-rsa 必须排除（拉 guava，与 AndroidX 的 listenablefuture 能力冲突）。
     // 缺类的结果不是 401 而是 NoClassDefFoundError，被 StatusPages 变成 500，
-    // /ws 握手也因此失败。我们只用 HMAC-SHA256 对称签名，不需要 JWKS/RSA 轮换，
+    // A2A 鉴权也因此失败。我们只用 HMAC-SHA256 对称签名，不需要 JWKS/RSA 轮换，
     // 鉴权改由 ktor-server-auth 的 bearer provider + java-jwt 自己校验（见 HostAuth.kt）。
     implementation(libs.ktor.server.content.negotiation)
     implementation(libs.ktor.serialization.kotlinx.json)
-    implementation(libs.ktor.server.cors)
     implementation(libs.ktor.server.status.pages)
-    implementation(libs.ktor.server.websockets)
     implementation(libs.auth0.java.jwt)
 
     // 测试

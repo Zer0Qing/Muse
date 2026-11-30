@@ -416,6 +416,8 @@ private fun FloatingSpaceWindow(
                         cardId = card.id,
                         inlineCardData = card.dataJson ?: "{}",
                         onCardAction = onCardAction,
+                        expandStructuredCard = true,
+                        checklistOriginMessageId = card.originMessageId,
                     )
                 }
             }
@@ -493,6 +495,8 @@ private fun DockCollapsibleCard(
                     cardId = card.id,
                     inlineCardData = card.dataJson ?: "{}",
                     onCardAction = onCardAction,
+                    expandStructuredCard = true,
+                    checklistOriginMessageId = card.originMessageId,
                 )
             }
         }

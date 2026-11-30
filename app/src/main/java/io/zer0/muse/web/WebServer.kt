@@ -3,7 +3,6 @@ package io.zer0.muse.web
 import android.content.Context
 import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
-import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
@@ -15,30 +14,22 @@ import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.server.plugins.cors.routing.CORS
-import io.ktor.server.plugins.origin
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.respond
-import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
-import io.ktor.server.websocket.WebSockets
-import io.ktor.server.websocket.webSocket
-import io.zer0.ai.core.UIMessage
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.BuildConfig
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
-import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.notification.MuseNotificationManager
-import io.zer0.muse.ui.chat.ChatViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,56 +37,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
-import java.io.File
 import java.security.MessageDigest
 import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * Phase 8.11: 嵌入式 Web 服务器(Ktor Netty + JWT + mDNS,可选 HTTPS)。
- *
- * 功能:
- *  - 在局域网内暴露 REST API,允许 PC/其他设备浏览会话与设置
- *  - JWT 鉴权(密码 → HMAC-SHA256 签名 token,24h 有效期)
- *  - mDNS 注册(同 Wi-Fi 设备可通过 Bonjour/Avahi 发现)
- *  - 常驻通知显示运行状态(点击回到 App)
- *
- * P2-13:WebServer PIN 安全
- *  - 启动时生成 6 位数字 PIN(随机),用于 Web 端首次访问验证
- *  - Web 端通过 `POST /api/auth/pin-login` 提交 PIN,服务端校验后签发 JWT
- *  - JWT 仅通过 Cookie(`token`)与登录响应体(Authorization 头)下发,后续请求无需再次输入
- *  - C-29/C-11: 不再经 query param(`?token=`)新发 JWT(query 会进浏览器历史/Referer/访问日志);
- *    受保护路由的 JWT 鉴权仅读取 Authorization 头与 `token` Cookie,已彻底移除 `?token=` 读取路径
- *    (服务端 Web UI 完全基于 httpOnly Cookie,`?token=` 残留只会造成 token 泄漏面,已无兼容价值)
- *
- * 路由:
- *  - `GET  /api/health` — 健康检查(无需鉴权;LAN 对外时收敛 version/uptime 字段)
- *  - `POST /api/auth/login` — 密码换 JWT(无需鉴权)
- *  - `POST /api/auth/pin-login` — PIN 换 JWT(无需鉴权,设置 Cookie)
- *  - `POST /api/auth/logout` — 退出登录,过期 `token` Cookie(A-10,无需鉴权)
- *  - `GET  /api/sessions` — 会话列表(JWT 鉴权)
- *  - `GET  /api/sessions/{id}/messages` — 会话消息列表(JWT 鉴权)
- *  - `GET  /api/settings` — 设置摘要(Provider 名称/模型数,密钥脱敏)(JWT 鉴权)
- *  - `GET  /api/media/{token}` — 消息图片/语音(JWT 鉴权,只读,只发已登记且仍在允许目录内的文件)
- *
- * 引擎选择:
- *  - CIO(Ktor 原生引擎)— 纯 Kotlin, 无反射依赖, 支持 HTTPS/WSS, 用于局域网加密访问
- *  - 切换前为 CIO(不支持 HTTPS,启动会直接报错);保留 CIO 依赖仅为避免影响面扩大
- *
- * v2.x: 可选 HTTPS(自签证书)
- *  - [WebServerConfig.httpsEnabled] 开启后由 CIO 配 `sslConnector`,WebSocket 同步走 wss
- *  - 证书由 [WebServerTls] 首次生成并持久化到 filesDir,重启复用
- *  - 启用 HTTPS 时鉴权 Cookie 置 secure=true;证书 SHA-256 指纹经日志与状态暴露
- *
- * 安全:
- *  - 默认绑定 `127.0.0.1`;开启局域网访问后才绑定 `0.0.0.0`(所有网卡)
- *  - R-SEC-03: JWT 使用独立随机签名密钥,与用户密码分离
- *  - 所有受保护路由需 `Authorization: Bearer <token>` 头
- *  - 密码为空时自动生成 8 位随机密码并持久化(首次启用时)
- *  - PIN 为空时自动生成 6 位随机 PIN 并持久化(首次启用时)
- */
+/** 为消息渠道回调和 A2A 提供受控的连接入口。 */
 @Suppress("LongParameterList")
 class WebServer(
     private val settings: SettingsRepository,
@@ -103,67 +50,10 @@ class WebServer(
     private val notificationManager: MuseNotificationManager,
     private val mdnsService: MdnsService,
     private val context: Context,
-    private val chatViewModel: ChatViewModel,
-    generationManager: io.zer0.muse.schedule.ChatGenerationManager,
     private val chatService: io.zer0.ai.ChatService,
     private val assistantRepository: io.zer0.muse.data.assistant.AssistantRepository,
-    /** v2.0: webhook 验签所需渠道密钥(QQ Bot Secret;懒刷新)。 */
     private val channelManager: io.zer0.muse.channel.ChannelManager,
-    /** 主助手事实库(全局 `facts.db`):记忆只读命令的主记忆池来源。 */
-    private val factStore: io.zer0.memory.fact.FactStore,
-    /** 分库提供者:子助手的记忆在 `facts_<id>.db`,与写入侧同一套路由。 */
-    private val factDbProvider: io.zer0.memory.fact.FactDbProvider,
-    /** 知识库三张表的 DAO(知识只读命令的数据源)。 */
-    private val knowledgeBaseDao: io.zer0.muse.data.knowledge.KnowledgeBaseDao,
-    private val knowledgeDocDao: io.zer0.muse.data.knowledge.KnowledgeDocDao,
-    private val knowledgeChunkDao: io.zer0.muse.data.knowledge.KnowledgeChunkDao,
-    /** embedding 服务:只读它的运行时后端快照(知识库一览的 embeddingBackend)。 */
-    private val embeddingService: io.zer0.muse.rag.EmbeddingService,
-    /** 定时任务两张表的 DAO(自动化只读命令的数据源)。 */
-    private val scheduledTaskDao: io.zer0.muse.data.schedule.ScheduledTaskDao,
-    private val scheduledTaskExecutionDao: io.zer0.muse.data.schedule.ScheduledTaskExecutionDao,
-    /** 系统状态只读命令的数据源(体积 / 备份 / 能力位 / 电量)。 */
-    private val systemStatusSource: HostSystemStatusSource = HostSystemStatusSource.Empty,
-    /** 「运行」页三条只读命令的数据源(日志尾部 / 诊断快照 / 窗口统计)。 */
-    private val runtimeSource: HostRuntimeSource = HostRuntimeSource.Empty,
 ) {
-    private val hostMediaStore = HostMediaStore(
-        imageDir = File(context.filesDir, IMAGE_MEDIA_DIR),
-        voiceDir = File(context.filesDir, VOICE_MEDIA_DIR),
-        avatarDir = File(context.filesDir, AVATAR_MEDIA_DIR),
-    )
-
-    private val hostMediaLinks = HostMediaLinks(hostMediaStore)
-
-    /** 记忆只读命令的数据源:与记忆页共用分库路由与全文检索。 */
-    private val hostMemorySource: HostMemorySource = FactHostMemorySource(factStore, factDbProvider)
-
-    /** 知识只读命令的数据源:与 App 知识库页同一批表。 */
-    private val hostKnowledgeSource: HostKnowledgeSource =
-        DaoHostKnowledgeSource(knowledgeBaseDao, knowledgeDocDao, knowledgeChunkDao, embeddingService)
-
-    /** 自动化只读命令的数据源:与 App 定时任务页同一个查询。 */
-    private val hostTaskSource: HostTaskSource = DaoHostTaskSource(scheduledTaskDao, scheduledTaskExecutionDao)
-
-    private val hostWebSocketGateway = HostWebSocketGateway(
-        chatViewModel = chatViewModel,
-        generationManager = generationManager,
-        sessionRepo = sessionRepo,
-        assistantRepo = assistantRepository,
-        settingsRepo = settings,
-        // 设置文案按应用内语言解析:createConfigurationContext 才读得到 values-ja 那类目录。
-        settingsStrings = AndroidHostSettingsStrings(context),
-        mediaLinks = hostMediaLinks,
-        readSources = HostReadSources(
-            memory = hostMemorySource,
-            knowledge = hostKnowledgeSource,
-            tasks = hostTaskSource,
-            system = systemStatusSource,
-            runtime = runtimeSource,
-        ),
-    )
-
-    /** v2.x: A2A 标准协议处理器（Agent Card + JSON-RPC）。与 Host 私有协议并存。 */
     private val a2aHandler = io.zer0.muse.web.a2a.A2aHandler(
         chatService = chatService,
         sessionRepo = sessionRepo,
@@ -251,7 +141,7 @@ class WebServer(
         }
         stop()
         check(start()) {
-            "WebServer 启动失败: ${lastError.value ?: "未知错误"}"
+            "连接服务启动失败: ${lastError.value ?: "未知错误"}"
         }
         return@withLock true
     }
@@ -308,12 +198,10 @@ class WebServer(
                 configure = webServerEngineConfiguration(tls, bindHost, listenPort),
             ) {
                 configureSecurity(jwtSecret)
-                install(WebSockets)
                 configureSerialization()
-                configureCors(config.allowLan)
                 configureStatusPages()
                 configureLatencyStats()
-                museRoutes(password, jwtSecret, pin, sessionRepo, settings, config.allowLan)
+                museRoutes(password, jwtSecret, pin, config.allowLan)
             }
             candidate.start(wait = false)
             server = candidate
@@ -429,28 +317,6 @@ class WebServer(
         }
     }
 
-    /**
-     * CORS 配置。
-     * R-SEC-03: 默认仅允许本机来源;开启局域网访问后才允许任意 Origin。
-     */
-    private fun Application.configureCors(allowLan: Boolean) {
-        install(CORS) {
-            // 安全边界：anyHost() 仅适用于局域网信任模型，公网暴露时需配置 Origin 白名单
-            if (allowLan) {
-                // 安全边界：anyHost() 仅适用于局域网信任模型
-                anyHost()
-            } else {
-                allowHost("localhost", schemes = listOf("http", "https"))
-                allowHost("127.0.0.1", schemes = listOf("http", "https"))
-            }
-            allowMethod(io.ktor.http.HttpMethod.Get)
-            allowMethod(io.ktor.http.HttpMethod.Post)
-            allowMethod(io.ktor.http.HttpMethod.Options)
-            allowHeader(io.ktor.http.HttpHeaders.ContentType)
-            allowHeader(io.ktor.http.HttpHeaders.Authorization)
-        }
-    }
-
     /** 全局异常处理(返回 JSON 错误响应,避免 Ktor 默认纯文本)。 */
     private fun Application.configureStatusPages() {
         install(StatusPages) {
@@ -468,15 +334,14 @@ class WebServer(
     /**
      * v2.6.23(S4): 请求延迟统计 —— 诊断卡 p95 的数据源。
      *
-     * 只计 `/api/` 业务路由:静态资源(web-client 打包)是毫秒级批量命中,
-     * 混进来会把 p95 稀释到失真。样本不足由诊断卡自己标注,不在这里截断。
+     * 只计认证、渠道回调和 A2A 请求，避免无关探测稀释延迟统计。
      */
     private fun Application.configureLatencyStats() {
         val startKey = io.ktor.util.AttributeKey<Long>("web.request.start.ms")
         val plugin = io.ktor.server.application.createApplicationPlugin(name = "RequestLatencyStats") {
             onCall { call ->
-                // 用 local.uri 判定业务路由:与文件内其它 request.local 读取同族,不依赖额外扩展 import
-                if (call.request.local.uri.startsWith("/api/")) {
+                val uri = call.request.local.uri
+                if (uri.startsWith("/api/") || uri.startsWith("/webhook/") || uri.startsWith("/a2a")) {
                     call.attributes.put(startKey, android.os.SystemClock.elapsedRealtime())
                 }
             }
@@ -502,8 +367,6 @@ class WebServer(
         password: String,
         jwtSecret: String,
         pin: String,
-        sessionRepo: SessionRepository,
-        settings: SettingsRepository,
         allowLan: Boolean,
     ) {
         val algorithm = Algorithm.HMAC256(jwtSecret)
@@ -609,109 +472,13 @@ class WebServer(
                 call.respond(LoginResponse(token = token, expiresIn = TOKEN_TTL_MS / 1000))
             }
 
-            // Host Mode：浏览器只负责展示，Android ChatViewModel 负责生成、工具、记忆和持久化。
-            // WebSocket 握手复用 JWT Cookie/Authorization 鉴权，不开放未认证的实时通道。
-            authenticate(AUTH_JWT_NAME) {
-                webSocket("/ws") {
-                    // 握手通过鉴权才会走到这；把来源与 Cookie 是否带上一并记下，
-                    // 下次「网页端连不上」时能直接从日志分辨是鉴权失败还是网络不通。
-                    Logger.i(
-                        TAG,
-                        "/ws 已建立: remote=${call.request.origin.remoteHost} " +
-                            "cookie=${if (call.request.cookies[TOKEN_COOKIE_NAME] != null) "有" else "无"}",
-                    )
-                    hostWebSocketGateway.serve(this)
-                }
-
-                // 消息媒体(图片/语音):与 /ws 同一鉴权块,只读,token 由下发消息时登记。
-                installHostMediaRoutes(hostMediaStore)
-
-                // 以下 REST 路由需要 JWT 鉴权
-                // 会话列表
-                get("/api/sessions") {
-                    // M12: Flow.first() 加超时,避免长时间阻塞请求
-                    val sessions = withTimeout(5_000L) { sessionRepo.observeSessions().first() }
-                    call.respond(sessions.map { it.toDto() })
-                }
-
-                // 会话消息列表
-                get("/api/sessions/{id}/messages") {
-                    val id = call.parameters["id"]
-                    if (id.isNullOrBlank()) {
-                        call.respond(
-                            HttpStatusCode.BadRequest,
-                            ErrorResponse("bad_request", context.getString(R.string.webserver_missing_session_id)),
-                        )
-                        return@get
-                    }
-                    // M12: Flow.first() 加超时
-                    val messages = withTimeout(5_000L) { sessionRepo.observeMessages(id).first() }
-                    call.respond(messages.map { it.toDto() })
-                }
-
-                // 设置摘要(Provider 名称 + 模型数,密钥脱敏)
-                get("/api/settings") {
-                    // M12: Flow.first() 加超时
-                    val providers = withTimeout(5_000L) { settings.providersFlow.first() }
-                    val activeId = withTimeout(5_000L) { settings.activeProviderIdFlow.first() }
-                    val modelId = withTimeout(5_000L) { settings.selectedModelIdFlow.first() }
-                    call.respond(
-                        SettingsSummary(
-                            providers = providers.map { it.toSummaryDto() },
-                            activeProviderId = activeId,
-                            selectedModelId = modelId,
-                        ),
-                    )
-                }
-
-                // v1.120: POST /api/send 端点设计决策 — 不实现。
-                //   WebServer 定位为只读浏览(会话/消息/设置),不支持从 Web 端发起新消息。
-                //   原因:发送消息需调用 ChatViewModel.sendMessage 逻辑,涉及 LLM 流式响应 +
-                //   SessionRepository 写库 + 工具调度,依赖链较重,且 Web 端缺少流式 SSE 转发方案,
-                //   强行实现易引入新 bug。如需 Web 发消息,建议后续单独设计 WebSocket 通道。
-            }
-
-            // React Host UI 优先；APK 未带 Web 构建产物时回退到内嵌诊断页面。
-            get("/assets/{path...}") {
-                val path = call.parameters.getAll("path")?.joinToString("/").orEmpty()
-                if (!servePackagedAsset(call, "muse-web/assets/$path")) {
-                    call.respond(HttpStatusCode.NotFound)
-                }
-            }
-            get("/sw.js") {
-                if (!servePackagedAsset(call, "muse-web/sw.js")) call.respond(HttpStatusCode.NotFound)
-            }
-            get("/manifest.webmanifest") {
-                if (!servePackagedAsset(call, "muse-web/manifest.webmanifest")) call.respond(HttpStatusCode.NotFound)
-            }
-            get("/icon.svg") {
-                if (!servePackagedAsset(call, "muse-web/icon.svg")) call.respond(HttpStatusCode.NotFound)
-            }
-            // iOS 不认 SVG 图标：PWA 构建会同时产出 PNG，桌面上墙时需要它们可访问，否则会用截图兑。
-            get("/apple-touch-icon.png") {
-                if (!servePackagedAsset(call, "muse-web/apple-touch-icon.png")) call.respond(HttpStatusCode.NotFound)
-            }
-            get("/icon-192.png") {
-                if (!servePackagedAsset(call, "muse-web/icon-192.png")) call.respond(HttpStatusCode.NotFound)
-            }
-            get("/icon-512.png") {
-                if (!servePackagedAsset(call, "muse-web/icon-512.png")) call.respond(HttpStatusCode.NotFound)
-            }
-            get("/") {
-                // L1: 添加 Referrer-Policy 头,防止 JWT query param 通过 Referer 头泄露到第三方
-                call.response.headers.append("Referrer-Policy", "no-referrer")
-                if (!servePackagedAsset(call, "muse-web/index.html")) {
-                    call.respondText(WebServerUi.INDEX_HTML, ContentType.Text.Html)
-                }
-            }
-
             // ── v2.x: A2A 标准协议（Agent-to-Agent）──
             // Agent Card：公开元数据，不敏感，无需鉴权（外部 agent 发现用）。
             get(io.zer0.muse.web.a2a.AGENT_CARD_PATH) {
                 val base = "${if (currentHttpsEnabled) "https" else "http"}://${call.request.local.localHost}:$currentPort"
                 call.respond(a2aHandler.agentCard(base))
             }
-            // JSON-RPC 端点：发消息/查任务需鉴权（与 /ws 同 JWT）。
+            // JSON-RPC 请求须验证调用方身份。
             authenticate(AUTH_JWT_NAME) {
                 post(io.zer0.muse.web.a2a.A2A_PATH) {
                     val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
@@ -719,37 +486,6 @@ class WebServer(
                 }
             }
         }
-    }
-
-    /** 签发 24h 有效期的 JWT,与密码登录共用同一签名密钥(password → HMAC-SHA256)。 */
-    @Suppress("ReturnCount")
-    private suspend fun servePackagedAsset(call: ApplicationCall, assetPath: String): Boolean {
-        if (assetPath.contains("..") || assetPath.startsWith("/") || assetPath.contains("\\")) return false
-        val bytes = resultOf { context.assets.open(assetPath).use { it.readBytes() } }.getOrNull() ?: return false
-        // S6: HTML 入口要带上「这台 App 的版本 + 协议」,否则资源与 App 不同步时
-        // 网页端只会一直转圈,用户拿不到任何线索。只改 HTML,不碰 JS/CSS。
-        if (assetPath.endsWith(".html", ignoreCase = true)) {
-            val html = bytes.toString(Charsets.UTF_8)
-            val tagged = if (HostVersionTag.isAlreadyInjected(html)) {
-                html
-            } else {
-                HostVersionTag.inject(html, io.zer0.muse.BuildConfig.VERSION_NAME, CURRENT_PROTOCOL_VERSION)
-            }
-            call.respondBytes(tagged.toByteArray(Charsets.UTF_8), ContentType.Text.Html)
-            return true
-        }
-        val contentType = when {
-            assetPath.endsWith(".html", ignoreCase = true) -> ContentType.Text.Html
-            assetPath.endsWith(".js", ignoreCase = true) -> ContentType.Application.JavaScript
-            assetPath.endsWith(".css", ignoreCase = true) -> ContentType.Text.CSS
-            assetPath.endsWith(".json", ignoreCase = true) -> ContentType.Application.Json
-            assetPath.endsWith(".svg", ignoreCase = true) -> ContentType.Image.SVG
-            assetPath.endsWith(".png", ignoreCase = true) -> ContentType.Image.PNG
-            assetPath.endsWith(".webmanifest", ignoreCase = true) -> ContentType.parse("application/manifest+json")
-            else -> ContentType.Application.OctetStream
-        }
-        call.respondBytes(bytes, contentType)
-        return true
     }
 
     /**
@@ -871,35 +607,6 @@ class WebServer(
             extensions = mapOf("SameSite" to "Lax"),
         )
     }
-
-    // ── DTO 转换 ──────────────────────────────────────────────────────────
-
-    private fun SessionEntity.toDto(): SessionDto = SessionDto(
-        id = id,
-        title = title,
-        createdAt = createdAt,
-        updatedAt = updatedAt,
-        lastMessagePreview = lastMessagePreview,
-        assistantId = assistantId,
-        pinned = pinned,
-    )
-
-    private fun UIMessage.toDto(): MessageDto = MessageDto(
-        id = id.toString(),
-        role = role.name,
-        content = content,
-        reasoning = reasoning,
-        modelId = modelId,
-        createdAt = createdAt,
-    )
-
-    private fun io.zer0.ai.core.ProviderConfig.toSummaryDto(): ProviderSummaryDto = ProviderSummaryDto(
-        id = id,
-        name = displayName,
-        type = type.name,
-        modelCount = models.size,
-        enabled = enabled,
-    )
 
     // ── DTO 数据类 ────────────────────────────────────────────────────────
 

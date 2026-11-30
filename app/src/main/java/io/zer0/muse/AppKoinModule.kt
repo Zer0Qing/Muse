@@ -573,6 +573,9 @@ val appModule = module {
             context = androidContext(),
             messageDao = get(),
             settings = get(),
+            museDb = get(),
+            memoryDb = get(),
+            factDb = get(),
         )
     }
     // v1.134 P1-2: 统计缓存管理器(原 v1.107 孤儿组件,本次接入 Koin + WorkManager 调度)
@@ -598,6 +601,7 @@ val appModule = module {
     single { io.zer0.muse.data.session.SessionFileManager(androidContext()) }
     // v2.0: 卡片数据存储(show_card / update_card_data 的数据绑定)
     single { io.zer0.muse.data.card.CardDataStore(androidContext()) }
+    single { io.zer0.muse.data.card.ChecklistStateStore(androidContext().filesDir) }
     single {
         io.zer0.muse.data.card.CardSilentAiCoordinator(
             chatService = getOrNull(),

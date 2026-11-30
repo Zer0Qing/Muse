@@ -9,7 +9,7 @@ Reference this doc when users ask "how to use", "user guide", "help", "getting s
 
 Muse is an Android AI assistant app. Its core positioning is a "companion LLM client + Agent platform".
 
-The biggest differences from a typical AI chat web app:
+The biggest differences from a typical AI chat app:
 
 - It has memory. Muse can extract and compile facts mentioned in conversations into summaries, and inject them automatically in the next conversation, so it "remembers" what you said before.
 - It can take action. Beyond chatting, it can read and write files in the app sandbox, search the web, set alarms, send SMS, query the calendar, open apps, read the clipboard, etc.
@@ -241,14 +241,13 @@ In the provider settings, you can import JSON exported by CherryStudio and Chatb
 
 ---
 
-## 13. Web Server
+## 13. Connection service
 
-Muse embeds a Ktor server that supports remote invocation of app capabilities within the local network.
+The connection service supports messaging channel callbacks and A2A clients.
 
-- Entry: Settings (设置) → Web Server (Web 服务器) (or Settings (设置) → Data & Backup (数据与备份) → Web Server (Web 服务器)).
-- Once enabled, devices on the same local network can invoke it remotely via HTTP + JWT.
-- Combined with mDNS service discovery, it auto-broadcasts on the local network.
-- Suitable for scenarios where you invoke phone-side assistant capabilities from a computer.
+- Entry: Settings → Connections → Connection service.
+- Connections are local-only by default; enable LAN access when other devices need it.
+- A2A clients can use the PIN to obtain an access token.
 
 ---
 

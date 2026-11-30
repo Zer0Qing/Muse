@@ -84,7 +84,7 @@ class SettingsGroupLayoutTest {
         ),
         SettingsGroupKind.CONNECTION to listOf(
             SettingsEntryId.BROWSER,
-            SettingsEntryId.WEB_ACCESS,
+            SettingsEntryId.CONNECTION_SERVICE,
             SettingsEntryId.PROXY,
         ),
         SettingsGroupKind.ABOUT to listOf(

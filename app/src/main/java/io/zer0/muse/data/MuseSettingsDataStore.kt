@@ -12,7 +12,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /**
  * P2-2：所有 Settings 子仓库共用的 `muse_settings` DataStore。
@@ -61,6 +68,27 @@ internal object SettingsStoreContextHolder {
 
 private val settingsStoreLock = Any()
 
+internal class CoordinatedSettingsStore(private val delegate: DataStore<Preferences>) : DataStore<Preferences> {
+    private val writeMutex = Mutex()
+    override val data: Flow<Preferences> get() = delegate.data
+
+    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+        return if (currentCoroutineContext()[WriteOwner]?.store === this) {
+            delegate.updateData(transform)
+        } else {
+            writeMutex.withLock { delegate.updateData(transform) }
+        }
+    }
+
+    suspend fun <T> withExclusiveWrites(block: suspend () -> T): T = writeMutex.withLock {
+        withContext(WriteOwner(this)) { block() }
+    }
+
+    private class WriteOwner(val store: CoordinatedSettingsStore) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<WriteOwner>
+    }
+}
+
 /**
  * 按 `filesDir` 分片缓存。
  *
@@ -74,7 +102,7 @@ private val settingsStoreLock = Any()
  * （见 [evictDeletedStoreDirsLocked]，那条区别是关键）。
  */
 private class SettingsStoreEntry(
-    val store: DataStore<Preferences>,
+    val store: CoordinatedSettingsStore,
     val scope: CoroutineScope,
 )
 
@@ -125,14 +153,14 @@ internal fun museSettingsStoreCachedDirsForTests(): Set<File> = synchronized(set
  * 这里改为**按 filesDir 缓存**：目录不变就复用同一个实例（满足 DataStore「同一文件只能有一个实例」），
  * 目录变了（只发生在测试）就为新目录建新实例，并顺手回收目录已消失的旧实例。
  */
-internal val Context.museSettingsDataStore: DataStore<Preferences>
+internal val Context.museSettingsDataStore: CoordinatedSettingsStore
     get() {
         val filesDir = applicationContext.filesDir
         synchronized(settingsStoreLock) {
             settingsStores[filesDir]?.let { return it.store }
             evictDeletedStoreDirsLocked(current = filesDir)
             val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + GlobalCoroutineExceptionHandler)
-            val created = PreferenceDataStoreFactory.create(
+            val delegate = PreferenceDataStoreFactory.create(
                 scope = scope,
                 corruptionHandler = ReplaceFileCorruptionHandler { ex ->
                     Logger.w("MuseSettingsDataStore", "muse_settings 数据损坏，尝试备份并重建: ${ex.message}", ex)
@@ -144,6 +172,7 @@ internal val Context.museSettingsDataStore: DataStore<Preferences>
                 },
                 produceFile = { File(filesDir, "datastore/$SETTINGS_STORE_NAME.preferences_pb") },
             )
+            val created = CoordinatedSettingsStore(delegate)
             settingsStores[filesDir] = SettingsStoreEntry(created, scope)
             return created
         }

@@ -232,7 +232,7 @@ private fun MigrationCard(data: DiagnosticsSnapshot) {
 
 @Composable
 private fun WebHostCard(data: DiagnosticsSnapshot) {
-    val title = stringResource(R.string.settings_diagnostics_webhost)
+    val title = stringResource(R.string.connection_service_diagnostics)
     val p95 = data.webHost.p95Ms
     val p95Value = when {
         p95 == null -> stringResource(R.string.settings_diagnostics_no_requests)

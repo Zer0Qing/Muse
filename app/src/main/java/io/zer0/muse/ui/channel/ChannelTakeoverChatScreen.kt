@@ -94,6 +94,7 @@ import org.koin.compose.koinInject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Base64
+import java.util.Date
 
 private data class TakeoverMessageListState(
     val listState: LazyListState,
@@ -110,8 +111,6 @@ private data class TakeoverContactSheetState(
     val summary: String,
     val assistants: List<Pair<String, String>>,
 )
-import java.util.Date
-
 private const val BUBBLE_WIDTH_FRACTION = 0.84f
 private const val TIME_GAP_MS = 10 * 60 * 1000L
 
@@ -304,7 +303,7 @@ private fun TakeoverMessageList(
     LazyColumn(
         state = state.listState,
         modifier = Modifier
-            .weight(1f)
+            .fillMaxSize()
             .fillMaxWidth(),
         contentPadding = PaddingValues(
             horizontal = MusePaddings.pageMargin,

@@ -520,7 +520,7 @@ fun Flow<AgentBotProjection>.asScopeStates(retryToken: Long, previous: AgentBotP
     } catch (cause: CancellationException) {
         // 作用域切换 / 页面销毁是正常取消，不能当成读取失败上报。
         throw cause
-    } catch (cause: java.io.IOException) {
+    } catch (cause: Exception) {
         Logger.e("AgentBotScope", "页面投影读取失败，保留上次内容: ${cause.message}", cause)
         emit(
             AgentBotScopeState.Error(

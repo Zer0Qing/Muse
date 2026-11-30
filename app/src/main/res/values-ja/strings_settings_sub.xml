@@ -632,7 +632,6 @@
     <string name="settings_diagnostics_jank_counts">jank / slow / block</string>
     <string name="settings_diagnostics_worst">最遅</string>
     <string name="settings_diagnostics_thresholds">しきい値</string>
-    <string name="settings_diagnostics_webhost">Web Host リクエスト</string>
     <string name="settings_diagnostics_samples">サンプル数</string>
     <string name="settings_diagnostics_no_requests">リクエストなし</string>
     <string name="settings_diagnostics_few_samples">サンプル不足</string>

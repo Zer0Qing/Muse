@@ -177,21 +177,9 @@
     <string name="settings_screen_data_backup">Copia completa</string>
     <string name="settings_screen_data_import">Importación de datos</string>
     <!-- Acceso web (Ajustes -> Conexión): dirección / PIN / código QR -->
-    <string name="settings_screen_web_access">Acceso web</string>
-    <string name="settings_web_access_intro">Abre la dirección de abajo en el navegador de tu iPhone u ordenador e introduce el PIN para usar la versión web.</string>
-    <string name="settings_web_access_enable">Activar acceso web</string>
     <string name="settings_web_access_lan">Permitir acceso en la red local</string>
-    <string name="settings_web_access_lan_on">Los móviles y ordenadores en la misma Wi-Fi pueden abrirla</string>
     <string name="settings_web_access_lan_off">Solo accesible desde este dispositivo</string>
-    <string name="settings_web_access_local_only_hint">Solo accesible desde este dispositivo: otros no pueden escanear este código QR</string>
     <string name="settings_web_access_no_ip">No se encontró una IP local: conéctate a una Wi-Fi o revisa si el router aísla dispositivos</string>
-    <string name="settings_web_access_scan_hint">Escanea con la cámara del móvil para abrirla</string>
-    <string name="settings_web_access_first_login_hint">La primera visita pide el PIN de 6 dígitos de arriba</string>
-    <string name="settings_web_access_pin_regenerated">Nuevo PIN: %1$s; los demás dispositivos deben iniciar sesión de nuevo</string>
-    <string name="settings_web_access_qr_cd">Código QR de la dirección de acceso web</string>
-    <string name="settings_web_access_tip_iphone">En iPhone, ábrela en Safari y usa Compartir → Añadir a pantalla de inicio para verla a pantalla completa</string>
-    <string name="settings_web_access_tip_same_wifi">El móvil y este dispositivo deben estar en la misma Wi-Fi</string>
-    <string name="settings_web_access_tip_disable">Si desactivas el interruptor, los demás dispositivos se desconectan de inmediato</string>
     <string name="settings_screen_rag">Recuperación de conocimientos</string>
     <!-- Data &amp; Privacy group (PII Guard) -->
     <string name="settings_screen_pii_guard">Protección de privacidad (PII)</string>

@@ -2410,6 +2410,7 @@ class SystemPromptAssembler(
             4. 以上都不成立 → 纯文本
 
             分工与约束:
+            - 多方案对比或需要勾选的待办，优先用 show_card 的 comparison 或 checklist 模板，只传结构化数据。更新清单时，同一项保留原 id。
             - 两者可同轮配合(如 show_card 交互调节 + artifact 可复制结果),但**不要**为同一份内容同时出卡片和 artifact。
             - 写卡片时严格遵循 show_card 工具描述中的样式类、图表库、高度声明与脚本安全规范。
             - 卡片含可调参数/选项时用 window.muse.send(摘要, 状态) 回传;用户消息末尾附带 <card_state> 时,视为已确认参数直接使用,不要反问一遍。

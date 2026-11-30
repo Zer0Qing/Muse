@@ -4,6 +4,7 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.data.SettingsRepository
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -70,6 +71,8 @@ class ToolCallGate(
         val args = parseToolArgs(toolName, argumentsJson)
         val mode = try {
             settings?.defaultSessionPermissionModeFlow?.first() ?: fallbackMode
+        } catch (e: CancellationException) {
+            throw e
         } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
             Logger.w(TAG, "读取会话权限模式失败,按 $fallbackMode 处理", e)
             fallbackMode
@@ -82,6 +85,8 @@ class ToolCallGate(
                 perToolPolicy = explicitPolicyOf(toolName),
                 args = args,
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
             Logger.w(TAG, "工具审批预判异常,按拒绝处理: tool=$toolName", e)
             ToolApprovalState.Denied(
@@ -131,6 +136,8 @@ class ToolCallGate(
                 perToolPolicy = perToolPolicy,
                 args = args,
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
             // 判定本身出错时按最保守方向处理：拒绝，不放行。
             Logger.w(TAG, "工具审批判定异常,按拒绝处理: tool=$toolName", e)
@@ -169,6 +176,8 @@ class ToolCallGate(
     /** 只取用户显式配置的单工具策略；未配置必须是 null（**未配置 ≠ 用户放行**）。 */
     private suspend fun explicitPolicyOf(toolName: String): ToolApprovalPolicy? = try {
         toolConfigStore.getConfiguredPolicy(toolName)
+    } catch (e: CancellationException) {
+        throw e
     } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
         Logger.w(TAG, "单工具策略读取异常,按未配置处理: tool=$toolName", e)
         null
@@ -177,6 +186,8 @@ class ToolCallGate(
     /** 本地判定用的会话模式：取全局默认；读不到按 STRICT（最保守）。 */
     private suspend fun localPermissionMode(): SessionPermissionMode = try {
         settings?.defaultSessionPermissionModeFlow?.first() ?: SessionPermissionMode.STRICT
+    } catch (e: CancellationException) {
+        throw e
     } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
         Logger.w(TAG, "会话权限模式读取失败,按 STRICT 处理", e)
         SessionPermissionMode.STRICT

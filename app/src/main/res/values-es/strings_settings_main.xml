@@ -106,6 +106,8 @@
     <string name="settings_provider_messages_path">Ruta de mensajes</string>
     <string name="settings_provider_models_path">Ruta de modelos</string>
     <string name="settings_provider_refresh_models">Actualizar modelos del proveedor</string>
+    <string name="settings_provider_free_model_refreshed">Modelo gratuito actualizado a %1$s</string>
+    <string name="settings_provider_free_model_refresh_failed">No se pudo actualizar el modelo gratuito: %1$s</string>
     <string name="settings_provider_edit_model_abilities">Editar capacidades del modelo</string>
     <string name="settings_provider_ability_tools">Llamada a herramientas</string>
     <string name="settings_provider_ability_reasoning">Razonamiento</string>
@@ -242,40 +244,16 @@
     <string name="settings_mcp_no_messages">(Sin mensajes)</string>
 
     <!-- ==================== WebServer Settings ==================== -->
-    <string name="settings_web_title">Servidor Web</string>
-    <string name="settings_web_desc">Inicia un servidor web integrado en la app para acceder de forma remota a las sesiones desde un navegador (se requiere la misma LAN)</string>
-    <string name="settings_web_security_hint">Consejo de seguridad</string>
-    <string name="settings_web_access_warning">Otros usuarios del mismo Wi-Fi pueden acceder a través de la siguiente dirección + PIN</string>
-    <string name="settings_web_address_pin">Dirección: %1$s PIN: %2$s</string>
-    <string name="settings_web_pin_hint">El PIN solo se usa para verificar el primer acceso web; tras iniciar sesión, el navegador guarda el token automáticamente</string>
-    <string name="settings_web_enable">Habilitar servidor web</string>
-    <string name="settings_web_allow_lan">Permitir acceso LAN</string>
-    <string name="settings_web_https">Activar HTTPS</string>
-    <string name="settings_web_https_fingerprint">Huella del certificado (SHA-256)</string>
-    <string name="settings_web_port">Puerto</string>
-    <string name="settings_web_port_subtitle">%1$d (se aplica inmediatamente al guardar)</string>
-    <string name="settings_web_password">Contraseña de inicio de sesión</string>
-    <string name="settings_web_password_not_set">No establecido</string>
-    <string name="settings_web_regenerate_password">Regenerar contraseña</string>
-    <string name="settings_web_new_password">Nueva contraseña: %1$s</string>
-    <string name="settings_web_pin">PIN de acceso web</string>
     <string name="settings_web_pin_not_set">No configurado (generado automáticamente cuando está habilitado)</string>
     <string name="settings_web_copy_pin">Copiar PIN</string>
     <string name="settings_web_pin_copied">PIN copiado: %1$s</string>
     <string name="settings_web_regenerate_pin">Regenerar PIN</string>
-    <string name="settings_web_new_pin">Nuevo PIN: %1$s (se aplica de inmediato)</string>
     <string name="settings_web_access_address">Dirección de acceso</string>
     <string name="settings_web_not_running">El servicio no está activo; la dirección no está disponible</string>
     <string name="settings_web_copy_address">Copiar dirección</string>
     <string name="settings_web_address_copied">Copiado: %1$s</string>
-    <string name="settings_web_edit_port">Editar puerto</string>
-    <string name="settings_web_port_number">Número de puerto (1024-65535)</string>
-    <string name="settings_web_port_hint">Evita puertos comunes como 8080/3000. Al guardar, el servicio web se reiniciará inmediatamente.</string>
-    <string name="settings_web_port_invalid">Puerto no válido (1024-65535)</string>
-    <string name="settings_web_port_updated">Puerto actualizado y servicio web reiniciado</string>
     <string name="settings_web_failed">Error: %1$s</string>
     <string name="settings_web_status_running">Servicio activo en el puerto %1$d</string>
-    <string name="settings_web_status_stopped">El servicio no está activo</string>
     <string name="settings_web_status_failed">Error al iniciar el servicio: %1$s</string>
 
     <!-- ==================== Chat Settings ==================== -->
@@ -394,18 +372,18 @@
     <string name="settings_chat_background_failed">Error al procesar la imagen; prueba con otra</string>
     <string name="cloud_backup_restore_failed_title">Falló la restauración</string>
     <string name="cloud_backup_restore_failed_desc">No se pudieron restaurar los datos desde la nube. Revisa la red y la configuración de copia en la nube y vuelve a intentarlo.</string>
-    <string name="settings_backup_log_title">Registro de copias recientes</string>
+    <string name="settings_backup_log_title">Instantáneas locales de la base de datos</string>
     <string name="settings_backup_log_empty">Aún no hay copias</string>
     <string name="settings_backup_log_success">Correcto</string>
     <string name="settings_backup_log_failed">Fallo</string>
     <string name="audit_log_category_agent">Ejecuciones de agente</string>
     <string name="settings_backup_import_password_hint">Contraseña de la copia (si es necesaria para descifrarla)</string>
     <string name="cloud_backup_provider_secrets_require_password">Configura una contraseña antes de subir una copia con claves de proveedores.</string>
-    <string name="settings_backup_log_restore_hint">Toca para restaurar (todas las sesiones, mensajes y recuerdos) · %1$s</string>
+    <string name="settings_backup_log_restore_hint">Restaura las bases de datos y los ajustes de esta instantánea · %1$s</string>
     <string name="settings_backup_overwrite_confirm">La copia seleccionada sobrescribirá todas las sesiones, mensajes, recuerdos y datos de experiencia actuales (se creará automáticamente una copia de protección antes de restaurar). ¿Continuar?</string>
     <string name="settings_backup_overwrite_confirm_action">Continuar</string>
     <string name="settings_backup_password_unavailable">La contraseña de la copia ya no es válida. Configura una nueva antes de subir.</string>
-    <string name="settings_backup_restore_auto_confirm">La copia automática seleccionada sobrescribirá todas las sesiones, mensajes, recuerdos y datos de experiencia. Se generará una copia de protección de los datos actuales antes de restaurar, y podrá revertirse automáticamente si falla. ¿Continuar?</string>
+    <string name="settings_backup_restore_auto_confirm">Las bases de datos y los ajustes de esta instantánea reemplazarán los datos locales correspondientes. Las instantáneas antiguas pueden incluir solo algunas bases de datos. Los archivos adjuntos, como los avatares, seguirán usando los archivos locales.</string>
     <string name="settings_backup_restore_auto_confirm_action">Restaurar</string>
     <string name="settings_backup_restore_auto_confirm_title">¿Restaurar desde la copia automática?</string>
     <string name="settings_backup_restore_auto_done">Restauración completada: %1$d sesiones, %2$d mensajes</string>

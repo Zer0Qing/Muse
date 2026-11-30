@@ -10,6 +10,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.security.MessageDigest
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class VideoTaskReference(
+    val taskId: String,
+    val providerId: String,
+    val keyFingerprint: String,
+    val baseUrl: String,
+    val generationsPath: String?,
+)
 
 /**
  * v1.137: 视频生成统一服务(重构)。
@@ -64,6 +75,7 @@ class VideoGenerationService(
         request: VideoGenRequest,
         onProgress: ((elapsedSec: Long) -> Unit)? = null,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        onSubmitted: suspend (VideoTaskReference) -> Unit = {},
     ): Result<String> = withContext(Dispatchers.IO) {
         val r = resultOf {
             val provider = registry.selectFor(providerConfig)
@@ -101,6 +113,16 @@ class VideoGenerationService(
                 error("视频任务提交失败:无 taskId")
             }
 
+            onSubmitted(
+                VideoTaskReference(
+                    taskId = taskId,
+                    providerId = provider.providerId,
+                    keyFingerprint = fingerprint(requestWithCreds.apiKey),
+                    baseUrl = requestWithCreds.baseUrl.orEmpty(),
+                    generationsPath = requestWithCreds.videoGenerationsPath,
+                ),
+            )
+
             // 2. 异步轮询
             pollUntilCompletion(
                 provider = provider,
@@ -112,6 +134,32 @@ class VideoGenerationService(
         when (r) {
             is io.zer0.common.Result.Success -> Result.success(r.data)
             is io.zer0.common.Result.Error -> Result.failure(r.throwable ?: IllegalStateException(r.message))
+        }
+    }
+
+    suspend fun resumeVideo(
+        providerConfig: ProviderConfig,
+        request: VideoGenRequest,
+        reference: VideoTaskReference,
+        onProgress: ((elapsedSec: Long) -> Unit)? = null,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val result = resultOf {
+            val config = providerConfig.copy(baseUrl = reference.baseUrl)
+            val provider = registry.selectFor(config)
+            check(provider.providerId == reference.providerId) { "视频任务的供应商类型已更改" }
+            val key = providerConfig.apiKey.split(',', '\n').map(String::trim)
+                .firstOrNull { fingerprint(it) == reference.keyFingerprint }
+                ?: error("视频任务使用的密钥已不可用")
+            provider.restorePollContext(
+                reference.taskId,
+                request.copy(apiKey = key, baseUrl = reference.baseUrl, videoGenerationsPath = reference.generationsPath),
+            )
+            pollUntilCompletion(provider, reference.taskId, onProgress, timeoutMs)
+        }
+        when (result) {
+            is io.zer0.common.Result.Success -> Result.success(result.data)
+            is io.zer0.common.Result.Error -> Result.failure(result.throwable ?: IllegalStateException(result.message))
         }
     }
 
@@ -266,6 +314,9 @@ class VideoGenerationService(
     }
 
     companion object {
+        private fun fingerprint(key: String): String = MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
         private const val TAG = "VideoGenerationService"
 
         /** 轮询 tick 间隔(5 秒)。 */

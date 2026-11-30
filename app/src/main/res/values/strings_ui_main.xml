@@ -225,21 +225,9 @@
     <string name="settings_screen_data_backup">完整备份</string>
     <string name="settings_screen_data_import">数据导入</string>
     <!-- 网页版访问（设置 → 连接）：地址 / PIN / 二维码 -->
-    <string name="settings_screen_web_access">网页版访问</string>
-    <string name="settings_web_access_intro">在 iPhone 或电脑的浏览器里打开下面的地址，输入 PIN 就能用网页版。</string>
-    <string name="settings_web_access_enable">启用网页版</string>
     <string name="settings_web_access_lan">允许局域网访问</string>
-    <string name="settings_web_access_lan_on">同一 Wi-Fi 下的手机、电脑都能打开</string>
     <string name="settings_web_access_lan_off">仅本机可访问</string>
-    <string name="settings_web_access_local_only_hint">仅本机可访问，其他设备扫不到这个二维码</string>
     <string name="settings_web_access_no_ip">没拿到局域网 IP：先连上 Wi-Fi，或检查路由器是否隔离了设备</string>
-    <string name="settings_web_access_scan_hint">用手机相机扫一下即可打开</string>
-    <string name="settings_web_access_first_login_hint">首次打开需要输入上方的 6 位 PIN</string>
-    <string name="settings_web_access_pin_regenerated">新 PIN：%1$s；其他设备需要重新登录</string>
-    <string name="settings_web_access_qr_cd">网页版访问地址二维码</string>
-    <string name="settings_web_access_tip_iphone">iPhone 用 Safari 打开后点「分享 → 添加到主屏幕」，即可全屏使用</string>
-    <string name="settings_web_access_tip_same_wifi">手机和这台机器必须在同一个 Wi-Fi 下</string>
-    <string name="settings_web_access_tip_disable">关掉开关后，其他设备会立即断开</string>
     <string name="settings_screen_rag">知识库检索</string>
     <!-- 数据与隐私分组(PII Guard) -->
     <string name="settings_screen_pii_guard">PII 隐私保护</string>

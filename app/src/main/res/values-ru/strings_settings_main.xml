@@ -106,6 +106,8 @@
     <string name="settings_provider_messages_path">Путь к сообщениям</string>
     <string name="settings_provider_models_path">Путь моделей</string>
     <string name="settings_provider_refresh_models">Обновить вышестоящие модели</string>
+    <string name="settings_provider_free_model_refreshed">Бесплатная модель обновлена до %1$s</string>
+    <string name="settings_provider_free_model_refresh_failed">Не удалось обновить бесплатную модель: %1$s</string>
     <string name="settings_provider_edit_model_abilities">Редактировать способности модели</string>
     <string name="settings_provider_ability_tools">Вызов инструмента</string>
     <string name="settings_provider_ability_reasoning">Рассуждение</string>
@@ -242,40 +244,16 @@
     <string name="settings_mcp_no_messages">(Нет сообщений)</string>
 
     <!-- ==================== WebServer Settings ==================== -->
-    <string name="settings_web_title">Веб-сервер</string>
-    <string name="settings_web_desc">Запустите встроенный веб-сервер в приложении для удаленного доступа к сеансам через браузер (требуется та же локальная сеть)</string>
-    <string name="settings_web_security_hint">Совет по безопасности</string>
-    <string name="settings_web_access_warning">Другие пользователи того же Wi-Fi могут получить доступ по следующему адресу + PIN-код.</string>
-    <string name="settings_web_address_pin">Адрес: %1$s PIN: %2$s</string>
-    <string name="settings_web_pin_hint">PIN-код предназначен только для проверки первого доступа к Интернету;</string>
-    <string name="settings_web_enable">Включить веб-сервер</string>
-    <string name="settings_web_allow_lan">Разрешить доступ по LAN</string>
-    <string name="settings_web_https">Включить HTTPS</string>
-    <string name="settings_web_https_fingerprint">Отпечаток сертификата (SHA-256)</string>
-    <string name="settings_web_port">Порт</string>
-    <string name="settings_web_port_subtitle">%1$d (перезапустите приложение, чтобы применить)</string>
-    <string name="settings_web_password">Логин Пароль</string>
-    <string name="settings_web_password_not_set">Не установлено</string>
-    <string name="settings_web_regenerate_password">Восстановить пароль</string>
-    <string name="settings_web_new_password">Новый пароль: %1$s</string>
-    <string name="settings_web_pin">PIN-код веб-доступа</string>
     <string name="settings_web_pin_not_set">Не установлено (генерируется автоматически при включении)</string>
     <string name="settings_web_copy_pin">Скопировать PIN-код</string>
     <string name="settings_web_pin_copied">PIN-код скопирован: %1$s</string>
     <string name="settings_web_regenerate_pin">Восстановить PIN-код</string>
-    <string name="settings_web_new_pin">Новый PIN-код: %1$s (перезапустите приложение, чтобы применить)</string>
     <string name="settings_web_access_address">Адрес доступа</string>
     <string name="settings_web_not_running">Сервис не запущен; адрес недоступен</string>
     <string name="settings_web_copy_address">Копировать адрес</string>
     <string name="settings_web_address_copied">Скопировано: %1$s</string>
-    <string name="settings_web_edit_port">Изменить порт</string>
-    <string name="settings_web_port_number">Номер порта (1024-65535)</string>
-    <string name="settings_web_port_hint">Избегайте общих портов, таких как 8080/3000.</string>
-    <string name="settings_web_port_invalid">Неверный порт (1024-65535)</string>
-    <string name="settings_web_port_updated">Порт обновлен. Чтобы применить изменения, перезапустите приложение.</string>
     <string name="settings_web_failed">Не удалось: %1$s</string>
     <string name="settings_web_status_running">Сервис запущен на порту %1$d</string>
-    <string name="settings_web_status_stopped">Сервис не запущен</string>
     <string name="settings_web_status_failed">Не удалось запустить сервис: %1$s</string>
 
     <!-- ==================== Chat Settings ==================== -->
@@ -393,18 +371,18 @@
     <string name="settings_chat_background_failed">Не удалось обработать изображение, попробуйте другое</string>
     <string name="cloud_backup_restore_failed_title">Сбой восстановления</string>
     <string name="cloud_backup_restore_failed_desc">Не удалось восстановить данные из облака. Проверьте сетевое соединение и настройки облачного хранения и повторите попытку.</string>
-    <string name="settings_backup_log_title">Последние резервные копии</string>
+    <string name="settings_backup_log_title">Локальные снимки баз данных</string>
     <string name="settings_backup_log_empty">Пока нет резервных копий</string>
     <string name="settings_backup_log_success">Успех</string>
     <string name="settings_backup_log_failed">Ошибка</string>
     <string name="audit_log_category_agent">Запуски агента</string>
     <string name="settings_backup_import_password_hint">Пароль резервной копии (если нужен для расшифровки)</string>
     <string name="cloud_backup_provider_secrets_require_password">Задайте пароль резервной копии для загрузки ключей поставщиков.</string>
-    <string name="settings_backup_log_restore_hint">Нажмите для восстановления (весь диалог, все сообщения и воспоминания) · %1$s</string>
+    <string name="settings_backup_log_restore_hint">Восстановите базы данных и настройки из снимка · %1$s</string>
     <string name="settings_backup_overwrite_confirm">Выбранная резервная копия перезапишет все текущие диалоги, сообщения, воспоминания и данные опыта (перед восстановлением будет автоматически создана защитная копия). Продолжить?</string>
     <string name="settings_backup_overwrite_confirm_action">Продолжить</string>
     <string name="settings_backup_password_unavailable">Срок действия пароля резервной копии истёк. Задайте новый пароль перед загрузкой.</string>
-    <string name="settings_backup_restore_auto_confirm">Выбранная автоматическая резервная копия перезапишет все диалоги, сообщения, воспоминания и данные опыта. Перед восстановлением будет создана защитная копия текущих данных; в случае сбоя можно автоматически откатить изменения. Продолжить?</string>
+    <string name="settings_backup_restore_auto_confirm">Базы данных и настройки из снимка заменят соответствующие данные на устройстве. Старые снимки могут содержать только часть баз. Для вложений, включая аватары, будут использоваться локальные файлы.</string>
     <string name="settings_backup_restore_auto_confirm_action">Восстановить</string>
     <string name="settings_backup_restore_auto_confirm_title">Восстановить из автоматической резервной копии?</string>
     <string name="settings_backup_restore_auto_done">Восстановление завершено: диалогов %1$d, сообщений %2$d</string>

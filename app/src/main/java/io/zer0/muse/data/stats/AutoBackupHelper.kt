@@ -5,15 +5,21 @@ import android.database.sqlite.SQLiteDatabase
 import io.zer0.common.AppDispatchers
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.muse.backup.autoBackupOperationMutex
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.session.MessageDao
+import io.zer0.muse.data.session.MuseDb
+import io.zer0.memory.fact.FactDb
+import io.zer0.memory.summary.MemoryDb
 import io.zer0.muse.ui.theme.MuseDateFormats
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -39,6 +45,9 @@ class AutoBackupHelper(
     private val context: Context,
     private val messageDao: MessageDao,
     private val settings: SettingsRepository,
+    private val museDb: MuseDb,
+    private val memoryDb: MemoryDb,
+    private val factDb: FactDb,
 ) {
 
     companion object {
@@ -67,6 +76,8 @@ class AutoBackupHelper(
          * 旧备份包没有这个条目时,恢复侧按“无设置快照”兼容处理。
          */
         const val ENTITY_SETTINGS = "settings.json"
+        const val ENTITY_FORMAT = "snapshot-format"
+        const val FORMAT_COMPLETE = "1"
 
         /** 默认保留的备份数。 */
         private const val DEFAULT_KEEP_COUNT = 7
@@ -85,7 +96,9 @@ class AutoBackupHelper(
      *
      * @return true 表示备份成功
      */
-    suspend fun backupNow(): Boolean = withContext(AppDispatchers.io) {
+    suspend fun backupNow(): Boolean = autoBackupOperationMutex.withLock { writeSnapshot() }
+
+    private suspend fun writeSnapshot(): Boolean = withContext(AppDispatchers.io) {
         // B-7: 备份恢复(文件级替换 DB)窗口内不再触发自动备份,避免对正在替换的库做 VACUUM。
         if (io.zer0.common.ProcessWriteGate.restoring) {
             Logger.w(TAG, "backupNow: 备份恢复进行中,跳过本次自动备份")
@@ -96,51 +109,50 @@ class AutoBackupHelper(
 
         val backupDir = ensureBackupDir()
         val dbNames = listOf(ENTITY_MUSE_DB, ENTITY_MEMORY_DB, ENTITY_FACTS_DB)
-        val missingDbs = dbNames.filter { !context.getDatabasePath(it).exists() }
-        if (backupDir == null || missingDbs.size == dbNames.size) {
-            val reason = if (backupDir == null) "backup dir missing" else "all dbs missing"
+        if (backupDir == null) {
+            val reason = "backup dir missing"
             Logger.w(TAG, "backupNow: $reason")
             logResult(success = false, path = "", size = 0L, now = now, error = reason)
             return@withContext false
         }
 
         // 1. 各库生成一致性快照到临时目录
-        val staging = File(context.cacheDir, "auto_backup_staging_$now")
-        staging.mkdirs()
-        val snapshotFiles = mutableListOf<Pair<String, File>>()
-        for (name in dbNames) {
-            if (io.zer0.common.ProcessWriteGate.restoring ||
-                backupBlocksRestore("数据库快照")
-            ) {
-                return@withContext false
-            }
-            val dbFile = context.getDatabasePath(name)
-            if (!dbFile.exists()) continue
-            val snap = File(staging, name)
-            // 旧版只备份 muse.db;新逻辑对缺失库跳过,不视为失败
-            if (vacuumInto(dbFile, snap)) {
-                snapshotFiles.add(name to snap)
-            } else {
-                Logger.w(TAG, "backupNow: $name 快照失败,跳过该库计入部分成功")
-            }
-        }
-
-        // 1b. v2.6.x: 导出设置快照(与手动导出/云备份同口径的非敏感白名单)。
-        // 失败不阻断备份(与单个库快照失败同语义),仅记日志。
-        writeSettingsSnapshot(staging)?.let { snapshotFiles.add(ENTITY_SETTINGS to it) }
-
-        // 2. 打包
-        if (io.zer0.common.ProcessWriteGate.restoring ||
-            backupBlocksRestore("备份压缩包")
-        ) {
-            return@withContext false
-        }
+        val staging = File(context.cacheDir, "auto_backup_staging_${UUID.randomUUID()}")
         val timestamp = MuseDateFormats.format(MuseDateFormats.FILE_TIMESTAMP_UNDERSCORE, now, Locale.US)
         val target = File(backupDir, "$BACKUP_FILE_PREFIX$timestamp$BACKUP_FILE_SUFFIX")
-        val zipped = zipSnapshots(snapshotFiles, target)
-
-        // 3. 清理临时快照
-        staging.deleteRecursively()
+        val pending = File(backupDir, ".snapshot-${UUID.randomUUID()}.tmp")
+        val zipped = try {
+            check(staging.mkdirs()) { "snapshot staging unavailable" }
+            museDb.openHelper.writableDatabase
+            memoryDb.openHelper.writableDatabase
+            factDb.openHelper.writableDatabase
+            val snapshots = dbNames.map { name ->
+                check(!backupBlocksRestore("数据库快照")) { "restore in progress" }
+                val source = context.getDatabasePath(name)
+                val snapshot = File(staging, name)
+                check(source.isFile && vacuumInto(source, snapshot)) { "$name snapshot failed" }
+                name to snapshot
+            }
+            val settingsFile = checkNotNull(writeSettingsSnapshot(staging)) { "settings snapshot failed" }
+            val formatFile = File(staging, ENTITY_FORMAT).apply { writeText(FORMAT_COMPLETE) }
+            check(!backupBlocksRestore("备份压缩包")) { "restore in progress" }
+            check(zipSnapshots(snapshots + listOf(ENTITY_SETTINGS to settingsFile, ENTITY_FORMAT to formatFile), pending))
+            check(!backupBlocksRestore("备份发布")) { "restore in progress" }
+            java.nio.file.Files.move(
+                pending.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            )
+            true
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.w(TAG, "自动备份未生成完整快照", error)
+            false
+        } finally {
+            pending.delete()
+            staging.deleteRecursively()
+        }
 
         if (zipped) {
             if (io.zer0.common.ProcessWriteGate.restoring ||
@@ -162,17 +174,14 @@ class AutoBackupHelper(
                 error = "",
                 messageCount = messageCount,
             )
-            Logger.i(
-                TAG,
-                "backupNow: 备份成功 -> ${target.absolutePath} (${target.length()} bytes, dbs=${snapshotFiles.size})",
-            )
+            Logger.i(TAG, "backupNow: 完整快照已生成 (${target.length()} bytes)")
         } else {
             logResult(
                 success = false,
                 path = target.absolutePath,
                 size = 0L,
                 now = now,
-                error = "zip failed",
+                error = "",
             )
         }
         zipped
@@ -183,7 +192,7 @@ class AutoBackupHelper(
      *
      * 只含 [SettingsRepository.exportSettingsSnapshot] 的非敏感白名单键（不含供应商密钥、
      * 云备份凭据等——这些依赖设备级 SecureKeyStore，跨设备无法解密）。
-     * 导出失败时返回 null，由调用方跳过该条目。
+     * 导出失败时返回 null，由调用方拒绝发布不完整的快照。
      */
     private suspend fun writeSettingsSnapshot(staging: File): File? {
         if (io.zer0.common.ProcessWriteGate.restoring) return null
@@ -240,22 +249,20 @@ class AutoBackupHelper(
      *
      * @param keepCount 保留份数,默认 [DEFAULT_KEEP_COUNT]
      */
-    suspend fun trimOldBackups(keepCount: Int = DEFAULT_KEEP_COUNT) = withContext(AppDispatchers.io) {
+    suspend fun trimOldBackups(keepCount: Int = DEFAULT_KEEP_COUNT) =
+        autoBackupOperationMutex.withLock { trimSnapshots(keepCount) }
+
+    private suspend fun trimSnapshots(keepCount: Int) = withContext(AppDispatchers.io) {
         val backupDir = ensureBackupDir()
         if (backupDir == null) {
             Logger.w(TAG, "trimOldBackups: 备份目录不可用")
             return@withContext
         }
 
-        // L-14: 优先按文件名解析的时间戳排序(文件名固定为 muse_backup_yyyyMMdd_HHmmss.{zip,db}),
-        // lastModified 仅作为兜底,防止系统时钟异常时删除顺序错误
+        // 日期与时间都在固定宽度文件名中，按完整文件名排序才会先比较日期。
         val files = backupDir.listFiles { f ->
             f.isFile && f.name.startsWith(BACKUP_FILE_PREFIX)
-        }?.sortedByDescending { f ->
-            // 尝试从文件名解析时间戳作为排序键
-            val ts = f.name.substringAfterLast('_').substringBefore('.').toLongOrNull()
-            ts ?: f.lastModified()
-        } ?: emptyList()
+        }?.sortedByDescending(File::getName) ?: emptyList()
 
         val toDelete = if (files.size > keepCount) files.drop(keepCount) else emptyList()
         var deleted = 0
@@ -320,10 +327,17 @@ class AutoBackupHelper(
             Logger.e(TAG, "vacuumInto: 生成快照失败: ${e.message}", e)
             // VACUUM INTO 失败(旧设备/权限)时回退:先强制 checkpoint 再复制主库
             return runCatching {
-                conn?.rawQuery("PRAGMA wal_checkpoint(FULL)", null)?.use { it.moveToFirst() }
-                conn?.close()
-                conn = null
+                val database = checkNotNull(conn) { "database unavailable for checkpoint" }
+                fun dataVersion(): Int = database.rawQuery("PRAGMA data_version", null).use { cursor ->
+                    check(cursor.moveToFirst()) { "database version unavailable" }
+                    cursor.getInt(0)
+                }
+                val before = dataVersion()
+                database.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { cursor ->
+                    check(cursor.moveToFirst() && cursor.getInt(0) == 0) { "database checkpoint incomplete" }
+                }
                 dbFile.copyTo(target, overwrite = true)
+                check(dataVersion() == before) { "database changed while copying" }
                 true
             }.getOrElse {
                 Logger.e(TAG, "vacuumInto: 回退复制也失败: ${it.message}", it)

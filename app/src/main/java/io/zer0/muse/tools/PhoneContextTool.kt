@@ -106,6 +106,7 @@ object PhoneContextTool {
      * 但**没有任何跨设备能力** —— 历史只在本地，保留 3 天（见敏感数据政策）。
      */
     private fun loadNotifications(context: Context, days: Int): PhoneContextDispatcher.Loaded {
+        io.zer0.muse.notification.MuseNotificationListenerService.initialize(context)
         val store = io.zer0.muse.data.notification.NotificationHistoryStore(
             java.io.File(context.filesDir, io.zer0.muse.data.notification.NotificationHistoryStore.FILE_NAME),
         )
@@ -115,8 +116,12 @@ object PhoneContextTool {
         val formatter = MuseDateFormats.dateTimeShort()
         val items = entries.map { entry ->
             val whenText = formatter.format(java.util.Date(entry.atMillis))
-            val body = entry.text.take(80)
-            "$whenText ${entry.packageName}: ${entry.title}${if (body.isBlank()) "" else " — $body"}"
+            if (io.zer0.muse.notification.MuseNotificationListenerService.shouldHideBody(entry.packageName)) {
+                "$whenText ${entry.packageName}: [敏感通知]"
+            } else {
+                val body = entry.text.take(80)
+                "$whenText ${entry.packageName}: ${entry.title}${if (body.isBlank()) "" else " — $body"}"
+            }
         }
         return PhoneContextDispatcher.Loaded.available(items, truncated = entries.size >= MAX_ITEMS)
     }

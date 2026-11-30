@@ -1132,6 +1132,8 @@ class SubagentRunner(
             // 替代本地中文子串清单,避免"子代理判成功、任务卡判失败"的判定漂移
             val success = ToolResultJudge.isSuccess(result)
             ToolExecOutcome(result = result, success = success)
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
         } catch (e: Exception) {
             ToolExecOutcome(
                 result = "Error: ${e.message ?: e.javaClass.simpleName}",
@@ -1147,36 +1149,52 @@ class SubagentRunner(
      * 插件也要从别处发起工具调用，两处各留一份的必然结局是其中一份先松动 ——
      * 而松动的那份就是绕过审批的入口，所以判定实现只留一个。
      */
+    private sealed interface ApprovalResolution {
+        data object Continue : ApprovalResolution
+        data object Approved : ApprovalResolution
+        data class Blocked(val outcome: ToolExecOutcome) : ApprovalResolution
+    }
+
     private suspend fun resolveApprovalOutcome(
         tc: ToolCall,
         onApprovalRequired: (suspend (String, String, String, String) -> ApprovalRequestResult)?,
         stepId: String,
-    ): ToolExecOutcome? {
-        if (onApprovalRequired == null) return null
+    ): ApprovalResolution {
+        if (onApprovalRequired == null) return ApprovalResolution.Continue
         return when (val preResolved = toolCallGate.resolveLocalState(tc.name, tc.arguments)) {
-            is ToolApprovalState.Auto, is ToolApprovalState.Approved -> null
-            is ToolApprovalState.Denied -> ToolExecOutcome(
+            is ToolApprovalState.Auto, is ToolApprovalState.Approved -> ApprovalResolution.Continue
+            is ToolApprovalState.Denied -> ApprovalResolution.Blocked(ToolExecOutcome(
                 result = "Error: 工具 '${tc.name}' 未获批准(${preResolved.reason.ifBlank { "当前权限策略不允许" }})",
                 success = false,
-            )
+            ))
             is ToolApprovalState.Pending, is ToolApprovalState.Answered -> when (
-                val approvalResult = onApprovalRequired(tc.name, tc.id, tc.arguments, stepId),
+                val approvalResult = onApprovalRequired(tc.name, tc.id, tc.arguments, stepId)
             ) {
-                is ApprovalRequestResult.Approved -> null
-                is ApprovalRequestResult.Denied -> ToolExecOutcome(
+                is ApprovalRequestResult.Approved -> {
+                    val current = toolCallGate.resolveLocalState(tc.name, tc.arguments)
+                    if (current is ToolApprovalState.Denied) {
+                        ApprovalResolution.Blocked(ToolExecOutcome(
+                            result = "Error: 工具 '${tc.name}' 未获批准(${current.reason.ifBlank { "当前权限策略不允许" }})",
+                            success = false,
+                        ))
+                    } else {
+                        ApprovalResolution.Approved
+                    }
+                }
+                is ApprovalRequestResult.Denied -> ApprovalResolution.Blocked(ToolExecOutcome(
                     result = "Error: 用户未批准工具 '${tc.name}'（${approvalResult.reason.ifBlank { "已拒绝" }}），请勿重复调用该工具。",
                     success = false,
-                )
-                is ApprovalRequestResult.Created -> ToolExecOutcome(
+                ))
+                is ApprovalRequestResult.Created -> ApprovalResolution.Blocked(ToolExecOutcome(
                     result = "等待用户审批（${approvalResult.approvalId}）",
                     success = false,
                     approvalPending = true,
-                )
-                is ApprovalRequestResult.Failed -> ToolExecOutcome(
+                ))
+                is ApprovalRequestResult.Failed -> ApprovalResolution.Blocked(ToolExecOutcome(
                     result = "审批请求未能保存，工具没有执行",
                     success = false,
                     approvalFailure = approvalResult.reason,
-                )
+                ))
             }
         }
     }
@@ -1190,7 +1208,11 @@ class SubagentRunner(
         // 中枢路径：不阻塞等 UI，而是建持久审批卡并让本轮停下。
         // 为什么必须先问这个而不是直接走 gate：无桥接时 gate 会保守拒绝，
         // 而中枢场景下用户只是还没看到卡片。
-        resolveApprovalOutcome(tc, onApprovalRequired, stepId)?.let { return it }
+        when (val resolution = resolveApprovalOutcome(tc, onApprovalRequired, stepId)) {
+            ApprovalResolution.Approved -> return null
+            is ApprovalResolution.Blocked -> return resolution.outcome
+            ApprovalResolution.Continue -> Unit
+        }
         val outcome = toolCallGate.gate(tc.name, tc.id, tc.arguments, subject = "子 agent")
         return if (outcome.allowed) {
             null

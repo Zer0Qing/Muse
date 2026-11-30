@@ -25,7 +25,7 @@
 
 - 飛書：open.feishu.cn で自建アプリを作成し im:message 権限を開通、ボットをグループに追加。API コンソールで GET /im/v1/chats を実行し chat_id（oc_ で始まる）をコピー。Muse に App ID / App Secret / chat_id を入力して保存。
 
-- QQ：bot.q.qq.com でボットを作成し AppID / AppSecret を入力。グループやユーザーの openid はボットがメッセージを受信すると自動的に現れます（WebServer への到達性が必要）。
+- QQ：bot.q.qq.com でボットを作成し AppID / AppSecret を入力。グループやユーザーの openid はボットがメッセージを受信すると自動的に現れます（接続サービス への到達性が必要）。
 
 - 使い方：「これを飛書に送って」と言うと、AI が送信ツールを呼びます（承認付き）。
 

@@ -121,7 +121,7 @@ private sealed class TestStatus {
 // onOpenSection:引导关掉后由宿主导航 —— 老用户换机在完成页就有「从备份恢复」出口,
 // 四张「接下来可以试试」卡片也各自直达。
 @Composable
-fun OnboardingScreen(onComplete: () -> Unit, onOpenSection: (String) -> Unit = {}) {
+fun OnboardingScreen(onComplete: () -> Unit, onRestoreBackup: () -> Unit, onOpenSection: (String) -> Unit = {}) {
     val settings: SettingsRepository = koinInject()
     val assistantRepo: AssistantRepository = koinInject()
     val presetProviders: PresetProviders = koinInject()
@@ -236,7 +236,7 @@ fun OnboardingScreen(onComplete: () -> Unit, onOpenSection: (String) -> Unit = {
             userScrollEnabled = false,
         ) { page ->
             when (page) {
-                0 -> StepWelcome()
+                0 -> StepWelcome(onRestore = onRestoreBackup)
                 1 -> StepLanguage(
                     selectedLanguage = selectedLanguage,
                     onLanguageSelected = { lang ->
@@ -385,6 +385,36 @@ fun OnboardingScreen(onComplete: () -> Unit, onOpenSection: (String) -> Unit = {
             )
         }
 
+        fun finishOnboarding() {
+            scope.launch {
+                if ((currentPage == 2 || selectedHomeLayoutMode != savedHomeLayoutMode) && !persistHomeLayout()) {
+                    return@launch
+                }
+                saveStepData(
+                    currentPage = currentPage,
+                    settings = settings,
+                    assistantRepo = assistantRepo,
+                    userName = userName,
+                    agentName = agentName,
+                    selectedPreset = selectedPreset,
+                    apiKey = apiKey,
+                    fetchedModels = fetchedModels,
+                    selectedModelId = selectedModelId,
+                    providerSkipped = providerSkipped,
+                )
+                settings.saveOnboardingShown()
+                onComplete()
+            }
+        }
+        if (currentPage == 2) {
+            MuseCapsuleButton(
+                text = stringResource(R.string.onboarding_button_open_home),
+                onClick = ::finishOnboarding,
+                variant = IosCapsuleButtonVariant.Secondary,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = MusePaddings.screen),
+            )
+        }
+
         // 底部按钮区域
         BottomButtons(
             currentPage = currentPage,
@@ -420,25 +450,7 @@ fun OnboardingScreen(onComplete: () -> Unit, onOpenSection: (String) -> Unit = {
                     pagerState.animateScrollToPage(targetPage)
                 }
             },
-            onComplete = {
-                scope.launch {
-                    if (selectedHomeLayoutMode != savedHomeLayoutMode && !persistHomeLayout()) return@launch
-                    saveStepData(
-                        currentPage = currentPage,
-                        settings = settings,
-                        assistantRepo = assistantRepo,
-                        userName = userName,
-                        agentName = agentName,
-                        selectedPreset = selectedPreset,
-                        apiKey = apiKey,
-                        fetchedModels = fetchedModels,
-                        selectedModelId = selectedModelId,
-                        providerSkipped = providerSkipped,
-                    )
-                    settings.saveOnboardingShown()
-                    onComplete()
-                }
-            },
+            onComplete = ::finishOnboarding,
         )
     }
 }
@@ -540,7 +552,7 @@ private val WELCOME_GREETINGS = listOf(
 )
 
 @Composable
-private fun StepWelcome() {
+private fun StepWelcome(onRestore: () -> Unit) {
     // v2.x: 首屏重构 — 大 logo 单放(无底框),名字在下,问候语从 logo 处"展开"入场。
     // 不再有副标题与特性磁贴:首屏只留 logo / 名字 / 一句问候。
     var entered by remember { mutableStateOf(false) }
@@ -653,6 +665,13 @@ private fun StepWelcome() {
                 )
             }
         }
+        Spacer(modifier = Modifier.height(MusePaddings.contentGap))
+        MuseCapsuleButton(
+            text = stringResource(R.string.onboarding_restore_from_backup),
+            onClick = onRestore,
+            variant = IosCapsuleButtonVariant.Secondary,
+            fillWidth = false,
+        )
     }
 }
 

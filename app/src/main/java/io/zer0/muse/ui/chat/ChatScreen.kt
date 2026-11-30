@@ -107,6 +107,7 @@ import io.zer0.muse.runtime.RuntimeId
 import io.zer0.muse.runtime.RuntimeInstallCardStore
 import io.zer0.muse.runtime.RuntimeInstallService
 import io.zer0.muse.runtime.RuntimeInstallStatus
+import io.zer0.muse.runtime.RuntimeInstaller
 import io.zer0.muse.runtime.RuntimeMissing
 import io.zer0.muse.runtime.RuntimeState
 import io.zer0.muse.transformer.InternalMarkupSanitizer
@@ -143,7 +144,7 @@ import io.zer0.muse.ui.common.surface.museSafeTopInsetPadding
 import io.zer0.muse.ui.markdown.CardAction
 import io.zer0.muse.ui.screen.HtmlPreviewScreen
 import io.zer0.muse.ui.settings.McpContentBrowser
-import io.zer0.muse.ui.settings.McpContentKind
+import io.zer0.muse.ui.settings.McpContentBrowserKind
 import io.zer0.muse.ui.settings.MoodSkinOverlay
 import io.zer0.muse.ui.speech.SpeechInput
 import io.zer0.muse.ui.speech.TtsControllerWidget
@@ -672,7 +673,7 @@ fun ChatScreen(
         mcpServers.filter { it.enabled && it.id in boundMcpIds }
     }
     var showMcpSources by remember(state.currentSessionId) { mutableStateOf(false) }
-    var mcpSource by remember(state.currentSessionId) { mutableStateOf<Pair<McpServerConfig, McpContentKind>?>(null) }
+    var mcpSource by remember(state.currentSessionId) { mutableStateOf<Pair<McpServerConfig, McpContentBrowserKind>?>(null) }
     if (showMcpSources) {
         MuseDialog(
             title = stringResource(R.string.mcp_chat_sources),
@@ -683,11 +684,11 @@ fun ChatScreen(
                         Text(server.name, style = MaterialTheme.typography.titleSmall)
                         MuseActionSheetRow(text = stringResource(R.string.mcp_resource_browser)) {
                             showMcpSources = false
-                            mcpSource = server to McpContentKind.RESOURCES
+                            mcpSource = server to McpContentBrowserKind.RESOURCES
                         }
                         MuseActionSheetRow(text = stringResource(R.string.mcp_prompt_browser)) {
                             showMcpSources = false
-                            mcpSource = server to McpContentKind.PROMPTS
+                            mcpSource = server to McpContentBrowserKind.PROMPTS
                         }
                     }
                 }

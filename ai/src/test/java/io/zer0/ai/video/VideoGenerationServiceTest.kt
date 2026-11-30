@@ -67,6 +67,28 @@ class VideoGenerationServiceTest {
     }
 
     @Test
+    fun `resume restores query context without resubmitting`() = runBlocking {
+        var submissions = 0
+        var restoredKey = ""
+        val provider = FakeVideoProvider(
+            providerId = "async",
+            submitImpl = { submissions++; VideoSubmitResult(taskId = "t1") },
+            pollImpl = { VideoPollResult(PollStatus.SUCCESS, videoUrl = "https://example.com/a.mp4") },
+            restoreImpl = { _, request -> restoredKey = request.apiKey },
+        )
+        val service = serviceWith(provider)
+        var reference: VideoTaskReference? = null
+        service.generateVideo(config(specId = "async"), request(), onSubmitted = { reference = it }).getOrThrow()
+        val saved = requireNotNull(reference)
+
+        val result = service.resumeVideo(config(specId = "async"), request(), saved).getOrThrow()
+
+        assertEquals("https://example.com/a.mp4", result)
+        assertEquals(1, submissions)
+        assertEquals("k", restoredKey)
+    }
+
+    @Test
     fun `generateVideo returns failure on failed poll`() = runBlocking {
         val provider = FakeVideoProvider(
             providerId = "failed",
@@ -134,10 +156,12 @@ class VideoGenerationServiceTest {
         override val providerId: String,
         private val submitImpl: suspend (VideoGenRequest) -> VideoSubmitResult = { VideoSubmitResult() },
         private val pollImpl: suspend (String) -> VideoPollResult = { VideoPollResult(PollStatus.PENDING) },
+        private val restoreImpl: (String, VideoGenRequest) -> Unit = { _, _ -> },
     ) : VideoProvider {
         override val supportsImageToVideo: Boolean = false
         override val supportsMultiFrameToVideo: Boolean = false
         override suspend fun submit(request: VideoGenRequest): VideoSubmitResult = submitImpl(request)
         override suspend fun poll(taskId: String): VideoPollResult = pollImpl(taskId)
+        override fun restorePollContext(taskId: String, request: VideoGenRequest) = restoreImpl(taskId, request)
     }
 }

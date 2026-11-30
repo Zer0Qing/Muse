@@ -640,12 +640,21 @@ private fun parseComplete(t: String): ShowCardSpec? {
         ?.let { runCatching { JSONObject(it) }.getOrNull() }
     val code = obj?.let { jsonArgText(it.opt("code")) }?.takeIf { it.isNotBlank() }
     val data = obj?.let { jsonArgText(it.opt("data")) }?.takeIf { d -> d.isNotBlank() }
+    val templateName = obj?.let { jsonArgText(it.opt("template")) }?.trim()?.takeIf { it.isNotEmpty() }
+    if (templateName != null) {
+        val template = io.zer0.muse.data.card.CardTemplate.fromName(templateName) ?: return null
+        if (code != null) return null
+        val title = jsonArgText(obj.opt("title")) ?: return null
+        val card = io.zer0.muse.data.card.StructuredCard.supportedData(template, data, title) ?: return null
+        return ShowCardSpec(code = template.marker, data = card.data.toString(), isSvg = false)
+    }
     val height = obj?.let { jsonArgText(it.opt("height")) }?.takeIf { h -> h.isNotBlank() }
     return code?.let { buildSpec(it, data, height) }
 }
 
 /** 流式半成品：从残缺 JSON 里尽力抽出 code 当前值。 */
 private fun parsePartial(t: String): ShowCardSpec? {
+    if (!partialJsonStringField(t, "template").isNullOrBlank()) return null
     val code = partialJsonStringField(t, "code")?.takeIf { it.isNotBlank() } ?: return null
     return buildSpec(
         code,
@@ -1270,7 +1279,8 @@ private fun DirectToolOutput(
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         // 极淡来源标识
-        if (showLabel) {
+        val isTemplate = output is DirectOutput.Card && io.zer0.muse.data.card.CardTemplate.fromMarker(output.code) != null
+        if (showLabel && !isTemplate) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),

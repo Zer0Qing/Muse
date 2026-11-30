@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.data.card.CardEntity
+import io.zer0.muse.data.card.CardTemplate
+import io.zer0.muse.data.card.ChecklistStateStore
+import io.zer0.muse.data.card.StructuredCard
 import io.zer0.muse.data.session.MuseDb
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -56,6 +59,35 @@ class AgentSpaceEngineTest {
         clock = { now },
         pollIntervalMs = 60_000L,
     )
+
+    @Test
+    fun checklistProgressSurvivesSpacesRefreshAndInvalidRefreshKeepsData() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val progress = ChecklistStateStore(context.filesDir)
+        val engine = engine()
+        val messageId = java.util.UUID.randomUUID().toString()
+        val template = CardTemplate.CHECKLIST
+        val card = requireNotNull(engine.pinMessageCard(
+            messageId = messageId,
+            title = "Trip",
+            code = template.marker,
+            isSvg = false,
+            dataJson = """{"items":[{"id":"ticket","label":"Book tickets"}]}""",
+        ))
+        val owner = requireNotNull(ChecklistStateStore.ownerId(card.id, card.originMessageId))
+        assertTrue(progress.setChecked(owner, "ticket", true))
+        refresher.reply = """{"items":[{"id":"bag","label":"Pack a bag","checked":true},{"id":"ticket","label":"Book train tickets","checked":false}]}"""
+        assertTrue(engine.refreshNow(card.id) is SpaceRefreshOutcome.Refreshed)
+        val refreshed = requireNotNull(writer.read(card.id))
+        assertEquals(setOf("bag", "ticket"), StructuredCard.supportedData(template, refreshed)?.itemIds)
+        assertFalse(refreshed.contains("checked"))
+        assertEquals(setOf("ticket"), progress.read(owner))
+
+        refresher.reply = """{"items":[{"id":"ticket","label":"First"},{"id":"ticket","label":"Duplicate"}]}"""
+        assertTrue(engine.refreshNow(card.id) is SpaceRefreshOutcome.Failed)
+        assertEquals(refreshed, writer.read(card.id))
+        assertEquals(setOf("ticket"), progress.read(messageId))
+    }
 
     @Test
     fun pinMessageCardCreatesOnePinnedRowAndSeedsItsData() = runTest {

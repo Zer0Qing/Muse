@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connection_service_title">Serviço de conexão</string>
+    <string name="connection_service_intro">Conecte clientes A2A e canais de mensagens. Clientes A2A podem usar o PIN para obter um token de acesso.</string>
+    <string name="connection_service_enable">Ativar serviço de conexão</string>
+    <string name="connection_service_pin">PIN de conexão</string>
+    <string name="connection_service_lan_on">Dispositivos na mesma rede podem se conectar</string>
+    <string name="connection_service_pin_regenerated">Novo PIN: %1$s</string>
+    <string name="connection_service_notification_desc">Status do serviço de conexão</string>
+    <string name="connection_service_notification_title">Serviço de conexão em execução</string>
+    <string name="connection_service_notification_text">Porta %1$d</string>
+    <string name="connection_service_diagnostics">Solicitações do serviço de conexão</string>
+</resources>

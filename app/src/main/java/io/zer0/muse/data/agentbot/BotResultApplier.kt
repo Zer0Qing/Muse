@@ -410,7 +410,7 @@ class BotResultApplier(
         return ReviewFacts(currentHashes, expectedHash, actualHash, baselineChecks, hasUnreadableBaseline)
     }
 
-    private fun applySafetyOverrides(
+    private suspend fun applySafetyOverrides(
         task: BotTaskEntity,
         run: TaskRunEntity,
         decision: BotReviewWorker.Decision,

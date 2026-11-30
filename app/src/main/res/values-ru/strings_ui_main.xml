@@ -177,21 +177,9 @@
     <string name="settings_screen_data_backup">Полная копия</string>
     <string name="settings_screen_data_import">Импорт данных</string>
     <!-- Веб-доступ (Настройки -> Подключения): адрес / PIN / QR-код -->
-    <string name="settings_screen_web_access">Веб-доступ</string>
-    <string name="settings_web_access_intro">Откройте адрес ниже в браузере на iPhone или компьютере и введите PIN, чтобы пользоваться веб-версией.</string>
-    <string name="settings_web_access_enable">Включить веб-доступ</string>
     <string name="settings_web_access_lan">Разрешить доступ по локальной сети</string>
-    <string name="settings_web_access_lan_on">Телефоны и компьютеры в той же Wi-Fi сети смогут открыть</string>
     <string name="settings_web_access_lan_off">Доступ только с этого устройства</string>
-    <string name="settings_web_access_local_only_hint">Доступ только с этого устройства — другие не смогут отсканировать этот QR-код</string>
     <string name="settings_web_access_no_ip">Локальный IP не найден: подключитесь к Wi-Fi или проверьте изоляцию устройств на роутере</string>
-    <string name="settings_web_access_scan_hint">Отсканируйте камерой телефона, чтобы открыть</string>
-    <string name="settings_web_access_first_login_hint">При первом входе потребуется 6-значный PIN выше</string>
-    <string name="settings_web_access_pin_regenerated">Новый PIN: %1$s. Другим устройствам нужно войти заново</string>
-    <string name="settings_web_access_qr_cd">QR-код адреса веб-доступа</string>
-    <string name="settings_web_access_tip_iphone">На iPhone откройте в Safari и выберите «Поделиться → На экран «Домой»», чтобы работать в полный экран</string>
-    <string name="settings_web_access_tip_same_wifi">Телефон и это устройство должны быть в одной Wi-Fi сети</string>
-    <string name="settings_web_access_tip_disable">После выключения переключателя другие устройства сразу отключаются</string>
     <string name="settings_screen_rag">Поиск знаний</string>
     <!-- Data &amp; Privacy group (PII Guard) -->
     <string name="settings_screen_pii_guard">Защита конфиденциальности персональных данных</string>

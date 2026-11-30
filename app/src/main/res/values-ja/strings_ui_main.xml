@@ -177,21 +177,9 @@
     <string name="settings_screen_data_backup">完全バックアップ</string>
     <string name="settings_screen_data_import">データインポート</string>
     <!-- Web アクセス（設定 → 接続）:アドレス / PIN / QR コード -->
-    <string name="settings_screen_web_access">Web アクセス</string>
-    <string name="settings_web_access_intro">iPhone やパソコンのブラウザで下のアドレスを開き、PIN を入力すると Web 版が使えます。</string>
-    <string name="settings_web_access_enable">Web アクセスを有効化</string>
     <string name="settings_web_access_lan">ローカルネットワークからのアクセスを許可</string>
-    <string name="settings_web_access_lan_on">同じ Wi-Fi 上のスマホやパソコンから開けます</string>
     <string name="settings_web_access_lan_off">この端末からのみアクセス可能</string>
-    <string name="settings_web_access_local_only_hint">この端末からのみアクセス可能。他の端末ではこの QR コードをスキャンできません</string>
     <string name="settings_web_access_no_ip">ローカル IP を取得できません。Wi-Fi に接続するか、ルーターの端末間通信制限を確認してください</string>
-    <string name="settings_web_access_scan_hint">スマホのカメラでスキャンすると開けます</string>
-    <string name="settings_web_access_first_login_hint">初回は上の 6 桁の PIN の入力が必要です</string>
-    <string name="settings_web_access_pin_regenerated">新しい PIN: %1$s。他の端末は再ログインが必要です</string>
-    <string name="settings_web_access_qr_cd">Web アクセス先の QR コード</string>
-    <string name="settings_web_access_tip_iphone">iPhone は Safari で開き「共有 → ホーム画面に追加」で全画面表示になります</string>
-    <string name="settings_web_access_tip_same_wifi">スマホとこの端末は同じ Wi-Fi に接続してください</string>
-    <string name="settings_web_access_tip_disable">スイッチをオフにすると他の端末は即座に切断されます</string>
     <string name="settings_screen_rag">知識の検索</string>
     <!-- Data &amp; Privacy group (PII Guard) -->
     <string name="settings_screen_pii_guard">PII プライバシー保護</string>

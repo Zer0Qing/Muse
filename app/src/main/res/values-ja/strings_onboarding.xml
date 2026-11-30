@@ -20,7 +20,7 @@
     <string name="onboarding_memory_switch_subtitle">会話後に自動整理。設定からいつでもオフにできます。</string>
 
     <!-- Step 3: Configure Provider -->
-    <string name="onboarding_provider_title">頭脳をつなぐ。</string>
+    <string name="onboarding_provider_title">モデルの設定</string>
     <string name="onboarding_provider_subtitle">モデルサービスを選び、キーを入力して接続テスト。成功するとモデル一覧を取得し、能力を自動で照合します。</string>
     <string name="onboarding_provider_caps">能力を照合済み：視覚 %1$d · 推論 %2$d · ツール %3$d</string>
     <string name="onboarding_provider_select_label">プロバイダーの選択</string>
@@ -41,7 +41,7 @@
     <string name="onboarding_model_title">主力モデルを選びましょう。</string>
     <string name="onboarding_model_search_label">モデルを検索する</string>
     <string name="onboarding_model_empty_title">プロバイダーが構成されていません</string>
-    <string name="onboarding_model_empty_desc">後で [設定] でプロバイダーを構成し、モデルを選択できます。</string>
+    <string name="onboarding_model_empty_desc">プロバイダーは後から設定できます。</string>
 
     <!-- Step 5: Complete -->
     <string name="onboarding_complete_title">準備完了。</string>
@@ -55,12 +55,13 @@
     <string name="onboarding_tutorial_tools_title">ツール&amp; ナレッジベース</string>
     <string name="onboarding_tutorial_tools_desc">アラーム、天気、資料検索、言うだけ</string>
     <string name="onboarding_tutorial_backup_title">データのバックアップ</string>
-    <string name="onboarding_tutorial_backup_desc">WebDAV/S3 クラウドバックアップ対応</string>
+    <string name="onboarding_tutorial_backup_desc">バックアップからチャット、アシスタント、添付ファイルを復元</string>
 
     <!-- Bottom buttons -->
     <string name="onboarding_button_start">セットアップの開始</string>
     <string name="onboarding_button_previous">前の</string>
     <string name="onboarding_button_next">次</string>
+    <string name="onboarding_button_open_home">ホームを開く</string>
     <string name="onboarding_button_finish">話してみましょう</string>
     <string name="onboarding_step_progress">%1$d / %2$d ステップ</string>
 </resources>

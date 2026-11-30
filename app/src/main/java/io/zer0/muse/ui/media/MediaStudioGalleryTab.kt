@@ -45,6 +45,7 @@ import io.zer0.muse.data.media.MediaGenAssetEntity
 import io.zer0.muse.data.media.MediaGenTaskEntity
 import io.zer0.muse.data.media.MediaGenerationManager
 import io.zer0.muse.data.media.StudioImageRequest
+import io.zer0.muse.data.media.isVideoSubmissionUncertain
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
@@ -279,7 +280,7 @@ private fun GalleryAssetTile(asset: MediaGenAssetEntity, onClick: () -> Unit, on
         }
     }
 }
-+@Composable
+@Composable
 private fun MediaGalleryActiveTasks(tasks: List<MediaGenTaskEntity>, manager: MediaGenerationManager) {
     Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
         tasks.forEach { task ->
@@ -346,23 +347,28 @@ private fun MediaGalleryFailedTasks(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        task.errorMessage?.takeIf(String::isNotBlank)?.let {
+                        val errorMessage = if (isVideoSubmissionUncertain(task)) {
+                            stringResource(R.string.media_studio_submission_unknown)
+                        } else {
+                            task.errorMessage
+                        }
+                        errorMessage?.takeIf(String::isNotBlank)?.let {
                             Text(
                                 text = it,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
-                    MuseTactileButton(
-                        icon = MuseIcons.refresh,
-                        onClick = { scope.launch { manager.retryTask(task.id) } },
-                        contentDescription = stringResource(R.string.media_studio_task_retry),
-                        tint = MaterialTheme.colorScheme.primary,
-                        size = MuseIconSizes.touchTarget,
-                    )
+                    if (!isVideoSubmissionUncertain(task)) {
+                        MuseTactileButton(
+                            icon = MuseIcons.refresh,
+                            onClick = { scope.launch { manager.retryTask(task.id) } },
+                            contentDescription = stringResource(R.string.media_studio_task_retry),
+                            tint = MaterialTheme.colorScheme.primary,
+                            size = MuseIconSizes.touchTarget,
+                        )
+                    }
                     MuseTactileButton(
                         icon = MuseIcons.x,
                         onClick = { scope.launch { manager.deleteTask(task.id) } },

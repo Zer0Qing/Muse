@@ -177,9 +177,8 @@ class RuntimeDownloader(
             val attempt = DownloadAttempt(request, target, part, partMetadata, index, url, throttle, onProgress)
             resumeIfComplete(attempt)?.let { return it }
             Logger.i(TAG, "下载 ${target.version.archive.name}: 源 ${index + 1}/${target.urls.size} $url")
-            val result = downloadUrl(attempt)
+            val result = downloadUrl(attempt, failures)
             if (result != null) return result
-            failures += "${target.source} [$url]: 下载失败"
         }
         return null
     }
@@ -221,7 +220,7 @@ class RuntimeDownloader(
         )
     }
 
-    private suspend fun downloadUrl(attempt: DownloadAttempt): RuntimeDownloadResult? {
+    private suspend fun downloadUrl(attempt: DownloadAttempt, failures: MutableList<String>): RuntimeDownloadResult? {
         var forceFullRestart = false
         while (true) {
             try {
@@ -304,14 +303,17 @@ class RuntimeDownloader(
             } catch (restart: RestartFromZeroException) {
                 if (forceFullRestart) {
                     Logger.w(TAG, "下载源失败: ${attempt.target.source} [${attempt.url}]: ${restart.message}")
+                    failures += "${attempt.target.source} [${attempt.url}]: ${restart.message ?: restart.javaClass.simpleName}"
                     return null
                 }
                 forceFullRestart = true
             } catch (error: IOException) {
                 Logger.w(TAG, "下载源失败: ${attempt.target.source} [${attempt.url}]: ${error.message ?: error.javaClass.simpleName}")
+                failures += "${attempt.target.source} [${attempt.url}]: ${error.message ?: error.javaClass.simpleName}"
                 return null
             } catch (error: IllegalStateException) {
                 Logger.w(TAG, "下载源失败: ${attempt.target.source} [${attempt.url}]: ${error.message ?: error.javaClass.simpleName}")
+                failures += "${attempt.target.source} [${attempt.url}]: ${error.message ?: error.javaClass.simpleName}"
                 return null
             }
         }

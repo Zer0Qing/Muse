@@ -3056,6 +3056,19 @@ class SettingsRepository(
 
     internal suspend fun rawProvidersForLocalRecovery(): String? = store.data.first()[KEY_PROVIDERS]
 
+    internal suspend fun <T> withExclusiveLocalWrites(block: suspend () -> T): T = store.withExclusiveWrites(block)
+
+    internal suspend fun captureLocalPreferencesForRecovery(capture: (Preferences) -> Unit) {
+        store.updateData { preferences ->
+            capture(preferences)
+            preferences
+        }
+    }
+
+    internal suspend fun restoreLocalPreferencesForRecovery(preferences: Preferences) {
+        store.updateData { preferences }
+    }
+
     internal suspend fun restoreLocalProviders(raw: String?) {
         store.edit { prefs ->
             if (raw == null) prefs.remove(KEY_PROVIDERS) else prefs[KEY_PROVIDERS] = raw

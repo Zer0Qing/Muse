@@ -276,6 +276,8 @@ private fun SpaceCardItem(
                     cardId = card.id,
                     inlineCardData = card.dataJson ?: "{}",
                     onRefineInChat = onRefineInChat,
+                    expandStructuredCard = true,
+                    checklistOriginMessageId = card.originMessageId,
                 )
             }
         }

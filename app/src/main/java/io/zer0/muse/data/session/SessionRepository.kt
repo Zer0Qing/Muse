@@ -73,7 +73,7 @@ class SessionRepository(
     /**
      * 会话删除后的记忆侧清理(摘要/检查点/事实)。
      *
-     * 放在仓库层而不是 controller:HostWebSocketGateway、SessionManageTools、
+     * 放在仓库层而不是 controller:SessionManageTools、
      * RecentlyDeletedScreen、A2aHandler 都直接调本类的删除方法,下沉到这里所有入口自动覆盖。
      * null 时跳过(单测/无 DI 环境)。
      */

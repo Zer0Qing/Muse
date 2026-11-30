@@ -16,6 +16,8 @@ import io.zer0.memory.runtime.SaveMemoryResult
 import io.zer0.memory.runtime.UnpinMemoryRequest
 import io.zer0.memory.runtime.UnpinMemoryResult
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.card.CardTemplate
+import io.zer0.muse.data.card.StructuredCard
 import io.zer0.muse.data.subagent.SubagentThreadStore
 import io.zer0.muse.notification.MuseNotificationManager
 import kotlinx.coroutines.CoroutineScope
@@ -239,7 +241,12 @@ class AgentToolsRegistrar(
             val cardId = ctx.messageId?.trim().orEmpty()
             if (!result.startsWith("Error:") && cardId.isNotEmpty()) {
                 renderedCardIds.add(cardId)
-                val initialData = args["data"]
+                val template = CardTemplate.fromName(args["template"]?.trim())
+                val initialData = if (template != null) {
+                    StructuredCard.supportedData(template, args["data"], args["title"])?.boundData(template)
+                } else {
+                    args["data"]
+                }
                 if (!initialData.isNullOrBlank()) {
                     cardDataStore?.put(cardId, initialData)
                 }
@@ -265,7 +272,7 @@ class AgentToolsRegistrar(
                 name = "update_card_data",
                 description = "更新已展示卡片所绑定的结构化数据。" +
                     "卡片会通过 window.muse.getData() 与 window.muse.data.onChange 重新读取。" +
-                    "省略 card_id 时默认更新当前这条消息上的卡片。",
+                    "省略 card_id 时默认更新当前这条消息上的卡片。模板卡须保持数据结构，清单同一项须保留原 id。",
                 parameters = mapOf(
                     "card_id" to "Optional. The message id carrying the card. Omit it to update the card on the current message.",
                     "data" to "Required. JSON text with the new data.",
@@ -287,8 +294,17 @@ class AgentToolsRegistrar(
                 else -> {
                     // 写入前先看一眼这个 id 以前绑过数据没有：
                     // 写到一个没人读的键上不会报错，表现只是「卡片不动」，极难排查。
-                    val previouslyBound = cardDataStore.get(cardId) != null || renderedCardIds.contains(cardId)
-                    cardDataStore.put(cardId, data)
+                    val previousData = cardDataStore.get(cardId)
+                    val previouslyBound = previousData != null || renderedCardIds.contains(cardId)
+                    val binding = StructuredCard.fromBinding(previousData)
+                    val nextData = if (binding == null) {
+                        data
+                    } else {
+                        val (template, title) = binding
+                        StructuredCard.supportedData(template, data, title)?.boundData(template)
+                            ?: return@registerWithContext "Error: invalid ${template.toolName} update. The existing card was kept."
+                    }
+                    cardDataStore.put(cardId, nextData)
                     if (previouslyBound || cardId == ctx.messageId) {
                         "Card '$cardId' data updated (${data.length} chars)."
                     } else {

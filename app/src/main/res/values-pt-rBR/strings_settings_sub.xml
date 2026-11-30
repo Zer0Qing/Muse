@@ -632,7 +632,6 @@
     <string name="settings_diagnostics_jank_counts">jank / lento / bloqueado</string>
     <string name="settings_diagnostics_worst">Mais lento</string>
     <string name="settings_diagnostics_thresholds">Limiares</string>
-    <string name="settings_diagnostics_webhost">Requisições do Host Web</string>
     <string name="settings_diagnostics_samples">Amostras</string>
     <string name="settings_diagnostics_no_requests">Sem requisições</string>
     <string name="settings_diagnostics_few_samples">poucas amostras</string>

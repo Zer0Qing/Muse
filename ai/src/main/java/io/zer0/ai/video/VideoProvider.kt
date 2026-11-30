@@ -34,6 +34,11 @@ interface VideoProvider {
      */
     suspend fun submit(request: VideoGenRequest): VideoSubmitResult
 
+    /** Rebuild the transient query context for a previously submitted task. */
+    fun restorePollContext(taskId: String, request: VideoGenRequest) {
+        throw UnsupportedOperationException("Provider does not support restoring video tasks")
+    }
+
     /**
      * 查询异步任务状态。
      *

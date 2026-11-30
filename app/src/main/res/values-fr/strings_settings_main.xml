@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_provider_free_model_refreshed">Modèle gratuit mis à jour vers %1$s</string>
+    <string name="settings_provider_free_model_refresh_failed">Échec de l\'actualisation du modèle gratuit : %1$s</string>
+</resources>

@@ -6,11 +6,13 @@ import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
 import io.zer0.memory.fact.FactDb
+import io.zer0.memory.fact.FACT_DB_VERSION
 import io.zer0.memory.fact.FactEntity
 import io.zer0.memory.summary.CompiledSectionEntity
 import io.zer0.memory.summary.ScopedCompiledSectionEntity
 import io.zer0.memory.summary.DailyStateEntity
 import io.zer0.memory.summary.MemoryDb
+import io.zer0.memory.summary.MEMORY_DB_VERSION
 import io.zer0.memory.summary.SessionSummaryEntity
 import io.zer0.memory.summary.ContextCheckpointEntity
 import io.zer0.muse.R
@@ -19,6 +21,7 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.SettingsSnapshotPolicy
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
 import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.data.stats.AutoBackupHelper
 import io.zer0.muse.data.stats.AutoBackupLogDao
 import io.zer0.muse.data.stats.AutoBackupLogEntity
 import io.zer0.muse.data.session.SessionEntity
@@ -56,7 +59,9 @@ import io.zer0.common.Hashing
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -164,9 +169,6 @@ class BackupService(
         prettyPrint = true
         ignoreUnknownKeys = true
     }
-
-    /** F-27: 自动备份恢复的互斥锁,防止并发恢复/备份互相踩库文件。 */
-    private val autoRestoreLock = Any()
 
     private suspend fun invalidateRagAfterRestore() {
         resultOf { ragIndexInvalidator?.invoke() }
@@ -1982,9 +1984,6 @@ class BackupService(
                 else -> return false
             }
             return true
-                else -> return false
-            }
-            return true
         }
 
         private suspend fun ingestExtendedRecord(type: String, obj: JsonObject) {
@@ -3074,199 +3073,166 @@ class BackupService(
      * @param path 备份包完整路径(来自 auto_backup_log.backupPath)
      * @return 恢复后的会话数 + 消息数
      */
-    @Suppress("TooGenericExceptionCaught")
-    suspend fun restoreFromAutoBackup(path: String): Pair<Int, Int> = withContext(Dispatchers.IO) {
+    suspend fun restoreFromAutoBackup(path: String): Pair<Int, Int> =
+        autoBackupOperationMutex.withLock { restoreAutoBackupLocked(path) }
+
+    private suspend fun restoreAutoBackupLocked(path: String): Pair<Int, Int> = withContext(Dispatchers.IO) {
         val bundle = File(path)
-        require(bundle.exists() && bundle.isFile) { "自动备份文件不存在: $path" }
-        // B-7: 进入进程级写入门控,暂停记忆 tick/任务轮询/自动备份等后台写入,避免窗口期在途写丢失。
-        require(io.zer0.common.ProcessWriteGate.begin()) { "已有备份恢复正在进行,请勿重复操作" }
-        val tmpDir = File(context.cacheDir, "auto_restore_${UUID.randomUUID()}")
-        tmpDir.mkdirs()
+        require(bundle.isFile) { "自动备份文件不存在" }
+        check(!AutoBackupDatabaseRecovery.hasUncommittedRecovery(context.filesDir)) { "存在未完成的本机快照恢复，请重启应用后重试" }
+        require(io.zer0.common.ProcessWriteGate.begin()) { "已有备份恢复正在进行，请勿重复操作" }
+        val suffix = UUID.randomUUID()
+        val staging = File(context.cacheDir, "auto_restore_$suffix")
+        val recovery = File(context.filesDir, "auto_restore_recovery_$suffix")
         var restoreSucceeded = false
+        var retainRecovery = false
         try {
-            // B-24: 兼容旧版单文件 .db 自动备份(当时仅 muse.db 一个库)。
-            // 该文件本身就是 VACUUM 快照,直接作为 muse.db 源,不走 ZIP 解包。
-            val isLegacySingleDb = path.endsWith(".db", ignoreCase = true)
-            val museSnap: File
-            val memSnap: File?
-            val factSnap: File?
-            if (isLegacySingleDb) {
-                museSnap = bundle
-                memSnap = null
-                factSnap = null
-                Logger.i("BackupService", "restoreFromAutoBackup: 检测到旧版单库备份,仅恢复 muse.db: $path")
-            } else {
-                extractAutoBackupBundle(bundle, tmpDir)
-                museSnap = File(tmpDir, io.zer0.muse.data.stats.AutoBackupHelper.ENTITY_MUSE_DB)
-                memSnap = File(tmpDir, io.zer0.muse.data.stats.AutoBackupHelper.ENTITY_MEMORY_DB)
-                factSnap = File(tmpDir, io.zer0.muse.data.stats.AutoBackupHelper.ENTITY_FACTS_DB)
-                require(museSnap.exists()) { "备份包缺少 muse.db,无法恢复" }
+            check(staging.mkdirs()) { "无法创建快照暂存目录" }
+            val legacySingleDb = path.endsWith(".db", ignoreCase = true)
+            if (!legacySingleDb) extractAutoBackupBundle(bundle, staging)
+            val mainName = AutoBackupHelper.ENTITY_MUSE_DB
+            val memoryName = AutoBackupHelper.ENTITY_MEMORY_DB
+            val factsName = AutoBackupHelper.ENTITY_FACTS_DB
+            val schemaVersions = mapOf(
+                mainName to MuseDb.LATEST_SCHEMA_VERSION,
+                memoryName to MEMORY_DB_VERSION,
+                factsName to FACT_DB_VERSION,
+            )
+            val settingsFile = File(staging, AutoBackupHelper.ENTITY_SETTINGS)
+            val format = File(staging, AutoBackupHelper.ENTITY_FORMAT)
+            val targets = listOf(mainName, memoryName, factsName).mapNotNull { name ->
+                val source = if (legacySingleDb && name == mainName) bundle else File(staging, name)
+                if (source.isFile) source to context.getDatabasePath(name) else null
             }
-            // 文件级替换(含失败回滚)在锁内执行,均为非挂起操作,保证原子性;
-            // FTS 重建与结果统计(reopen Room)在锁外执行,避免挂起点进入临界区。
-            synchronized(autoRestoreLock) {
-                val currentDbFile = context.getDatabasePath("muse.db")
-                val currentMemoryFile = context.getDatabasePath("memory.db")
-                val currentFactFile = context.getDatabasePath("facts.db")
+            require(targets.any { (_, target) -> target.name == mainName }) { "备份包缺少会话数据库" }
+            if (format.isFile) {
+                require(format.readText() == AutoBackupHelper.FORMAT_COMPLETE) { "不支持的快照格式" }
+                require(targets.size == 3 && settingsFile.isFile) { "本机数据库快照不完整" }
+            }
+            val snapshot = settingsFile.takeIf(File::isFile)?.let {
+                json.decodeFromString(MapSerializer(String.serializer(), String.serializer()), it.readText())
+            }
+            targets.forEach { (source, target) ->
+                require(verifyDbIntegrity(source, schemaVersions.getValue(target.name))) {
+                    "${target.name} 快照损坏或来自更新版本"
+                }
+            }
 
-                // 1. 关闭 Room 单例
-                db.close()
-                memoryDb.close()
-                factDb.close()
-
-                // 2. 预拷贝当前三库到回滚目录
-                val rollbackDir = File(context.cacheDir, "auto_restore_rollback_${UUID.randomUUID()}")
-                rollbackDir.mkdirs()
-                val rollbackMuse = copyToDir(currentDbFile, rollbackDir, "muse.db")
-                val rollbackMem = copyToDir(currentMemoryFile, rollbackDir, "memory.db")
-                val rollbackFact = copyToDir(currentFactFile, rollbackDir, "facts.db")
-                try {
-                    // 3. 文件级替换(B-24: 旧版单库备份 memSnap/factSnap 为 null,跳过对应替换)
-                    swapDatabase(museSnap, currentDbFile)
-                    memSnap?.takeIf { it.exists() }?.let { swapDatabase(it, currentMemoryFile) }
-                    factSnap?.takeIf { it.exists() }?.let { swapDatabase(it, currentFactFile) }
-
-                    // 4. 完整性校验主库
-                    require(verifyDbIntegrity(currentDbFile)) { "恢复后 muse.db 完整性校验失败" }
-                } catch (e: Exception) {
-                    Logger.e("BackupService", "restoreFromAutoBackup 文件替换失败,回滚当前库: ${e.message}", e)
-                    // 回滚:用预拷贝还原;回滚失败时保留副本并如实报告
-                    val rolledBack = listOf(
-                        rollbackMuse to currentDbFile,
-                        rollbackMem to currentMemoryFile,
-                        rollbackFact to currentFactFile,
-                    ).filter { (src, _) -> src != null && src.exists() }
-                        .map { (src, dst) -> runCatching { swapDatabase(src!!, dst) }.isSuccess }
-                        .all { it }
-                    if (!rolledBack) {
-                        Logger.e("BackupService", "restoreFromAutoBackup 回滚未完全成功,请重启应用检查数据")
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            withContext(kotlinx.coroutines.NonCancellable) {
+                settings.withExclusiveLocalWrites {
+                    closeAutoRestoreDatabases()
+                    lateinit var oldSettings: androidx.datastore.preferences.core.Preferences
+                    lateinit var saved: AutoBackupDatabaseRecovery
+                    settings.captureLocalPreferencesForRecovery { preferences ->
+                        oldSettings = preferences
+                        saved = AutoBackupDatabaseRecovery.captureDurable(
+                            targets.map { it.second }, recovery, File(context.filesDir, "datastore/muse_settings.preferences_pb"),
+                        )
                     }
-                    throw e
-                } finally {
-                    rollbackDir.deleteRecursively()
+                    try {
+                        targets.forEach { (source, target) -> AutoBackupDatabaseRecovery.replace(source, target) }
+                        db.openHelper.writableDatabase
+                        if (targets.any { (_, target) -> target.name == memoryName }) memoryDb.openHelper.writableDatabase
+                        if (targets.any { (_, target) -> target.name == factsName }) factDb.openHelper.writableDatabase
+                        val sessionCount = db.sessionDao().count()
+                        val messageCount = db.messageDao().countMessages()
+                        // DataStore 写入是最后一步；失败时由它保留原设置，数据库仍可回滚。
+                        snapshot?.let { settings.restoreSettingsSnapshot(it, includeSecrets = false) }
+                        saved.markCommitted()
+                        restoreSucceeded = true
+                        sessionCount to messageCount
+                    } catch (error: Exception) {
+                        retainRecovery = true
+                        try {
+                            closeAutoRestoreDatabases()
+                            saved.restore()
+                            settings.restoreLocalPreferencesForRecovery(oldSettings)
+                            retainRecovery = false
+                        } catch (rollbackError: Exception) {
+                            Logger.e("BackupService", "本机数据库快照回滚未完成，保护副本已保留", rollbackError)
+                            error.addSuppressed(rollbackError)
+                        }
+                        throw error
+                    }
                 }
+            }.also {
+                resultOf { sessionRepository.rebuildFtsIndex() }
+                    .onError { _, error -> Logger.w("BackupService", "恢复后消息索引重建失败", error) }
+                resultOf { factStore.rebuildFtsIndex() }
+                    .onError { _, error -> Logger.w("BackupService", "恢复后事实索引重建失败", error) }
+                invalidateRagAfterRestore()
             }
-
-            // 5a. v2.0: 显式重开 Room 并校验;close 后依赖"后续访问自动重开"在部分环境会失效,故当场重开、失败即提示重启。
-            runCatching { db.openHelper.writableDatabase }
-                .onFailure { e ->
-                    Logger.e("BackupService", "恢复后数据库重开失败", e)
-                    error("数据库连接重建失败,请重启应用后重试")
-                }
-            restoreSettingsFromAutoBackup(path, isLegacySingleDb)
-            // 5. 锁外:重建 FTS(快照的 FTS 影子表在 VACUUM 后可能不一致)与结果统计。
-            //    这些操作触发 Room 重新打开新文件,失败不阻断恢复(索引可后续重建)。
-            resultOf { sessionRepository.rebuildFtsIndex() }
-                .onError { msg, t -> Logger.w("BackupService", "恢复后消息 FTS 重建失败: $msg", t) }
-            resultOf { factStore.rebuildFtsIndex() }
-                .onError { msg, t -> Logger.w("BackupService", "恢复后事实 FTS 重建失败: $msg", t) }
-            invalidateRagAfterRestore()
-
-            val sessions = db.sessionDao().observeAll().first()
-            val messageCount = sessions.sumOf { session ->
-                db.messageDao().observeBySession(session.id).first().size
-            }
-            Logger.i("BackupService", "restoreFromAutoBackup 完成: ${sessions.size} 会话, $messageCount 消息")
-            restoreSucceeded = true
-            sessions.size to messageCount
         } finally {
-            // B-7: 退出写入门控(无论成功与否都必须复位)
+            if (!retainRecovery && recovery.exists()) {
+                resultOf { AutoBackupDatabaseRecovery.discard(recovery) }
+                    .onError { _, error -> Logger.w("BackupService", "恢复副本清理未完成，稍后重试", error) }
+            }
+            staging.deleteRecursively()
             io.zer0.common.ProcessWriteGate.end()
             if (restoreSucceeded) runAfterRestoreRecovery()
-            tmpDir.deleteRecursively()
         }
     }
 
-    /**
-     * v2.6.x: 从自动备份包读回设置快照并写回（仅非敏感白名单键）。
-     *
-     * 旧包无设置条目时跳过，保持向后兼容；读取或写回失败向上抛，交给外围恢复流程回滚。
-     */
-    private suspend fun restoreSettingsFromAutoBackup(path: String, isLegacySingleDb: Boolean) {
-        val snapshot = readAutoBackupSettingsSnapshot(path, isLegacySingleDb)
-        if (!snapshot.isNullOrEmpty()) settings.restoreSettingsSnapshot(snapshot, includeSecrets = false)
+    private fun closeAutoRestoreDatabases() {
+        db.close()
+        memoryDb.close()
+        factDb.close()
     }
 
-    /**
-     * v2.6.x: 从自动备份包里读取设置快照。
-     *
-     * 仅读 [io.zer0.muse.data.stats.AutoBackupHelper.ENTITY_SETTINGS] 这一个条目，
-     * 用流式 zip 读取（与 [extractAutoBackupBundle] 同模式），不把整个包解到内存。
-     * 旧备份包或单库旧版备份没有该条目时返回 null，恢复侧跳过写回，保持向后兼容。
-     * 条目存在但解析失败时向上抛（交给回滚），避免静默丢设置。
-     */
-    private fun readAutoBackupSettingsSnapshot(path: String, isLegacySingleDb: Boolean): Map<String, String>? {
-        if (isLegacySingleDb) return null
-        return findAutoBackupEntryText(path)
-            ?.takeIf { it.isNotBlank() }
-            ?.let { json.decodeFromString(MapSerializer(String.serializer(), String.serializer()), it) }
-    }
-
-    /** 在自动备份包里按条目名取出指定条目的文本内容;不存在返回 null。 */
-    @Suppress("NestedBlockDepth", "ReturnCount") // while+zip 读循环固有嵌套;提前返回=命中即止
-    private fun findAutoBackupEntryText(path: String): String? {
-        ZipInputStream(BufferedInputStream(File(path).inputStream())).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                if (entry.name.substringAfterLast('/') == io.zer0.muse.data.stats.AutoBackupHelper.ENTITY_SETTINGS) {
-                    return zis.readBytes().toString(Charsets.UTF_8)
-                }
-                zis.closeEntry()
-                entry = zis.nextEntry
-            }
-        }
-        return null
-    }
-
-    /**
-     * F-27: 解压自动备份包到临时目录(只认条目文件名,丢弃目录层级)。
-     */
-    @Suppress("NestedBlockDepth") // while+zip 读循环固有嵌套
     private fun extractAutoBackupBundle(bundle: File, targetDir: File) {
-        ZipInputStream(BufferedInputStream(bundle.inputStream())).use { zis ->
-            var entry = zis.nextEntry
+        val allowed = setOf(
+            AutoBackupHelper.ENTITY_MUSE_DB,
+            AutoBackupHelper.ENTITY_MEMORY_DB,
+            AutoBackupHelper.ENTITY_FACTS_DB,
+            AutoBackupHelper.ENTITY_SETTINGS,
+            AutoBackupHelper.ENTITY_FORMAT,
+        )
+        val seen = mutableSetOf<String>()
+        ZipInputStream(BufferedInputStream(bundle.inputStream())).use { zip ->
+            var entry = zip.nextEntry
             while (entry != null) {
                 val name = entry.name.substringAfterLast('/')
-                if (name.isNotBlank()) {
-                    File(targetDir, name).outputStream().use { zis.copyTo(it) }
+                if (name in allowed && !entry.isDirectory) {
+                    require(seen.add(name)) { "备份包有重复的快照文件" }
+                    File(targetDir, name).outputStream().use { output ->
+                        val limit = when (name) {
+                            AutoBackupHelper.ENTITY_FORMAT -> 16L
+                            AutoBackupHelper.ENTITY_SETTINGS -> 32L * 1024 * 1024
+                            else -> targetDir.usableSpace
+                        }
+                        var written = 0L
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        var count = zip.read(buffer)
+                        while (count != -1) {
+                            written += count
+                            require(written <= limit) { "快照文件超出可用容量" }
+                            output.write(buffer, 0, count)
+                            count = zip.read(buffer)
+                        }
+                    }
                 }
-                zis.closeEntry()
-                entry = zis.nextEntry
+                zip.closeEntry()
+                entry = zip.nextEntry
             }
         }
-    }
-
-    /** F-27: 把文件复制到目标目录并返回新文件;源文件不存在时返回 null。 */
-    private fun copyToDir(src: File, dir: File, name: String): File? {
-        if (!src.exists()) return null
-        val dst = File(dir, name)
-        return if (runCatching { src.copyTo(dst, overwrite = true) }.isSuccess) dst else null
-    }
-
-    /**
-     * F-27: 用快照覆盖目标库文件,并清理同文件的 WAL/SHM/journal 附属,
-     * 避免残留帧污染新库。快照不存在时抛异常,交由调用方回滚。
-     */
-    private fun swapDatabase(snapshot: File, target: File) {
-        require(snapshot.exists()) { "快照不存在: ${snapshot.absolutePath}" }
-        snapshot.copyTo(target, overwrite = true)
-        File(target.absolutePath + "-wal").delete()
-        File(target.absolutePath + "-shm").delete()
-        File(target.absolutePath + "-journal").delete()
     }
 
     /** F-27: 用 PRAGMA integrity_check 校验 SQLite 文件完整性。 */
-    private fun verifyDbIntegrity(file: File): Boolean {
+    private fun verifyDbIntegrity(file: File, supportedVersion: Int): Boolean {
         return runCatching {
             android.database.sqlite.SQLiteDatabase.openDatabase(
                 file.absolutePath,
                 null,
                 android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
             ).use { conn ->
+                if (conn.version !in 1..supportedVersion) return false
                 conn.rawQuery("PRAGMA integrity_check", null).use { c ->
                     if (c.moveToFirst()) c.getString(0) == "ok" else false
                 }
             }
+        }.onFailure { error ->
+            Logger.w("BackupService", "无法校验本机数据库快照", error)
         }.getOrDefault(false)
     }
 

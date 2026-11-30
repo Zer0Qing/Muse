@@ -632,7 +632,6 @@
     <string name="settings_diagnostics_jank_counts">jank / slow / block</string>
     <string name="settings_diagnostics_worst">Самое медленное</string>
     <string name="settings_diagnostics_thresholds">Пороги</string>
-    <string name="settings_diagnostics_webhost">Запросы Web Host</string>
     <string name="settings_diagnostics_samples">Примеров</string>
     <string name="settings_diagnostics_no_requests">Запросов нет</string>
     <string name="settings_diagnostics_few_samples">мало данных</string>

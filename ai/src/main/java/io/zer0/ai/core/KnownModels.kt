@@ -1025,6 +1025,38 @@ object KnownModels {
             ),
         )
 
+        // ── Agnes 3.0 系列(2026 新一代,免费档默认)──
+        // 3.0 Flash 是 2.5 Flash 的正式继任者:2.5 已公告 2026-11-30 下线。
+        // 官方声明上下文 512K / 输出 65.5K,但 contextWindow 这里写 262144,
+        // 与 ModelContextWindowRegistry / PresetProviders 保持一致（均为实测下限）。
+        // maxOutputTokens 用官方值 65536:输出上限不会因高估而被拒,
+        // 真正会报 400 的是输入超长,所以只对输入保守。
+        //
+        // inputModalities 用 VISION_IN 而不单列视频:视频输入是可选能力,
+        // 但声明成纯文本会让上层把带图请求也判成不支持,反而误伤主要场景。
+        put(
+            "agnes-3.0-flash",
+            KnownModelInfo(
+                contextWindow = 262144,
+                maxOutputTokens = 65536,
+                inputModalities = VISION_IN,
+                outputModalities = TEXT_OUT,
+                abilities = setOf(TOOL),
+                description = "Agnes 3.0 Flash 智能体对话(免费档默认)",
+            ),
+        )
+        put(
+            "agnes-3.0-pro",
+            KnownModelInfo(
+                contextWindow = 262144,
+                maxOutputTokens = 65536,
+                inputModalities = VISION_IN,
+                outputModalities = TEXT_OUT,
+                abilities = setOf(TOOL),
+                description = "Agnes 3.0 Pro 智能体对话",
+            ),
+        )
+
         // ── 近期新模型补全(2025-08 后陆续上线)──
         // DeepSeek V4 系列(对齐 ModelContextWindowRegistry 精确匹配)
         put(

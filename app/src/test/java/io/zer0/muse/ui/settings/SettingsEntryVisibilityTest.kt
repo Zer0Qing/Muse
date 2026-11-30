@@ -14,7 +14,7 @@ import org.junit.Test
 class SettingsEntryVisibilityTest {
 
     // 2.6.27: 小手机整体收起，入口回到「暂不展示」；是否展示仍由编译期总闸 MINI_PHONE_ENTRY 决定。
-    private val hiddenIds = listOf(SettingsEntryId.WEB_ACCESS, SettingsEntryId.MINIPHONE)
+    private val hiddenIds = listOf(SettingsEntryId.MINIPHONE)
 
     @Test
     fun `暂不展示的入口标了 browseVisible=false`() {

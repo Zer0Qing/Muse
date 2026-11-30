@@ -1,28 +1,16 @@
 package io.zer0.muse.data.plugin
 
 import io.zer0.common.AppJson
-import io.zer0.muse.web.HostEvent
-import io.zer0.muse.web.HostMemoryEntry
-import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-/**
- * 三端共享夹具的 **App 侧消费者**（DSHGO 阶段 3 的收尾）。
- *
- * 夹具 [docs/plugin/parity/protocol-vocabulary.json] 不是文档，而是**可执行的对账表**：
- * 这一条测 App 真值是否等于表里的值，`sign.py` 启动时自己核对同一张表，
- * 客户端那侧由本仓既有的线契约测试读 TS 源码钉住。过去几轮修的漂移
- * （能力字法、`items/bases/system` 键名、`createdAt` 类型、commands 上限、签名工具不认 node）
- * 全部是同一种病的不同部位：**规则被手抄了第二份，然后各自演化**。
- */
+/** 插件能力和限制必须与签名工具使用的词表一致。 */
 class PluginParityVocabularyTest {
 
     private val fixture: JsonObject by lazy {
@@ -36,8 +24,6 @@ class PluginParityVocabularyTest {
         }
         AppJson.parseToJsonElement(file.readText()).jsonObject
     }
-
-    private fun SerialDescriptor.wireNames(): Set<String> = (0 until elementsCount).map { getElementName(it) }.toSet()
 
     private fun obj(vararg path: String): JsonObject =
         path.fold(fixture as Any) { acc, key -> (acc as JsonObject).getValue(key) } as JsonObject
@@ -125,32 +111,6 @@ class PluginParityVocabularyTest {
             PluginCommandRegistry.NAME_REGEX.pattern,
             (grammar as JsonPrimitive).content,
         )
-    }
-
-    @Test
-    fun `host WS 的线上键改名与序列化器一致`() {
-        val renames = obj("hostWs", "wireKeyRenames").mapValues { (_, v) -> (v as JsonPrimitive).content }
-        val eventNames = HostEvent.serializer().descriptor.wireNames()
-        renames.forEach { (kotlinName, wireName) ->
-            assertTrue(
-                "客户端读的线上键 $wireName 必须由序列化器吐出（事件名集合=$eventNames）",
-                eventNames.contains(wireName),
-            )
-            assertFalse("Kotlin 属性名 $kotlinName 不得再泄漏到线上", eventNames.contains(kotlinName))
-        }
-    }
-
-    @Test
-    fun `记忆条目的 createdAt 在线上是数字`() {
-        assertEquals(
-            "number",
-            (obj("hostWs", "memoryEntry").getValue("createdAtWireType") as JsonPrimitive).content,
-        )
-        val json = AppJson.encodeToString(
-            HostEvent.serializer(),
-            HostEvent(type = "memory.list", memory = listOf(HostMemoryEntry(id = "1", content = "x", createdAt = 1_700_000_000_000L))),
-        )
-        assertTrue("实际线上形状：$json", json.contains("\"createdAt\":1700000000000"))
     }
 
     @Test

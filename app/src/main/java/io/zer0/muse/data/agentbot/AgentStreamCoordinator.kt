@@ -190,7 +190,7 @@ data class AgentStreamCoordinatorDependencies(
     val ragService: RagService? = null,
     val assistantRepository: AssistantRepository? = null,
     val agentBotRepository: AgentBotRepository? = null,
-    val foregroundMcpApprovalTimeoutMs: Long = FOREGROUND_MCP_APPROVAL_TIMEOUT_MS,
+    val foregroundMcpApprovalTimeoutMs: Long = 30_000L,
 )
 
 class AgentStreamCoordinator(
@@ -1036,7 +1036,7 @@ class AgentStreamCoordinator(
                         serverId = tc.name.removePrefix("mcp_").substringBefore("__"),
                         toolName = tc.name.substringAfter("__", tc.name),
                         purpose = definition.description.substringAfter("] ", definition.description),
-                        argumentsJson = tc.arguments,
+                        argumentsJson = tc.arguments.orEmpty(),
                     ),
                 )
             }
@@ -1062,12 +1062,12 @@ class AgentStreamCoordinator(
         when (val route = preparation.route) {
             is ToolRouteSnapshot.Route.Skill -> executor?.execute(
                 skill = route.skill,
-                argumentsJson = tc.arguments,
-                sessionId = preparation.executionContext.sessionId,
+                argumentsJson = tc.arguments.orEmpty(),
+                sessionId = requireNotNull(preparation.executionContext.sessionId) { "Skill execution needs a session" },
             ) ?: "Error: SkillExecutor 未就绪"
             ToolRouteSnapshot.Route.Local -> ToolRouteExecutionGuard(preparation.registry).executeFromJson(
                 name = tc.name,
-                argumentsJson = tc.arguments,
+                argumentsJson = tc.arguments.orEmpty(),
                 snapshot = hostToolset.snapshot,
                 executionContext = preparation.executionContext,
             )

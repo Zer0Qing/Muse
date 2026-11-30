@@ -20,6 +20,7 @@ internal data class CardSpec(
     val size: CardSize = CardSize.Auto,
     /** 宿主绑定的 JSON 数据（show_card 的 data 参数），null 表示没有。 */
     val data: String? = null,
+    val allowFocusOverflow: Boolean = true,
 )
 
 /** 卡片渲染路径。 */
@@ -103,6 +104,8 @@ internal data class CardHost(
     val onSilentAsk: (suspend (cardId: String?, payloadJson: String) -> String)? = null,
     /** 卡内状态静默落盘处理器。 */
     val onSaveState: ((cardId: String, stateJson: String) -> Unit)? = null,
+    /** Only attached to app-owned checklist markup; saves one user action per call. */
+    val onChecklistChange: ((itemId: String, checked: Boolean) -> Boolean)? = null,
 )
 
 /**

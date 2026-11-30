@@ -28,7 +28,7 @@ class BackupImportReconcileTest {
         val src = source()
         assertTrue(
             "flush 之后必须调用入库对账",
-            src.contains("verifyInsertedCounts(expectedCounts, skippedSessionCount = skippedMiniPhoneSessions)"),
+            src.contains("verifyInsertedCounts(expectedCounts, skippedSessionCount = importer.skippedMiniPhoneSessions)"),
         )
     }
 

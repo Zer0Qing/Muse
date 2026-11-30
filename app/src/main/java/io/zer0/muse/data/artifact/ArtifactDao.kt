@@ -1,11 +1,17 @@
 package io.zer0.muse.data.artifact
 
 import androidx.room.Dao
+import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
+
+data class ArtifactLibraryRow(
+    @Embedded val artifact: ArtifactEntity,
+    val sourceSessionTitle: String?,
+)
 
 /**
  * Artifact DAO。
@@ -46,6 +52,34 @@ interface ArtifactDao {
     // v2.0.1: 产物中心 — 全量产物流（按时间倒序）
     @Query("SELECT * FROM artifacts ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<ArtifactEntity>>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM artifacts) OR EXISTS(SELECT 1 FROM media_gen_assets)")
+    fun observeLibraryHasItems(): Flow<Boolean>
+
+    @Query(
+        """
+        WITH categorized AS (
+            SELECT artifacts.*, sessions.title AS sourceSessionTitle,
+                CASE
+                    WHEN LOWER(artifacts.type) IN ('svg', 'html') THEN 'WEB'
+                    WHEN LOWER(artifacts.type) IN ('chart', 'mermaid') THEN 'CHART'
+                    WHEN LOWER(artifacts.language) IN ('svg', 'html') THEN 'WEB'
+                    WHEN LOWER(artifacts.language) IN ('chart', 'mermaid') THEN 'CHART'
+                    WHEN LOWER(artifacts.type) IN ('code', 'json') THEN 'CODE'
+                    WHEN LOWER(artifacts.type) = 'image' THEN 'MEDIA'
+                    ELSE 'DOC'
+                END AS libraryCategory
+            FROM artifacts LEFT JOIN sessions ON artifacts.sessionId = sessions.id
+        )
+        SELECT id, sessionId, messageId, type, title, content, language, createdAt, updatedAt, sourceSessionTitle
+        FROM categorized
+        WHERE (:category = 'ALL' OR libraryCategory = :category)
+          AND (:query = '' OR title GLOB :query OR content GLOB :query OR type GLOB :query
+            OR language GLOB :query OR sourceSessionTitle GLOB :query)
+        ORDER BY createdAt DESC, id DESC LIMIT :limit
+        """,
+    )
+    fun observeLibraryPage(query: String, category: String, limit: Int): Flow<List<ArtifactLibraryRow>>
 
     @Query("DELETE FROM artifacts")
     suspend fun deleteAll()

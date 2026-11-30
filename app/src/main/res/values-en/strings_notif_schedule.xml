@@ -6,8 +6,6 @@
     <string name="notif_channel_chat_completed_desc">Notification when background streaming generation completes</string>
     <string name="notif_channel_chat_live_update_name">Generation progress</string>
     <string name="notif_channel_chat_live_update_desc">Real-time progress notification during streaming generation</string>
-    <string name="notif_channel_web_server_name">Web server</string>
-    <string name="notif_channel_web_server_desc">Web server running status notification</string>
     <string name="notif_channel_proactive_message_name">Proactive message</string>
     <string name="notif_channel_proactive_message_desc">Notification when assistant proactively sends you a message</string>
     <!-- Notification title/content -->
@@ -18,8 +16,6 @@
     <string name="notif_proactive_action_dismiss">Not now</string>
     <string name="notif_live_progress_title">Generating · %1$s</string>
     <string name="notif_live_progress_text">%1$d chars</string>
-    <string name="notif_web_server_title">muse Web server running</string>
-    <string name="notif_web_server_text">Port %1$d · LAN devices can access</string>
     <!-- v1.133: App update notification (reuses CHANNEL_CHAT_COMPLETED) -->
     <string name="update_notif_title">New version available</string>
     <string name="update_notif_text">%1$s has been released, tap to view details</string>

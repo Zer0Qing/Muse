@@ -632,7 +632,6 @@
     <string name="settings_diagnostics_jank_counts">Fotogramas perdidos / lento / bloqueado</string>
     <string name="settings_diagnostics_worst">El más lento</string>
     <string name="settings_diagnostics_thresholds">Umbrales</string>
-    <string name="settings_diagnostics_webhost">Solicitudes de Web Host</string>
     <string name="settings_diagnostics_samples">Muestras</string>
     <string name="settings_diagnostics_no_requests">Sin solicitudes</string>
     <string name="settings_diagnostics_few_samples">pocas muestras</string>

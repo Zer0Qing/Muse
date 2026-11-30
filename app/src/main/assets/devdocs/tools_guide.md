@@ -8,7 +8,7 @@
 
 ToolRegistry 是 Muse 的本地工具注册表(简化版 MCP 框架)。工具可被:
 - LLM 通过 function calling / tool_call 触发(主要方式)
-- 定时任务、Skill、WebServer 复用
+- 定时任务、Skill 复用
 
 工具分两大类:
 1. **本地工具(built-in)**: 由各 Registrar 在启动时注册到 ToolRegistry,名字不带前缀

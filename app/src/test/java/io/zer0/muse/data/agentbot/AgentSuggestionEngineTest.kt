@@ -54,4 +54,29 @@ class AgentSuggestionEngineTest {
         val calendar = suggestions.first { it.kind == AgentSuggestionKind.CALENDAR }
         assertEquals(3, calendar.titleCount)
     }
+
+    @Test
+    fun `filters excluded suggestions before applying the three item cap`() {
+        val suggestions = AgentSuggestionEngine.generate(
+            AgentSuggestionInput(
+                hourOfDay = 9,
+                activeTaskCount = 2,
+                pendingApprovalCount = 1,
+                enabledRoutineCount = 3,
+                todayCalendarCount = 1,
+            ),
+            excludedIds = setOf("pending_approval"),
+        )
+
+        assertEquals(3, suggestions.size)
+        assertTrue(suggestions.none { it.id == "pending_approval" })
+        assertEquals(
+            listOf(
+                AgentSuggestionKind.ACTIVE_TASK,
+                AgentSuggestionKind.CALENDAR,
+                AgentSuggestionKind.ROUTINE,
+            ),
+            suggestions.map { it.kind },
+        )
+    }
 }

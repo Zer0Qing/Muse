@@ -123,10 +123,10 @@ class MuseNotificationManager(private val context: Context) {
             },
             NotificationChannel(
                 CHANNEL_WEB_SERVER,
-                context.getString(R.string.notif_channel_web_server_name),
+                context.getString(R.string.connection_service_title),
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = context.getString(R.string.notif_channel_web_server_desc)
+                description = context.getString(R.string.connection_service_notification_desc)
                 setShowBadge(false)
             },
             // 主动消息:IMPORTANCE_HIGH,有声音,因为这是"助手主动联系用户",要像收到即时消息一样吸引注意
@@ -530,15 +530,15 @@ class MuseNotificationManager(private val context: Context) {
      * @param port 监听端口
      * @param isRunning true 显示"运行中",false 取消通知
      */
-    fun updateWebServerStatus(port: Int, isRunning: Boolean, target: MuseNotificationTarget = MuseNotificationTarget.SettingsData) {
+    fun updateWebServerStatus(port: Int, isRunning: Boolean, target: MuseNotificationTarget = MuseNotificationTarget.ConnectionService) {
         if (!isRunning) {
             nm.cancel(NOTIF_ID_WEB_SERVER)
             return
         }
         val notif = NotificationCompat.Builder(context, CHANNEL_WEB_SERVER)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(context.getString(R.string.notif_web_server_title))
-            .setContentText(context.getString(R.string.notif_web_server_text, port))
+            .setContentTitle(context.getString(R.string.connection_service_notification_title))
+            .setContentText(context.getString(R.string.connection_service_notification_text, port))
             .setOngoing(true)
             .setContentIntent(buildMainActivityPendingIntent(target))
             .setPriority(NotificationCompat.PRIORITY_LOW)

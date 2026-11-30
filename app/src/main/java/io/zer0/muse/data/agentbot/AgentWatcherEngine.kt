@@ -214,7 +214,7 @@ class AgentWatcherEngine(
                         updatedAt = clock(),
                     ),
                 )
-                val remoteId = upsertCloudWatcher(host, node, spec)
+                val remoteId = upsertCloudWatcherSpec(host, node, spec)
                 if (remoteId == null || remoteId != expectedRemoteId) {
                     false
                 } else {
@@ -243,7 +243,7 @@ class AgentWatcherEngine(
         null
     }
 
-    private suspend fun upsertCloudWatcher(
+    private suspend fun upsertCloudWatcherSpec(
         host: WatcherCloudHost,
         node: RemoteComputeNodeEntity,
         spec: WatcherSpec,
@@ -308,7 +308,7 @@ class AgentWatcherEngine(
             collector.collect(watcher)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: java.io.IOException) {
+        } catch (e: Exception) {
             val reason = (e.message ?: e.javaClass.simpleName).take(MAX_ERROR_CHARS)
             Logger.w(TAG, "collect watcher failed: " + watcher.watcherId + ": " + reason)
             dao.recordCheck(
@@ -357,7 +357,7 @@ class AgentWatcherEngine(
             ).trim()
         } catch (e: CancellationException) {
             throw e
-        } catch (e: java.io.IOException) {
+        } catch (e: Exception) {
             // 播报模型失败不能把“确有变化”吞掉：仍写通知，正文退回原始结果摘要。
             Logger.w(TAG, "announce watcher failed: " + watcher.watcherId + ": " + e.message)
         }
@@ -525,7 +525,7 @@ class AgentWatcherEngine(
             notifier.notify(watcher, pending.message)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: java.io.IOException) {
+        } catch (e: Exception) {
             Logger.w(TAG, "notify watcher failed: " + watcher.watcherId + ": " + e.message)
             return true
         }
@@ -595,18 +595,6 @@ class AgentWatcherEngine(
                 WatcherCheckOutcome.Delegated(watcher.watcherId, node.nodeId, remoteId)
             }
         }
-    }
-
-    private suspend fun findCloudNode(
-        host: WatcherCloudHost,
-        binding: RemoteWatcherBinding?,
-    ): RemoteComputeNodeEntity? = try {
-        if (binding == null) host.findOnlineNode() else host.findNode(binding.nodeId)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: java.io.IOException) {
-        Logger.w(TAG, "find bound cloud node failed: " + e.message)
-        null
     }
 
     private suspend fun upsertCloudWatcher(

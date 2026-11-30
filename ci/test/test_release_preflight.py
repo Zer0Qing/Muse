@@ -2,6 +2,7 @@
 """Tests for release version and signing preflight helpers."""
 
 import base64
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -25,9 +26,47 @@ from validate_release_apks import (
     expand_apks,
     verify_apk,
 )
+import build_release_candidate as candidate
+import publish_release
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_candidate_refuses_dirty_checkout():
+    with patch.object(candidate, "git", return_value=" M app/build.gradle.kts"):
+        try:
+            candidate.capture_source()
+        except RuntimeError as error:
+            assert "干净" in str(error)
+        else:
+            raise AssertionError("candidate accepted a dirty checkout")
+
+
+def test_candidate_rejects_tag_on_another_commit(tmp_path):
+    receipt = {"source": {"commit": "a" * 40, "tree": "b" * 40}}
+    (tmp_path / "build-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+    with patch.object(candidate, "git", side_effect=["c" * 40, "d" * 40]):
+        try:
+            candidate.verify("v2.7.2", tmp_path)
+        except RuntimeError as error:
+            assert "标签不一致" in str(error)
+        else:
+            raise AssertionError("candidate accepted a different tag")
+
+
+def test_release_requires_matching_remote_tag():
+    ref = "refs/tags/v2.7.2"
+    commit = "a" * 40
+    output = "b" * 40 + "\t" + ref + "\n" + commit + "\t" + ref + "^{}"
+    with patch.object(publish_release, "git", return_value=output):
+        publish_release.verify_remote_tag("v2.7.2", commit)
+        try:
+            publish_release.verify_remote_tag("v2.7.2", "c" * 40)
+        except RuntimeError as error:
+            assert "远端发布标签" in str(error)
+        else:
+            raise AssertionError("release accepted another remote tag target")
 
 
 def _read_gradle_defaults(gradle_file: Path) -> tuple[str, int]:
@@ -391,6 +430,10 @@ def test_release_workflow_publishes_only_distribution_apks():
 
 
 if __name__ == "__main__":
+    test_candidate_refuses_dirty_checkout()
+    test_release_requires_matching_remote_tag()
+    with tempfile.TemporaryDirectory() as candidate_dir:
+        test_candidate_rejects_tag_on_another_commit(Path(candidate_dir))
     test_release_version_matches_current_gradle_defaults()
     test_release_version_rejects_tag_drift()
     test_release_signing_never_falls_back_to_debug_keystore()

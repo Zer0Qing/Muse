@@ -65,6 +65,15 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   (coil-svg / coil-gif 依赖需配合 ImageLoader.components 注册才生效)。
  */
 class MuseApp : Application(), ImageLoaderFactory {
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        try {
+            io.zer0.muse.backup.AutoBackupDatabaseRecovery.recoverPending(base)
+        } catch (error: Exception) {
+            Logger.e("MuseApp", "本机快照恢复未完成，保留恢复副本并进入安全模式", error)
+            MuseCrashHandler.markSafeMode(base, "本机快照恢复未完成，恢复副本已保留。请联系支持人员处理。")
+        }
+    }
     private val memoryTicker: MemoryTicker by inject()
     private val memoryBackfillMigration: io.zer0.muse.data.MemoryBackfillMigration by inject()
     private val notificationMemoryScheduler: io.zer0.muse.data.NotificationMemoryScheduler by inject()

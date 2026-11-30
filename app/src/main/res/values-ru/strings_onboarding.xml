@@ -20,7 +20,7 @@
     <string name="onboarding_memory_switch_subtitle">Сортируется после каждого разговора; отключается в настройках.</string>
 
     <!-- Step 3: Configure Provider -->
-    <string name="onboarding_provider_title">Подключите разум.</string>
+    <string name="onboarding_provider_title">Настроить модель</string>
     <string name="onboarding_provider_subtitle">Выберите сервис, введите ключ и проверьте соединение. При успехе мы загрузим список моделей и сопоставим их возможности.</string>
     <string name="onboarding_provider_caps">Возможности сопоставлены: зрение %1$d · рассуждение %2$d · инструменты %3$d</string>
     <string name="onboarding_provider_select_label">Выберите поставщика</string>
@@ -43,7 +43,7 @@
     <string name="onboarding_model_title">Выберите основную модель.</string>
     <string name="onboarding_model_search_label">Поиск моделей</string>
     <string name="onboarding_model_empty_title">Поставщик не настроен</string>
-    <string name="onboarding_model_empty_desc">Вы можете настроить поставщика и выбрать модель позже в настройках.</string>
+    <string name="onboarding_model_empty_desc">Поставщика можно настроить позже в настройках.</string>
 
     <!-- Step 5: Complete -->
     <string name="onboarding_complete_title">Готово.</string>
@@ -57,12 +57,13 @@
     <string name="onboarding_tutorial_tools_title">Инструменты &amp; База знаний</string>
     <string name="onboarding_tutorial_tools_desc">Будильник, погода, поиск по документам — просто попросите</string>
     <string name="onboarding_tutorial_backup_title">Резервное копирование данных</string>
-    <string name="onboarding_tutorial_backup_desc">Облачный бэкап WebDAV/S3</string>
+    <string name="onboarding_tutorial_backup_desc">Восстановите чаты, ассистентов и вложения из резервной копии</string>
 
     <!-- Bottom buttons -->
     <string name="onboarding_button_start">Начать установку</string>
     <string name="onboarding_button_previous">Предыдущий</string>
     <string name="onboarding_button_next">Следующий</string>
+    <string name="onboarding_button_open_home">Открыть главный экран</string>
     <string name="onboarding_button_finish">Пойдём общаться</string>
     <string name="onboarding_step_progress">Шаг %1$d из %2$d</string>
 </resources>

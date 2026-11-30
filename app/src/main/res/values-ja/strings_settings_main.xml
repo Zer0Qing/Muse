@@ -106,6 +106,8 @@
     <string name="settings_provider_messages_path">メッセージパス</string>
     <string name="settings_provider_models_path">モデルパス</string>
     <string name="settings_provider_refresh_models">上流モデルを更新する</string>
+    <string name="settings_provider_free_model_refreshed">無料モデルを %1$s に更新しました</string>
+    <string name="settings_provider_free_model_refresh_failed">無料モデルの更新に失敗しました: %1$s</string>
     <string name="settings_provider_edit_model_abilities">モデルの能力を編集する</string>
     <string name="settings_provider_ability_tools">ツール呼び出し</string>
     <string name="settings_provider_ability_reasoning">推論</string>
@@ -242,40 +244,16 @@
     <string name="settings_mcp_no_messages">(メッセージはありません)</string>
 
     <!-- ==================== WebServer Settings ==================== -->
-    <string name="settings_web_title">ウェブサーバー</string>
-    <string name="settings_web_desc">アプリ内で埋め込み Web サーバーを起動し、ブラウザ経由でセッションにリモート アクセスします (同じ LAN が必要)</string>
-    <string name="settings_web_security_hint">セキュリティに関するヒント</string>
-    <string name="settings_web_access_warning">同じ Wi-Fi 上の他のユーザーは、次のアドレス + PIN を介してアクセスできます</string>
-    <string name="settings_web_address_pin">住所: %1$s PIN: %2$s</string>
-    <string name="settings_web_pin_hint">PIN は初回の Web アクセス検証のみに使用されます。</string>
-    <string name="settings_web_enable">Webサーバーを有効にする</string>
-    <string name="settings_web_allow_lan">LANアクセスを許可</string>
-    <string name="settings_web_https">HTTPS を有効化</string>
-    <string name="settings_web_https_fingerprint">証明書フィンガープリント (SHA-256)</string>
-    <string name="settings_web_port">ポート</string>
-    <string name="settings_web_port_subtitle">%1$d (適用するにはアプリを再起動してください)</string>
-    <string name="settings_web_password">ログインパスワード</string>
-    <string name="settings_web_password_not_set">未設定</string>
-    <string name="settings_web_regenerate_password">パスワードを再生成する</string>
-    <string name="settings_web_new_password">新しいパスワード: %1$s</string>
-    <string name="settings_web_pin">ウェブアクセスPIN</string>
     <string name="settings_web_pin_not_set">未設定 (有効にすると自動生成)</string>
     <string name="settings_web_copy_pin">PINをコピーする</string>
     <string name="settings_web_pin_copied">PIN をコピーしました: %1$s</string>
     <string name="settings_web_regenerate_pin">PIN を再生成する</string>
-    <string name="settings_web_new_pin">新しいPIN: %1$s (適用するにはアプリを再起動してください)</string>
     <string name="settings_web_access_address">アクセスアドレス</string>
     <string name="settings_web_not_running">サービスが起動していません。アドレスは利用できません</string>
     <string name="settings_web_copy_address">アドレスをコピー</string>
     <string name="settings_web_address_copied">コピーしました: %1$s</string>
-    <string name="settings_web_edit_port">ポートの編集</string>
-    <string name="settings_web_port_number">ポート番号 (1024-65535)</string>
-    <string name="settings_web_port_hint">8080/3000 などの一般的なポートは避けてください。</string>
-    <string name="settings_web_port_invalid">無効なポート (1024-65535)</string>
-    <string name="settings_web_port_updated">ポートが更新されました。適用するにはアプリを再起動してください</string>
     <string name="settings_web_failed">失敗しました: %1$s</string>
     <string name="settings_web_status_running">サービスはポート %1$d で実行中</string>
-    <string name="settings_web_status_stopped">サービスは起動していません</string>
     <string name="settings_web_status_failed">サービスの起動に失敗しました: %1$s</string>
 
     <!-- ==================== Chat Settings ==================== -->
@@ -393,18 +371,18 @@
     <string name="settings_chat_background_failed">画像の処理に失敗しました。別の画像をお試しください</string>
     <string name="cloud_backup_restore_failed_title">復元失敗</string>
     <string name="cloud_backup_restore_failed_desc">クラウドからデータを復元できませんでした。ネットワーク接続とクラウド設定を確認して再試行してください。</string>
-    <string name="settings_backup_log_title">最近のバックアップ</string>
+    <string name="settings_backup_log_title">ローカルデータベースのスナップショット</string>
     <string name="settings_backup_log_empty">バックアップ記録はありません</string>
     <string name="settings_backup_log_success">成功</string>
     <string name="settings_backup_log_failed">失敗</string>
     <string name="audit_log_category_agent">エージェント実行</string>
     <string name="settings_backup_import_password_hint">バックアップパスワード（復号に必要な場合）</string>
     <string name="cloud_backup_provider_secrets_require_password">プロバイダーのキーをアップロードする前に、バックアップパスワードを設定してください。</string>
-    <string name="settings_backup_log_restore_hint">クリックで復元（会話・メッセージ・記憶をすべて）・ %1$s</string>
+    <string name="settings_backup_log_restore_hint">スナップショット内のデータベースと設定を復元 · %1$s</string>
     <string name="settings_backup_overwrite_confirm">選択したバックアップが現在のすべての会話、メッセージ、記憶、経験データを上書きします（復元前に保護コピーが自動生成されます）。続行しますか？</string>
     <string name="settings_backup_overwrite_confirm_action">続行</string>
     <string name="settings_backup_password_unavailable">バックアップパスワードの有効期限が切れました。アップロード前に新しいバックアップパスワードを設定してください。</string>
-    <string name="settings_backup_restore_auto_confirm">選択した自動バックアップがすべての会話、メッセージ、記憶、経験データを上書きします。復元前に現在のデータの保護コピーが自動生成され、失敗時は自動的に元に戻せます。続行しますか？</string>
+    <string name="settings_backup_restore_auto_confirm">スナップショットに含まれるデータベースと設定で、端末内の対応するデータを上書きします。古いスナップショットには一部のデータベースしか含まれない場合があります。アバターなどの添付ファイルは端末内のファイルを引き続き使用します。</string>
     <string name="settings_backup_restore_auto_confirm_action">復元</string>
     <string name="settings_backup_restore_auto_confirm_title">自動バックアップから復元しますか？</string>
     <string name="settings_backup_restore_auto_done">復元が完了しました：%1$d 件の会話、%2$d 件のメッセージ</string>

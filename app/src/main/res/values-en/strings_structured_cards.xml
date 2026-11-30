@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="structured_card_progress">%1$s of %2$s complete</string>
+    <string name="structured_card_save_failed">Couldn’t save the change. Try again.</string>
+    <string name="structured_card_unavailable">This card is unavailable.</string>
+</resources>

@@ -10,6 +10,8 @@ import io.zer0.common.Logger
 import io.zer0.muse.data.card.CardDataStore
 import io.zer0.muse.data.card.CardEntity
 import io.zer0.muse.data.card.CardEntityDao
+import io.zer0.muse.data.card.CardTemplate
+import io.zer0.muse.data.card.StructuredCard
 import io.zer0.muse.tools.ShowCardTool
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -153,6 +155,10 @@ class AgentSpaceEngine(
             return null
         }
         val safeTitle = title.trim().ifBlank { deriveSpaceTitle(safeCode, isSvg) }
+        val template = CardTemplate.fromMarker(safeCode)
+        val validData = if (template == null) dataJson else {
+            StructuredCard.supportedData(template, dataJson, safeTitle)?.boundData(template) ?: return null
+        }
         val receipt = ShowCardTool.execute(
             args = mapOf("title" to safeTitle, "code" to safeCode),
             messageId = safeMessageId,
@@ -169,7 +175,7 @@ class AgentSpaceEngine(
             title = safeTitle,
             code = safeCode,
             isSvg = isSvg,
-            dataJson = dataJson?.takeIf { it.isNotBlank() } ?: existing.dataJson,
+            dataJson = validData?.takeIf { it.isNotBlank() } ?: existing.dataJson,
             originSessionId = originSessionId ?: existing.originSessionId,
             updatedAt = ts,
         ) ?: CardEntity(
@@ -179,7 +185,7 @@ class AgentSpaceEngine(
             title = safeTitle,
             code = safeCode,
             isSvg = isSvg,
-            dataJson = dataJson?.takeIf { it.isNotBlank() },
+            dataJson = validData?.takeIf { it.isNotBlank() },
             createdAt = ts,
             updatedAt = ts,
         )
@@ -189,7 +195,7 @@ class AgentSpaceEngine(
             refreshIntervalMinutes = refreshIntervalMinutes,
             refreshPrompt = refreshPrompt,
             sourceCardId = safeMessageId,
-            explicitData = dataJson,
+            explicitData = validData,
         )
     }
 
@@ -359,7 +365,7 @@ class AgentSpaceEngine(
                 refresher.refresh(current, previous)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: java.io.IOException) {
+            } catch (e: Exception) {
                 val reason = e.message ?: e.javaClass.simpleName
                 Logger.w(TAG, "space refresh failed: " + current.id + ": " + reason, e)
                 scheduleRetry(current.id, at, reason)
@@ -374,7 +380,10 @@ class AgentSpaceEngine(
                 clearRetry(current.id)
                 return SpaceRefreshOutcome.Unchanged(current.id, at)
             }
-            val json = normalizeRefreshJson(raw)
+            val normalized = normalizeRefreshJson(raw)
+            val template = CardTemplate.fromMarker(current.code)
+            val json = if (template == null) normalized
+                else StructuredCard.supportedData(template, normalized, current.title)?.boundData(template)
             if (json == null) {
                 Logger.w(TAG, "space refresh rejected invalid json: " + current.id)
                 scheduleRetry(current.id, at, REASON_INVALID_JSON)
@@ -609,8 +618,10 @@ class LlmSpaceCardRefresher(
     }
 
     private fun buildPrompt(card: CardEntity, previousData: String?, isZh: Boolean): String = buildString {
+        val template = CardTemplate.fromMarker(card.code)
         appendLine("<card>")
         appendLine("title: " + card.title)
+        template?.let { appendLine("template: " + it.toolName) }
         if (card.refreshPrompt.isNotBlank()) {
             appendLine("instruction: " + card.refreshPrompt.take(MAX_PROMPT_CHARS))
         }
@@ -621,6 +632,12 @@ class LlmSpaceCardRefresher(
         appendLine("<card_source>")
         appendLine(card.code.take(MAX_SOURCE_CHARS))
         appendLine("</card_source>")
+        if (template == CardTemplate.CHECKLIST) {
+            appendLine(
+                if (isZh) "清单中同一项保留原 id；新增项使用新 id。不要输出勾选状态。"
+                else "Keep the ID of each existing checklist item. Use new IDs for new items. Omit completion state.",
+            )
+        }
         append(if (isZh) FINAL_INSTRUCTION_ZH else FINAL_INSTRUCTION_EN)
     }
 

@@ -45,6 +45,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.AgentSpaceEngine
+import io.zer0.muse.data.card.CardDataStore
+import io.zer0.muse.data.card.CardTemplate
+import io.zer0.muse.data.card.ChecklistStateStore
+import io.zer0.muse.data.card.StructuredCard
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseActionSheetRow
@@ -59,6 +63,7 @@ import io.zer0.muse.ui.markdown.card.CardRuntime
 import io.zer0.muse.ui.markdown.card.CardSpec
 import io.zer0.muse.ui.markdown.card.CardStyles
 import io.zer0.muse.ui.markdown.card.CardTheme
+import io.zer0.muse.ui.markdown.card.StructuredCardView
 import io.zer0.muse.ui.markdown.card.parseCardSize
 import io.zer0.muse.ui.screen.HtmlPreviewScreen
 import io.zer0.muse.ui.theme.MuseIconSizes
@@ -153,6 +158,8 @@ internal fun RichContentCard(
     heightSpec: String? = null,
     onPinToSpaces: (() -> Unit)? = null,
     onRefineInChat: (() -> Unit)? = null,
+    expandStructuredCard: Boolean = false,
+    checklistOriginMessageId: String? = null,
 ) {
     val context = LocalContext.current
     // 渐进渲染节流 —— 流式期间源码持续增长，每交一次新内容给 WebView 就是一次整页重载
@@ -181,6 +188,10 @@ internal fun RichContentCard(
     val appKoin = remember { org.koin.core.context.GlobalContext.getOrNull() }
     val stableCardId = cardId?.takeIf { it.isNotBlank() }
     val normalizedLanguage = language.lowercase().trim()
+    val cardTemplate = remember(content, normalizedLanguage) {
+        if (normalizedLanguage == "html") CardTemplate.fromMarker(content) else null
+    }
+    val templateDataStore = if (cardTemplate != null) remember(appKoin) { appKoin?.getOrNull<CardDataStore>() } else null
     val cardEntityDao = remember(appKoin, stableCardId) {
         if (stableCardId == null) {
             null
@@ -212,12 +223,16 @@ internal fun RichContentCard(
         {
             coroutineScope.launch {
                 runCatching {
+                    val structured = cardTemplate?.let { template ->
+                        val initial = StructuredCard.supportedData(template, inlineCardData)
+                        StructuredCard.supportedData(template, templateDataStore?.get(targetCardId), initial?.title) ?: initial
+                    }
                     engine.pinMessageCard(
                         messageId = targetCardId,
-                        title = AgentSpaceEngine.deriveSpaceTitle(content, normalizedLanguage == "svg"),
+                        title = structured?.title ?: AgentSpaceEngine.deriveSpaceTitle(content, normalizedLanguage == "svg"),
                         code = content,
                         isSvg = normalizedLanguage == "svg",
-                        dataJson = inlineCardData,
+                        dataJson = structured?.data?.toString() ?: inlineCardData,
                     )
                 }.onSuccess { card ->
                     if (card != null) alreadyPinned = true
@@ -230,6 +245,22 @@ internal fun RichContentCard(
         null
     }
     val pinToSpaces = onPinToSpaces ?: builtInPinAction
+    if (cardTemplate != null) {
+        StructuredCardView(
+            template = cardTemplate,
+            initialData = inlineCardData,
+            cardId = stableCardId,
+            stateOwnerId = ChecklistStateStore.ownerId(stableCardId, checklistOriginMessageId),
+            dataStore = templateDataStore,
+            checklistStore = remember(appKoin) { appKoin?.getOrNull<ChecklistStateStore>() },
+            expanded = expandStructuredCard,
+            showPreviewButton = showPreviewButton,
+            onPinToSpaces = pinToSpaces,
+            onRefineInChat = onRefineInChat,
+            modifier = modifier,
+        )
+        return
+    }
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
         shape = MuseShapes.medium,

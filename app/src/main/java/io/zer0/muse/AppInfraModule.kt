@@ -88,34 +88,13 @@ val appInfraModule = module {
 
     // Phase 8.11: mDNS 服务发现(NSD 局域网服务注册)
     single { io.zer0.muse.web.MdnsService(androidContext()) }
-    // Phase 8.11: 嵌入式 Web 服务器(Ktor CIO + JWT + mDNS)
-    // 末尾两个参数是记忆只读命令的数据源(全局 FactStore + 分库提供者),与记忆页同一套路由;
-    // 再往后是知识/自动化两个分类页的只读数据源(知识库三张表 + embedding 服务 + 定时任务两张表)。
-    // 系统状态只读命令的数据源(应用体积 / 备份 / 自动化能力位 / 电量)。
-    single<io.zer0.muse.web.HostSystemStatusSource> {
-        io.zer0.muse.web.AndroidHostSystemStatusSource(
-            context = androidContext(),
-            settings = get(),
-            autoBackupLogDao = get(),
-        )
-    }
-    // 「运行」页三条只读命令的数据源:日志尾部(Logger) + 诊断快照(S4) + 窗口统计(S4 的两个计数器)。
-    // M4:诊断快照里的记忆审计段走这一份装配源,与 App 诊断卡同一个入口 —— 两侧导出必须一模一样。
+    // 诊断页使用统一的记忆审计数据源。
     single<io.zer0.memory.fact.MemoryAuditSource> {
         io.zer0.memory.fact.ProviderMemoryAuditSource(get())
     }
-    single<io.zer0.muse.web.HostRuntimeSource> {
-        io.zer0.muse.web.AndroidHostRuntimeSource(
-            context = androidContext(),
-            memoryAudit = get(),
-        )
-    }
     single {
         io.zer0.muse.web.WebServer(
-            get(), get(), get(), get(), androidContext(), get(), get(), get(), get(), get(), get(), get(),
-            get(), get(), get(), get(), get(), get(),
-            systemStatusSource = get(),
-            runtimeSource = get(),
+            get(), get(), get(), get(), androidContext(), get(), get(), get(),
         )
     }
 

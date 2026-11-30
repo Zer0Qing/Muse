@@ -632,7 +632,6 @@
     <string name="settings_diagnostics_jank_counts">jank / slow / block</string>
     <string name="settings_diagnostics_worst">가장 느린 메시지</string>
     <string name="settings_diagnostics_thresholds">임계값</string>
-    <string name="settings_diagnostics_webhost">Web Host 요청</string>
     <string name="settings_diagnostics_samples">샘플 수</string>
     <string name="settings_diagnostics_no_requests">요청 없음</string>
     <string name="settings_diagnostics_few_samples">샘플 부족</string>

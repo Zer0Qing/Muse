@@ -195,13 +195,7 @@ class AgnesVideoProvider(
                     )
                 }
 
-                taskContext[taskId] = TaskContext(
-                    apiKey = request.apiKey,
-                    modelName = model,
-                    // 审计修复 (7.6): 存 baseUrl,poll 用同一端点(原 poll 硬编码默认域名,
-                    // 用户配置自建代理/中转时提交成功但轮询打到默认域名,任务永远查不到)
-                    baseUrl = agnesRootBase(request.baseUrl),
-                )
+                restorePollContext(taskId, request)
                 Logger.i(TAG, "submit 成功: taskId=$taskId")
                 VideoSubmitResult(taskId = taskId, isAsync = true, modelName = model)
             }
@@ -214,6 +208,10 @@ class AgnesVideoProvider(
      * GET {rootBase}/agnesapi?video_id=X&model_name=Y
      * rootBase 为 baseUrl 剥离 /v1 后缀。
      */
+    override fun restorePollContext(taskId: String, request: VideoGenRequest) {
+        taskContext[taskId] = TaskContext(request.apiKey, request.model.ifBlank { DEFAULT_MODEL }, agnesRootBase(request.baseUrl))
+    }
+
     override suspend fun poll(taskId: String): VideoPollResult = withContext(Dispatchers.IO) {
         val r = resultOf {
             val ctx = taskContext[taskId]

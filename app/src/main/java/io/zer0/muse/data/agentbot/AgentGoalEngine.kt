@@ -95,7 +95,7 @@ class AgentGoalEngine(
             dueAt = dueAt,
         )
         val entity = buildGoalEntity(input, existing)
-        persistGoal(entity, existing, safeGoalId)
+        return persistGoal(entity, existing, safeGoalId)
     }
 
     private fun buildGoalEntity(input: GoalInput, existing: AgentGoalEntity?): AgentGoalEntity {

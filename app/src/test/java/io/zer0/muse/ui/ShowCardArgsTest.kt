@@ -1,6 +1,9 @@
 package io.zer0.muse.ui
 
+import io.zer0.muse.data.card.CardTemplate
+import io.zer0.muse.ui.chat.DirectOutput
 import io.zer0.muse.ui.chat.parseShowCardArgs
+import io.zer0.muse.ui.chat.resolveDirectOutput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -18,6 +21,18 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class ShowCardArgsTest {
+
+    @Test
+    fun `structured template reaches the chat deliverable renderer`() {
+        val args = """{"title":"Choose a plan","template":"comparison","data":{"options":["A","B"],"rows":[{"label":"Price","values":["Free","Paid"]}]}}"""
+        val output = resolveDirectOutput("show_card", args, "Card prepared for display.") as? DirectOutput.Card
+        val spec = requireNotNull(output)
+        assertEquals(CardTemplate.COMPARISON.marker, spec.code)
+        assertTrue(spec.data.orEmpty().contains("Choose a plan"))
+        assertFalse(spec.isSvg)
+        assertNull(parseShowCardArgs(args.replace("comparison", "unknown")))
+        assertNull(parseShowCardArgs(args.dropLast(2)))
+    }
 
     @Test
     fun `parses html code and inline data`() {

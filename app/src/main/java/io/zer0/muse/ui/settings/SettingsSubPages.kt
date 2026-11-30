@@ -751,7 +751,7 @@ fun SettingsMcpPage(
 }
 
 /**
- * 二级页:数据与备份(Backup + WebServer)
+ * 二级页：数据与备份。
  *
  * 云备份配置通过独立的 CloudBackupPage 管理；本页保留状态、上传/恢复和自动同步快捷入口。
  */
@@ -759,7 +759,6 @@ fun SettingsMcpPage(
 fun SettingsDataPage(
     onBack: () -> Unit,
     onOpenCloudBackup: (Boolean) -> Unit = {},
-    @Suppress("UNUSED_PARAMETER") onOpenWebAccess: () -> Unit = {},
 ) {
     val settings: SettingsRepository = koinInject()
     val sessionRepository: io.zer0.muse.data.session.SessionRepository = koinInject()

@@ -323,8 +323,52 @@ internal fun ProviderEditPage(
         baseUrl.contains("127.0.0.1") ||
         baseUrl.contains("10.0.2.2") ||
         baseUrl.contains("::1")
+    // 免费档（allowMissingApiKey=true 的派发供应商）没有 key 也能拉模型：
+    // 它的模型清单不来自上游 /models，而是本地按服务端派发配置投影。
+    // 旧逻辑不看这个标志，一律要求填 key，导致免费档点「刷新」只会报「请先填 Key」，
+    // 用户永远看不到服务端换了模型。
+    val isFreeDispatchSlot = config.allowMissingApiKey
     val fetchModels: (Boolean) -> Unit = { forceFresh ->
-        if (apiKey.isBlank() && !isLocalEndpoint) {
+        if (isFreeDispatchSlot) {
+            // 免费档刷新 = 重新拉一次服务端派发配置（force 绕过进程内 10 分钟节流），
+            // 成功后用新配置重算模型清单，让选择器立刻反映最新模型。
+            isFetchingModels = true
+            fetchError = null
+            ioScope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    io.zer0.ai.core.FreeModelConfig.refresh(force = true)
+                }
+                isFetchingModels = false
+                when (outcome) {
+                    is io.zer0.ai.core.FreeModelConfigSource.FetchOutcome.Applied -> {
+                        val latest = io.zer0.ai.core.FreeModelConfig.current()
+                        fetchedModels = io.zer0.muse.data.preset.SiliconFlowFreeModels.MODELS
+                            .map { io.zer0.ai.core.ModelRegistry.enrich(it) }
+                        fetchError = null
+                        MuseToast.show(
+                            context.getString(
+                                R.string.settings_provider_free_model_refreshed,
+                                latest.model,
+                            ),
+                        )
+                    }
+                    is io.zer0.ai.core.FreeModelConfigSource.FetchOutcome.Failed -> {
+                        fetchError = context.getString(
+                            R.string.settings_provider_free_model_refresh_failed,
+                            outcome.reason,
+                        )
+                    }
+                    io.zer0.ai.core.FreeModelConfigSource.FetchOutcome.Throttled,
+                    io.zer0.ai.core.FreeModelConfigSource.FetchOutcome.Disabled,
+                    -> {
+                        // Disabled：构建未注入派发端点，只能用内置默认值。
+                        // Throttled 在 force=true 下不应出现，兼容处理不报错。
+                        fetchedModels = io.zer0.muse.data.preset.SiliconFlowFreeModels.MODELS
+                            .map { io.zer0.ai.core.ModelRegistry.enrich(it) }
+                    }
+                }
+            }
+        } else if (apiKey.isBlank() && !isLocalEndpoint) {
             fetchError = context.getString(R.string.settings_provider_fill_api_key_first)
         } else {
             val tempSpecific = if (type == ProviderType.GEMINI) {

@@ -208,8 +208,10 @@ class BotTaskScheduler(
         val assistant = runCatching { assistantRepository?.getById(task.botId) }
             .onFailure { Logger.w("BotTaskScheduler", "读取助手配置失败: ${it.message}") }
             .getOrNull()
-        val routedFromRouter = if (modelRouter != null && configStore != null) {
-            runCatching { modelRouter.resolve(AgentModelRouter.Role.BACKGROUND, configStore) }
+        val router = modelRouter
+        val store = configStore
+        val routedFromRouter = if (router != null && store != null) {
+            runCatching { router.resolve(AgentModelRouter.Role.BACKGROUND, store) }
                 .onFailure { Logger.w("BotTaskScheduler", "解析后台模型路由失败: ${it.message}") }
                 .getOrNull()
         } else {
@@ -500,7 +502,7 @@ class BotTaskScheduler(
         artifacts: RunArtifacts,
         targetPath: String,
         content: String,
-        baseContent: String,
+        baseContent: String?,
         stepId: String,
     ): String? {
         val store = staging ?: return null

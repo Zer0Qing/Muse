@@ -116,6 +116,15 @@ class MuseNotificationListenerService : NotificationListenerService() {
         /** 该包是否已授权读取正文。 */
         fun isPackageUnlocked(pkg: String): Boolean = pkg in unlockedPackages.value
 
+        fun shouldHideBody(pkg: String): Boolean = pkg in SENSITIVE_PACKAGES && !isPackageUnlocked(pkg)
+
+        fun visibleRecord(record: NotificationRecord): NotificationRecord =
+            if (shouldHideBody(record.packageName)) {
+                record.copy(title = "[敏感通知]", text = "(已隐藏正文,来源: ${record.packageName})")
+            } else {
+                record
+            }
+
         /** 设置某包的正文读取授权并持久化。 */
         fun setPackageUnlocked(pkg: String, unlocked: Boolean) {
             if (pkg.isBlank()) return
@@ -131,7 +140,7 @@ class MuseNotificationListenerService : NotificationListenerService() {
                 runCatching {
                     val active = service.activeNotifications.orEmpty()
                     markRecordsNotActive(active.map(::sourceKey).toSet())
-                    active.forEach(service::recordNotification)
+                    active.forEach { service.recordNotification(it, recordHistory = false) }
                 }.onFailure { error ->
                     Logger.w(TAG, "手动同步当前通知失败: ${error.message}", error)
                 }
@@ -186,6 +195,7 @@ class MuseNotificationListenerService : NotificationListenerService() {
         ): List<NotificationRecord> {
             val normalizedQuery = query?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
             return _recentNotifications.value
+                .map(::visibleRecord)
                 .let { list ->
                     list.filter { record ->
                         (packageName.isNullOrBlank() || record.packageName == packageName) &&
@@ -316,7 +326,7 @@ class MuseNotificationListenerService : NotificationListenerService() {
         runCatching {
             val active = activeNotifications.orEmpty()
             markRecordsNotActive(active.map(::sourceKey).toSet())
-            active.forEach(::recordNotification)
+            active.forEach { recordNotification(it, recordHistory = false) }
         }.onFailure { error ->
             Logger.w(TAG, "恢复当前通知失败: ${error.message}", error)
         }
@@ -354,35 +364,10 @@ class MuseNotificationListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         runCatching { recordNotification(sbn) }
             .onFailure { error -> Logger.w(TAG, "处理通知失败: ${error.message}", error) }
-        // 历史落盘（P2-02）：与"当前通知列表"分开，用户能问"今天上午有什么通知"
-        runCatching { historyStore.append(sbn.toHistoryEntry()) }
-            .onFailure { error -> Logger.w(TAG, "记录通知历史失败: ${error.message}") }
     }
 
-    /** 从系统通知里取"能给人看"的三要素；取不到的字段留空，不编。 */
-    private fun StatusBarNotification.toHistoryEntry(): io.zer0.muse.data.notification.NotificationHistoryStore.Entry {
-        val extras = notification?.extras
-        val title = firstNonBlank(
-            extras?.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString(),
-            extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
-        ).orEmpty()
-        val text = firstNonBlank(
-            extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
-            extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
-        ).orEmpty()
-        return io.zer0.muse.data.notification.NotificationHistoryStore.Entry(
-            atMillis = System.currentTimeMillis(),
-            packageName = packageName,
-            title = title,
-            text = text,
-        )
-    }
-
-    private fun recordNotification(sbn: StatusBarNotification) {
+    private fun recordNotification(sbn: StatusBarNotification, recordHistory: Boolean = true) {
         val notification = sbn.notification ?: return
-        // 历史落盘（P2-02）：与"当前通知列表"分开，用户能问"今天上午有什么通知"
-        runCatching { historyStore.append(sbn.toHistoryEntry()) }
-            .onFailure { Logger.w(TAG, "记录通知历史失败: ${it.message}") }
         val extras = notification.extras
         val pkg = sbn.packageName
 
@@ -403,7 +388,7 @@ class MuseNotificationListenerService : NotificationListenerService() {
 
         // 高敏包名默认只记来源不记正文;用户显式开启"消息桥"授权后,
         // 该包正文经 PII 遮蔽保留(未授权仍隐藏)。其余通知正文一律过 PII 遮蔽。
-        val bodyHidden = pkg in SENSITIVE_PACKAGES && !isPackageUnlocked(pkg)
+        val bodyHidden = shouldHideBody(pkg)
         val (safeTitle, safeText) = if (bodyHidden) {
             "[敏感通知]" to "(已隐藏正文,来源: $pkg)"
         } else {
@@ -434,7 +419,7 @@ class MuseNotificationListenerService : NotificationListenerService() {
             isOngoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0,
         )
 
-        val snapshot = synchronized(stateLock) {
+        val (snapshot, isNew) = synchronized(stateLock) {
             val recordKey = keyOf(record)
             val old = _recentNotifications.value.firstOrNull { keyOf(it) == recordKey }
             val preservedRead = old?.takeIf {
@@ -445,7 +430,16 @@ class MuseNotificationListenerService : NotificationListenerService() {
                 listOf(updatedRecord) + _recentNotifications.value.filterNot { keyOf(it) == recordKey },
             )
             _recentNotifications.value = updated
-            updated
+            updated to (old == null)
+        }
+        if (recordHistory || isNew) {
+            val entry = io.zer0.muse.data.notification.NotificationHistoryStore.Entry(
+                atMillis = sbn.postTime,
+                packageName = pkg,
+                title = safeTitle,
+                text = safeText,
+            )
+            persistenceScope.launch { historyStore.append(entry) }
         }
         persistAsync(snapshot)
     }

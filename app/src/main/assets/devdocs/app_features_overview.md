@@ -116,12 +116,11 @@ cron 表达式定时触发助手生成消息并通知。入口: 设置 → 定�
 - 预设主题: 内置多套配色
 - 字体、Markdown 留白等可调
 
-### 13. WebServer (WebServerSection)
-嵌入式 Ktor 服务器。入口: 设置 → Web 服务器。
+### 13. 连接服务
+为消息渠道回调和 A2A 提供连接。入口：设置 → 连接 → 连接服务。
 
-- 局域网内通过 HTTP + JWT 远程调用 app 能力
-- mDNS 服务发现(MdnsService),局域网设备可自动发现
-- 用于 PC 端或其他设备远程控制 Muse
+- A2A 请求需要身份验证；PIN 可用于获取访问令牌
+- 默认仅本机可连接，可按需启用局域网访问
 
 ### 14. 备份 (BackupSection)
 数据导出导入与云备份。入口: 设置 → 备份。
@@ -257,7 +256,7 @@ delegate_agent 工具。入口: LLM 自主调用。
 - 代理(ProxySettingsPage)
 - 实验性(ExperimentsSettingsPage)
 - 统计(StatsPage)
-- Web 服务器(WebServerSection)
+- 连接服务（渠道回调和 A2A）
 
 ### 6. 关于
 - 使用教程(SettingsTutorialPage)

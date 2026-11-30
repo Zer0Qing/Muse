@@ -78,6 +78,7 @@ class NotificationMemoryScheduler(
         val windowStart = System.currentTimeMillis() - WINDOW_MS
         val since = maxOf(windowStart, lastProcessedAt)
         return MuseNotificationListenerService.recentNotifications.value
+            .map(MuseNotificationListenerService::visibleRecord)
             .filter { it.timestamp > since }
             .sortedBy { it.timestamp }
             .takeIf { it.isNotEmpty() }
