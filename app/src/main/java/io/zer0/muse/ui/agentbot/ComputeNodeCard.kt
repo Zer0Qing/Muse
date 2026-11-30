@@ -79,6 +79,7 @@ fun ComputeNodeCard(
     onInstallBrowserPack: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenFiles: () -> Unit,
+    onOpenBrowser: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val status = snapshot?.status ?: ComputeNodeStatus.fromWire(node.status) ?: ComputeNodeStatus.UNINITIALIZED
@@ -87,6 +88,7 @@ fun ComputeNodeCard(
     val online = status == ComputeNodeStatus.ONLINE
     val busy = status == ComputeNodeStatus.BOOTSTRAPPING
     val hasBrowserPack = packs.contains(PACK_BROWSER)
+    val isBrowserOnly = health?.browserProfilesEnabled == true
     val sshTunnel = ComputeNodeMode.fromWire(node.connectionMode) == ComputeNodeMode.SSH_TUNNEL
 
     Surface(
@@ -165,6 +167,9 @@ fun ComputeNodeCard(
                     if (!hasBrowserPack) {
                         PackChip(text = stringResource(R.string.compute_node_pack_browser_missing), installed = false)
                     }
+                    if (isBrowserOnly) {
+                        PackChip(text = stringResource(R.string.remote_browser_profile_node), installed = true)
+                    }
                 }
             }
 
@@ -183,6 +188,7 @@ fun ComputeNodeCard(
                 MuseCapsuleButton(
                     text = stringResource(R.string.compute_node_open_terminal),
                     onClick = onOpenTerminal,
+                    enabled = !isBrowserOnly,
                     variant = IosCapsuleButtonVariant.Secondary,
                     fillWidth = false,
                     size = MuseButtonSize.Compact,
@@ -191,11 +197,22 @@ fun ComputeNodeCard(
                 MuseCapsuleButton(
                     text = stringResource(R.string.compute_node_open_files),
                     onClick = onOpenFiles,
+                    enabled = !isBrowserOnly,
                     variant = IosCapsuleButtonVariant.Secondary,
                     fillWidth = false,
                     size = MuseButtonSize.Compact,
                     leadingIcon = MuseIcons.folder,
                 )
+                if (online && hasBrowserPack) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.settings_screen_browser),
+                        onClick = onOpenBrowser,
+                        variant = IosCapsuleButtonVariant.Secondary,
+                        fillWidth = false,
+                        size = MuseButtonSize.Compact,
+                        leadingIcon = MuseIcons.browser,
+                    )
+                }
                 MuseCapsuleButton(
                     text = stringResource(R.string.compute_node_refresh),
                     onClick = onRefresh,

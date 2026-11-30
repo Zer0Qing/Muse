@@ -698,6 +698,7 @@ private fun MuseNavGraph(
                                 sharedViewModel.openSessionFromNotification(
                                     result.sessionId,
                                     result.proactiveOutcomeId,
+                                    result.agentDecisionTaskId,
                                 )
                             }
                             is ShareIntentHandler.ShareResult.NewSession -> {

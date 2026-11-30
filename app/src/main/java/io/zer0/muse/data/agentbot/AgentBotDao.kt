@@ -234,7 +234,7 @@ interface BotEventDao {
      */
     @Query(
         "SELECT payloadRef FROM bot_events " +
-            "WHERE botId = :botId AND originSessionId = :sessionId AND payloadRef LIKE '%[staged=%'",
+            "WHERE botId = :botId AND originSessionId = :sessionId AND kind != 'TaskUserDecision' AND payloadRef LIKE '%[staged=%'",
     )
     fun observeStagedPayloads(botId: String, sessionId: String): Flow<List<String>>
 
@@ -254,10 +254,15 @@ interface BotEventDao {
      * 带暂存标记的行**不在**清理范围内：页面靠它找到候选，删掉就等于让一个
      * 仍 PENDING 的候选从页面上消失（文件还在磁盘上，用户却再也看不到）。
      * 这些行由 [consumedStagedBefore] + [deleteByIds] 在候选文件消失后收走。
+     * 非终态任务的用户决定也保留：重跑会从账本恢复这条指令。
      */
     @Query(
         "DELETE FROM bot_events WHERE consumedAt > 0 AND consumedAt < :cutoff " +
-            "AND payloadRef NOT LIKE '%[staged=%' AND kind != 'ComputeExecOwner'",
+            "AND kind != 'ComputeExecOwner' " +
+            "AND ((kind != 'TaskUserDecision' AND payloadRef NOT LIKE '%[staged=%') " +
+            "OR (kind = 'TaskUserDecision' AND NOT EXISTS (SELECT 1 FROM bot_tasks " +
+            "WHERE bot_tasks.taskId = bot_events.taskId " +
+            "AND bot_tasks.status NOT IN ('SUCCEEDED','PARTIAL','FAILED','CANCELLED','UNKNOWN'))))",
     )
     suspend fun deleteConsumedBefore(cutoff: Long): Int
 
@@ -269,7 +274,7 @@ interface BotEventDao {
      */
     @Query(
         "SELECT * FROM bot_events WHERE consumedAt > 0 AND consumedAt < :cutoff " +
-            "AND payloadRef LIKE '%[staged=%'",
+            "AND kind != 'TaskUserDecision' AND payloadRef LIKE '%[staged=%'",
     )
     suspend fun consumedStagedBefore(cutoff: Long): List<BotEventEntity>
 

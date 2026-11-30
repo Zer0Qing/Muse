@@ -3,6 +3,10 @@ package io.zer0.muse.data.agentbot
 import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.muse.R
+import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.notification.MuseNotificationManager
+import io.zer0.muse.notification.MuseNotificationTarget
+import kotlinx.coroutines.flow.first
 
 /**
  * 把中枢事件翻译成对话正文并发布。
@@ -15,13 +19,14 @@ import io.zer0.muse.R
  *
  * ## 什么能对外说
  *
- * 只有 `TASK_PUBLICATION_READY` —— 那是审核明确允许发布之后才存在的事实。
+ * `TASK_PUBLICATION_READY` 是审核允许发布的结果；`REVIEW_READY` 只能发布已核验的待决定请求。
  * 执行结果（`TASK_RESULT_READY`）只是审核入口：它带着子 Agent 的自述，
  * 没被审核核对过，不能直接进公共消息。
  */
 class AgentBotResultPublisher(
     private val context: Context,
     private val publication: PublicationService,
+    private val settings: SettingsRepository? = null,
 ) {
 
     /**
@@ -60,7 +65,7 @@ class AgentBotResultPublisher(
      * 后台驱动器要据此决定"要不要补通知"：只有 [Outcome.PUBLISHED] 才有正文。
      */
     suspend fun dispatch(event: BotEventEntity, fallbackBotId: String, fallbackSessionId: String): Outcome = when (event.kind) {
-        // 唯一会产生对话正文的入口。
+        // 已审核、允许发布的完成结果。
         BotEventKind.TASK_PUBLICATION_READY ->
             publishReviewed(event, fallbackBotId, fallbackSessionId)
         // 执行完成只是"有材料了"。审核还没说能不能发，这里一个字都不说。
@@ -68,8 +73,7 @@ class AgentBotResultPublisher(
             Logger.d(LOG_TAG, "执行结果已交给审核，不直接对外: ${event.eventId}")
             Outcome.HANDLED
         }
-        // 审核事实是内部判据：页面看板读任务状态与候选，不需要对外发言。
-        BotEventKind.REVIEW_READY -> Outcome.HANDLED
+        BotEventKind.REVIEW_READY -> publishDecisionRequest(event)
         // 执行失败没有可审核的结果，只说"这次没做成"这一条固定状态。
         BotEventKind.TASK_FAILED ->
             publishFailureNotice(event, fallbackBotId, fallbackSessionId)
@@ -130,6 +134,29 @@ class AgentBotResultPublisher(
             return Outcome.REFUSED
         }
         return Outcome.RETRY
+    }
+
+    private suspend fun publishDecisionRequest(event: BotEventEntity): Outcome {
+        val decision = ReviewDecision.decode(event.payloadRef) ?: return Outcome.REFUSED
+        if (decision.disposition != ReviewDisposition.NEEDS_USER) return Outcome.HANDLED
+        val result = publication.publishDecisionRequest(event, decision)
+        return when {
+            result.messageIds.isNotEmpty() -> {
+                // Post before acknowledging the event. If the process dies here, the message is
+                // reused and the same Android notification is updated, without a second alert.
+                settings?.let {
+                    MuseNotificationManager(context).notifyAgentDecision(
+                        policy = it.notificationPolicyFlow.first(),
+                        target = MuseNotificationTarget.AgentDecision(event.originSessionId, event.taskId),
+                        title = context.getString(R.string.agent_screen_needs_action),
+                        text = context.getString(R.string.agent_voice_relay_status_needs_decision),
+                    )
+                }
+                Outcome.PUBLISHED
+            }
+            result.refusedReason.isNotBlank() -> Outcome.REFUSED
+            else -> Outcome.RETRY
+        }
     }
 
     /** 执行失败的状态提示。正文是固定文案，不含任何执行内容。 */

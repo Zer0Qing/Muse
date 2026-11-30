@@ -278,14 +278,40 @@ class MuseNodeClient(
         url: String = "about:blank",
         width: Int = 720,
         height: Int = 1280,
+    ): BrowserSession = openBrowserSession(node, url, width, height, null, null, null)
+
+    /** Only the manual browser panel uses this path. Agent tooling opens fresh contexts. */
+    internal suspend fun openPrivateBrowser(
+        node: RemoteComputeNodeEntity,
+        url: String,
+        mode: PrivateBrowserMode,
+        profileKey: String,
+        sessionAccess: String,
+    ): BrowserSession = openBrowserSession(node, url, 720, 1280, mode, profileKey, sessionAccess)
+
+    private suspend fun openBrowserSession(
+        node: RemoteComputeNodeEntity,
+        url: String,
+        width: Int,
+        height: Int,
+        mode: PrivateBrowserMode?,
+        profileKey: String?,
+        sessionAccess: String?,
     ): BrowserSession {
         val endpoint = resolveEndpoint(node)
-        val payload = BrowserStartPayload(url = url, width = width, height = height)
+        val payload = buildJsonObject {
+            put("url", url)
+            put("width", width)
+            put("height", height)
+            if (mode != null) put("profileMode", mode.wireName)
+            if (profileKey != null) put("profileKey", profileKey)
+        }
         val json = executeJson(
             endpoint = endpoint,
             method = HttpMethod.POST,
             pathSegments = listOf("browser", "start"),
-            body = AppJson.encodeToString(BrowserStartPayload.serializer(), payload),
+            body = payload.toString(),
+            sessionAccess = sessionAccess,
         )
         val sid = json.stringValue("sid")
         if (sid.isBlank()) {
@@ -297,11 +323,48 @@ class MuseNodeClient(
             title = json.stringValue("title"),
             width = json["width"]?.jsonPrimitive?.intOrNull ?: width,
             height = json["height"]?.jsonPrimitive?.intOrNull ?: height,
+            browserProfilesEnabled = json["browserProfilesEnabled"]?.jsonPrimitive?.booleanOrNull ?: false,
         )
         val socketRequest = authedRequest(endpoint)
             .url(webSocketUrl(endpoint.baseUrl, listOf("browser", sid)))
+            .apply { if (sessionAccess != null) header(BROWSER_SESSION_ACCESS_HEADER, sessionAccess) }
             .build()
-        return BrowserSession(webSocketClientFor(endpoint), socketRequest, info)
+        val client = if (sessionAccess == null) webSocketClientFor(endpoint) else privateBrowserClient(endpoint, true)
+        return BrowserSession(client, socketRequest, info)
+    }
+
+    internal suspend fun saveBrowserProfile(
+        node: RemoteComputeNodeEntity,
+        url: String,
+        profileKey: String,
+        sid: String,
+        sessionAccess: String,
+    ) = browserProfileAction(node, "save", url, profileKey, sid, sessionAccess)
+
+    internal suspend fun forgetBrowserProfile(node: RemoteComputeNodeEntity, url: String, profileKey: String) =
+        browserProfileAction(node, "forget", url, profileKey)
+
+    private suspend fun browserProfileAction(
+        node: RemoteComputeNodeEntity,
+        action: String,
+        url: String,
+        profileKey: String,
+        sid: String? = null,
+        sessionAccess: String? = null,
+    ) {
+        val payload = buildJsonObject {
+            put("url", url)
+            put("profileKey", profileKey)
+            if (sid != null) put("sid", sid)
+        }
+        executeJson(
+            endpoint = resolveEndpoint(node),
+            method = HttpMethod.POST,
+            pathSegments = listOf("browser", "profiles", action),
+            body = payload.toString(),
+            sessionAccess = sessionAccess,
+            sensitive = true,
+        )
     }
 
     private suspend fun resolveEndpoint(node: RemoteComputeNodeEntity): ResolvedEndpoint {
@@ -369,6 +432,16 @@ class MuseNodeClient(
     private fun webSocketClientFor(endpoint: ResolvedEndpoint): OkHttpClient =
         clientFor(endpoint).newBuilder().readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS).build()
 
+    private fun privateBrowserClient(endpoint: ResolvedEndpoint, webSocket: Boolean = false): OkHttpClient =
+        clientFor(endpoint).newBuilder().apply {
+            // No logging/interception of secrets, and never forward them to a redirected endpoint.
+            interceptors().clear()
+            networkInterceptors().clear()
+            followRedirects(false)
+            followSslRedirects(false)
+            if (webSocket) readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }.build()
+
     private fun buildPinnedClient(fingerprintHex: String): OkHttpClient {
         val expectedHex = NodePairingPayload.normalizeFingerprintHex(fingerprintHex)
             ?: throw MuseNodeException(
@@ -394,9 +467,11 @@ class MuseNodeClient(
         body: String? = null,
         bodyBytes: ByteArray? = null,
         contentType: MediaType = JSON_MEDIA_TYPE,
+        sessionAccess: String? = null,
+        sensitive: Boolean = false,
     ): JsonObject {
         val payloadBytes = bodyBytes ?: body?.toByteArray(Charsets.UTF_8)
-        val bytes = executeRaw(endpoint, method, pathSegments, query, payloadBytes, contentType)
+        val bytes = executeRaw(endpoint, method, pathSegments, query, payloadBytes, contentType, sessionAccess, sensitive)
         return parseJsonObject(String(bytes, Charsets.UTF_8))
     }
 
@@ -407,11 +482,14 @@ class MuseNodeClient(
         query: Map<String, String> = emptyMap(),
         bodyBytes: ByteArray? = null,
         contentType: MediaType = JSON_MEDIA_TYPE,
+        sessionAccess: String? = null,
+        sensitive: Boolean = false,
     ): ByteArray = withContext(Dispatchers.IO) {
         val urlBuilder = endpoint.baseUrl.toHttpUrl().newBuilder()
         pathSegments.forEach(urlBuilder::addPathSegment)
         query.forEach { (key, value) -> urlBuilder.addQueryParameter(key, value) }
         val requestBuilder = authedRequest(endpoint).url(urlBuilder.build())
+        if (sessionAccess != null) requestBuilder.header(BROWSER_SESSION_ACCESS_HEADER, sessionAccess)
         when (method) {
             HttpMethod.GET -> requestBuilder.get()
             HttpMethod.POST -> requestBuilder.post((bodyBytes ?: ByteArray(0)).toRequestBody(contentType))
@@ -419,7 +497,8 @@ class MuseNodeClient(
             HttpMethod.DELETE -> requestBuilder.delete()
         }
         val response = try {
-            executeCall(clientFor(endpoint), requestBuilder.build())
+            val client = if (sensitive || sessionAccess != null) privateBrowserClient(endpoint) else clientFor(endpoint)
+            executeCall(client, requestBuilder.build())
         } catch (e: CancellationException) {
             throw e
         } catch (e: IOException) {
@@ -618,6 +697,7 @@ data class NodeHealth(
     val packs: List<String> = emptyList(),
     val runningJobs: Int = 0,
     val outboxCount: Int = 0,
+    val browserProfilesEnabled: Boolean = false,
 )
 
 /** 命令类型，与服务端 /exec 的 kind 字段一致。 */
@@ -850,7 +930,13 @@ data class BrowserSessionInfo(
     val title: String = "",
     val width: Int = 720,
     val height: Int = 1280,
+    val browserProfilesEnabled: Boolean = false,
 )
+
+internal enum class PrivateBrowserMode(val wireName: String) {
+    FRESH("fresh"),
+    RESTORE("restore"),
+}
 
 /** /browser WS 的一帧。frame 帧携带 JPEG Base64，其余控制帧只带文本字段。 */
 sealed interface BrowserFrame {
@@ -1031,8 +1117,7 @@ private data class WatcherUpsertPayload(
 @Serializable
 private data class OutboxAckPayload(val eventIds: List<String>)
 
-@Serializable
-private data class BrowserStartPayload(val url: String, val width: Int, val height: Int)
+private const val BROWSER_SESSION_ACCESS_HEADER = "X-Muse-Browser-Session"
 
 private fun JsonObject?.stringValue(key: String): String = (this?.get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
 

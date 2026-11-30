@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import io.zer0.muse.ui.common.surface.LocalMuseCompactList
 import io.zer0.muse.ui.common.surface.MuseDialogWindowEffect
 import io.zer0.muse.ui.common.surface.museModalScrim
@@ -127,6 +128,7 @@ fun MuseBottomSheet(
     bottomContentSpacing: androidx.compose.ui.unit.Dp = MusePaddings.contentGap,
     canDismiss: () -> Boolean = { true },
     headerContent: (@Composable ColumnScope.() -> Unit)? = null,
+    securePolicy: SecureFlagPolicy = SecureFlagPolicy.Inherit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val latestOnDismiss by rememberUpdatedState(onDismissRequest)
@@ -162,7 +164,11 @@ fun MuseBottomSheet(
     }
     Dialog(
         onDismissRequest = dismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            securePolicy = securePolicy,
+        ),
     ) {
         MuseDialogWindowEffect(forceFullScreen = true)
         val density = LocalDensity.current

@@ -42,6 +42,7 @@ import io.zer0.muse.data.agentbot.AgentGoalMilestone
 import io.zer0.muse.data.agentbot.AgentGoalStatus
 import io.zer0.muse.data.agentbot.AgentWatcherEntity
 import io.zer0.muse.data.agentbot.AgentWatcherStatus
+import io.zer0.muse.data.agentbot.GitHubPullRequestWatcher
 import io.zer0.muse.data.agentbot.BotCardKind
 import io.zer0.muse.data.agentbot.BotCardStatus
 import io.zer0.muse.data.agentbot.LiveMissionProgressBus
@@ -260,6 +261,16 @@ private fun WatcherCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (watcher.scriptKind == GitHubPullRequestWatcher.KIND && watcher.status == AgentWatcherStatus.ACTIVE &&
+                watcher.nextCheckAt > 0L
+            ) {
+                val next = DateUtils.getRelativeTimeSpanString(watcher.nextCheckAt, nowMillis, DateUtils.MINUTE_IN_MILLIS)
+                Text(
+                    text = stringResource(R.string.github_pr_watcher_next_check, next.toString()),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             WatcherCardOutcome(watcher = watcher)
             WatcherCardActions(
                 watcher = watcher,
@@ -331,7 +342,14 @@ private fun WatcherCardOutcome(watcher: AgentWatcherEntity) {
             overflow = TextOverflow.Ellipsis,
         )
         watcher.lastResult.isNotBlank() -> Text(
-            text = stringResource(R.string.agent_follow_up_watcher_last_result, watcher.lastResult),
+            text = stringResource(
+                R.string.agent_follow_up_watcher_last_result,
+                if (watcher.scriptKind == GitHubPullRequestWatcher.KIND) {
+                    GitHubPullRequestWatcher.describeSnapshot(watcher.lastResult, java.util.Locale.getDefault().language)
+                } else {
+                    watcher.lastResult
+                },
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 2,

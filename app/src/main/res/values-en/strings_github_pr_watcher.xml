@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="github_pr_watcher_confirmation">Reads only this public PR’s state, head commit, and change counts. The first check sets a baseline; later changes appear in this conversation. No scripts or tokens.</string>
+    <string name="github_pr_watcher_next_check">Estimated next check: %1$s</string>
+</resources>

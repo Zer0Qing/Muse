@@ -293,6 +293,8 @@ class AgentBotUiState {
         val goal: String,
         val acceptanceCriteria: String,
         val status: String,
+        val decisionRunId: String = "",
+        val taskRevision: Int = 0,
         val summary: String = "",
         val findings: List<String> = emptyList(),
         val verifiedChecks: List<String> = emptyList(),

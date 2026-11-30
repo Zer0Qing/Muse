@@ -62,6 +62,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -1087,6 +1088,11 @@ fun AgentBotScreen(
                 workbenchTab = null
                 viewModel.openComputeFiles(nodeId)
             },
+            onOpenComputeBrowser = { nodeId ->
+                workbenchTab = null
+                showRemoteBrowser = true
+                viewModel.openRemoteBrowser(nodeId)
+            },
             onDismiss = { workbenchTab = null },
             onOpenTask = onOpenTask ?: viewModel::openTaskDetails,
             onSteerTask = viewModel::steerTask,
@@ -1175,12 +1181,16 @@ fun AgentBotScreen(
                     viewModel.closeRemoteBrowser()
                 },
                 maxHeightFraction = 0.92f,
+                securePolicy = SecureFlagPolicy.SecureOn,
             ) {
                 RemoteBrowserLivePanel(
                     state = browser,
                     onTap = viewModel::tapRemoteBrowser,
                     onType = viewModel::typeRemoteBrowserText,
                     onTakeoverChange = viewModel::setRemoteBrowserTakeover,
+                    onOpenPrivate = viewModel::openPrivateRemoteBrowser,
+                    onSaveProfile = viewModel::saveRemoteBrowserProfile,
+                    onForgetProfile = viewModel::forgetRemoteBrowserProfile,
                     onClose = {
                         showRemoteBrowser = false
                         viewModel.closeRemoteBrowser()

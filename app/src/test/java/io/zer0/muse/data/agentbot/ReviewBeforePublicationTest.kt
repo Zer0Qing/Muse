@@ -1,11 +1,17 @@
 package io.zer0.muse.data.agentbot
 
+import android.app.Application
+import android.app.NotificationManager
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.audit.AuditLogger
 import io.zer0.muse.data.session.MessageImageStore
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
+import io.zer0.muse.notification.MuseNotificationManager
+import io.zer0.muse.notification.MuseNotificationTarget
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -17,6 +23,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 
@@ -30,7 +38,8 @@ import java.io.File
  * 3. 发布正文来自审核结论，子 Agent 的 summary 不能直接当发布文本。
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+// Exercise the real database and notification code without starting production network work.
+@Config(sdk = [33], application = Application::class)
 class ReviewBeforePublicationTest {
 
     private lateinit var context: Context
@@ -43,6 +52,7 @@ class ReviewBeforePublicationTest {
     private lateinit var publication: PublicationService
     private lateinit var results: AgentBotResultPublisher
     private lateinit var inbox: BotInboxProcessor
+    private var decisionSettings: SettingsRepository? = null
     private var clock = 1_000L
 
     /** 目标资源的当前内容。审核与应用都读它。 */
@@ -95,6 +105,7 @@ class ReviewBeforePublicationTest {
 
     @After
     fun tearDown() {
+        decisionSettings?.shutdown()
         db.close()
         dir.deleteRecursively()
     }
@@ -148,31 +159,71 @@ class ReviewBeforePublicationTest {
     }
 
     @Test
-    fun `write scoped result without artifact waits for the user`() = runTest {
-        val sessionId = sessions.createAgentSession("default")
-        val (task, run) = taskAndRun(sessionId)
+    fun `background decision survives replay and requeues the exact task with its answer`() = runTest {
+        val origin = sessions.createAgentSession("default")
+        val canonical = sessions.createAgentSession("default")
+        repo.ensureBinding("bot-1", canonical)
+        val (task, run) = taskAndRun(origin)
 
-        // 任务声明了文件范围却没有结构化候选，执行摘要不能冒充文件产物。
-        val outcome = applier.process(
-            task = task,
-            run = run,
-            payloadRef = rawClaim,
-            expectedBaseHash = "",
-            criteria = "只改错字",
-        )
+        val outcome = applier.process(task, run, rawClaim, "", "只改错字")
         assertEquals(ReviewDisposition.NEEDS_USER, outcome.disposition)
-
-        assertTrue("REWORK 不产生可发布事实", publishableFacts(task.taskId).isEmpty())
-        drainInbox(sessionId)
-
-        assertTrue("REWORK 不得产生任何对外消息", messages(sessionId).isEmpty())
-        assertTrue("REWORK 不得写发件箱", outbox().isEmpty())
-
-        val fact = reviewFact(task.taskId)
-        assertNotNull("审核结论要落成事实，否则没人知道为什么没发布", fact)
-        assertFalse(fact!!.publicationAllowed)
+        assertTrue("A decision is not a completed result", publishableFacts(task.taskId).isEmpty())
+        val event = repo.latestTaskEvent(task.taskId, run.runId, BotEventKind.REVIEW_READY)!!
+        val fact = ReviewDecision.decode(event.payloadRef)!!
+        assertFalse(fact.publicationAllowed)
         assertEquals(BotTaskStatus.NEEDS_USER, fact.finalState)
-        assertEquals(BotTaskStatus.NEEDS_USER, repo.getTask(task.taskId)?.status)
+
+        val settings = SettingsRepository(context, AuditLogger(db.auditLogDao())).also { decisionSettings = it }
+        settings.saveNotificationPolicy("always")
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        MuseNotificationManager(context).ensureChannels()
+        val publisherWithNotifications = AgentBotResultPublisher(context, publication, settings)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val target = MuseNotificationTarget.AgentDecision(origin, task.taskId)
+        val background = AgentBotBackgroundDriver(context, repo, inbox, publisherWithNotifications, settings)
+        background.tick()
+        assertEquals(1, manager.activeNotifications.count { it.tag == target.requestKey })
+        assertEquals(fact.userVisibleSummary, messages(origin).single().content)
+        assertFalse(messages(origin).single().content.contains(rawClaim))
+        assertTrue(messages(canonical).isEmpty())
+        assertTrue(repo.pendingEvents("bot-1").none { it.eventId == event.eventId })
+
+        // Replay after message commit but before acknowledgment must reuse the same message.
+        db.botEventDao().upsert(event)
+        AgentBotBackgroundDriver(context, repo, BotInboxProcessor(repo), publisherWithNotifications, settings).tick()
+        assertEquals(1, manager.activeNotifications.count { it.tag == target.requestKey })
+        assertEquals(1, messages(origin).size)
+        assertEquals(1, outbox().size)
+
+        val answer = "只检查文件，不要覆盖"
+        assertFalse(repo.continueWithDecision(task.taskId, canonical, run.runId, task.revision, answer))
+        assertFalse(repo.continueWithDecision(task.taskId, origin, "other-run", task.revision, answer))
+        assertTrue(repo.continueWithDecision(task.taskId, origin, run.runId, task.revision, answer))
+        assertFalse(repo.continueWithDecision(task.taskId, origin, run.runId, task.revision, "stale answer"))
+        background.tick()
+        clock += 3_600_000L
+        repo.pruneEvents(retentionMs = 1L)
+        assertEquals(answer, repo.latestUserDecision(task.taskId, task.revision))
+        assertEquals(null, repo.latestUserDecision(task.taskId, task.revision + 1))
+        assertEquals(BotTaskStatus.QUEUED, repo.getTask(task.taskId)?.status)
+    }
+
+    @Test
+    fun `decision delivery rejects both a wrong scope and a review that no longer blocks`() = runTest {
+        val origin = sessions.createAgentSession("default")
+        val canonical = sessions.createAgentSession("default")
+        val (task, run) = taskAndRun(origin)
+        applier.process(task, run, rawClaim, "", "只改错字")
+        val event = repo.latestTaskEvent(task.taskId, run.runId, BotEventKind.REVIEW_READY)!!
+
+        assertEquals(
+            AgentBotResultPublisher.Outcome.REFUSED,
+            results.dispatch(event.copy(originSessionId = canonical), "bot-1", canonical),
+        )
+        assertTrue(messages(canonical).isEmpty())
+        assertTrue(repo.continueWithDecision(task.taskId, origin, run.runId, task.revision, "继续"))
+        assertEquals(AgentBotResultPublisher.Outcome.REFUSED, results.dispatch(event, "bot-1", origin))
+        assertTrue(messages(origin).isEmpty())
     }
 
     @Test

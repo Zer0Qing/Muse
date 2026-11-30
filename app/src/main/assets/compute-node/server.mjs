@@ -32,6 +32,7 @@ const MAX_JOB_BUFFER_BYTES = 2 * 1024 * 1024;
 const MAX_OUTBOX_TAIL_CHARS = 16 * 1024;
 const DEFAULT_BROWSER_IDLE_MS = 5 * 60 * 1000;
 const MAX_BROWSER_FRAME_BYTES = 80 * 1024;
+const MAX_BROWSER_PROFILE_BYTES = 1024 * 1024;
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
 const CONTENT_TYPES = new Map([
@@ -71,6 +72,67 @@ function httpError(status, code, message) {
   error.status = status;
   error.code = code;
   return error;
+}
+
+function browserProfileKey(value) {
+  if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) {
+    throw httpError(400, 'INVALID_BROWSER_PROFILE', '私密浏览器凭据无效');
+  }
+  return Buffer.from(value, 'hex');
+}
+
+function browserProfileOrigin(value) {
+  try {
+    if (typeof value !== 'string') throw new TypeError('Expected a URL string');
+    const url = new URL(value);
+    if (url.protocol === 'https:' && !url.port && !url.username && !url.password) return url.origin;
+  } catch { /* Invalid URL. */ }
+  throw httpError(400, 'INVALID_BROWSER_PROFILE', '请输入使用标准端口的 HTTPS 网站地址');
+}
+
+function filterBrowserProfileState(state, origin) {
+  const host = new URL(origin).hostname;
+  return {
+    cookies: state.cookies.filter((cookie) =>
+      cookie.secure && cookie.domain === host && !cookie.partitionKey &&
+      (cookie.expires === -1 || cookie.expires > Date.now() / 1000)),
+    origins: state.origins.filter((entry) => entry.origin === origin),
+  };
+}
+
+function encodeBrowserProfile(state, key, origin) {
+  const body = Buffer.from(JSON.stringify(state), 'utf8');
+  try {
+    if (body.length > MAX_BROWSER_PROFILE_BYTES) {
+      throw httpError(413, 'BROWSER_PROFILE_TOO_LARGE', '登录状态超过保存大小限制');
+    }
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    cipher.setAAD(Buffer.from('muse-browser-profile-v1\0' + origin));
+    const encrypted = Buffer.concat([cipher.update(body), cipher.final()]);
+    return Buffer.concat([iv, cipher.getAuthTag(), encrypted]);
+  } finally {
+    body.fill(0);
+  }
+}
+
+function decodeBrowserProfile(bytes, key, origin) {
+  if (bytes.length <= 28 || bytes.length > MAX_BROWSER_PROFILE_BYTES + 28) {
+    throw httpError(409, 'BROWSER_PROFILE_INVALID', '登录状态损坏，请清除后重新登录');
+  }
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
+    decipher.setAAD(Buffer.from('muse-browser-profile-v1\0' + origin));
+    decipher.setAuthTag(bytes.subarray(12, 28));
+    const plain = Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]);
+    try {
+      return filterBrowserProfileState(JSON.parse(plain.toString('utf8')), origin);
+    } finally {
+      plain.fill(0);
+    }
+  } catch {
+    throw httpError(409, 'BROWSER_PROFILE_INVALID', '登录状态损坏，请清除后重新登录');
+  }
 }
 
 function isInside(root, target) {
@@ -303,6 +365,9 @@ class MuseNodeServer {
     this.workspaceDir = path.resolve(options.workspaceDir || path.join(this.homeDir, 'muse-workspace'));
     this.outboxDir = path.join(this.dataDir, 'outbox');
     this.watchersDir = path.join(this.dataDir, 'watchers');
+    this.browserProfilesDir = path.join(this.dataDir, 'browser-profiles');
+    // A node that accepts same-UID agent code is not an isolation boundary for browser credentials.
+    this.browserProfilesEnabled = options.browserProfilesEnabled ?? process.env.MUSE_NODE_BROWSER_PROFILES === '1';
     this.toolsDir = path.join(this.dataDir, 'tools');
     this.venvDir = path.join(this.dataDir, 'venv');
     this.port = options.port ?? DEFAULT_PORT;
@@ -324,6 +389,7 @@ class MuseNodeServer {
     this.watcherRunning = new Set();
     this.watcherConfigs = new Map();
     this.browserSessions = new Map();
+    this.browserProfileQueue = Promise.resolve();
     this.browser = null;
     this.playwrightModule = undefined;
     this.browserSweepTimer = null;
@@ -359,7 +425,14 @@ class MuseNodeServer {
       }
       if (this.packs.length === 0) this.packs = ['core'];
     }
-    await this.loadWatchers();
+    if (this.browserProfilesEnabled) {
+      await fsp.mkdir(this.browserProfilesDir, { recursive: true, mode: 0o700 });
+    } else {
+      if (await pathExists(this.browserProfilesDir)) {
+        throw new Error('A dedicated browser profile vault exists; use a separate node data directory for Agent execution');
+      }
+      await this.loadWatchers();
+    }
     this.browserSweepTimer = setInterval(() => {
       this.sweepIdleBrowserSessions().catch((error) => this.logger.warn('browser sweep failed: ' + error.message));
     }, Math.min(30000, Math.max(1000, Math.floor(this.browserIdleMs / 2))));
@@ -495,6 +568,9 @@ class MuseNodeServer {
         await this.handleHealth(req, res);
         return;
       }
+      if (this.browserProfilesEnabled && !url.pathname.startsWith('/browser/')) {
+        throw httpError(403, 'BROWSER_ONLY_NODE', '私密浏览器节点不运行 Agent 命令、文件工具或跟进脚本');
+      }
       if (method === 'POST' && url.pathname === '/exec') {
         await this.handleExecStart(req, res);
         return;
@@ -526,6 +602,14 @@ class MuseNodeServer {
       }
       if (method === 'POST' && url.pathname === '/browser/start') {
         await this.handleBrowserStart(req, res);
+        return;
+      }
+      if (method === 'POST' && url.pathname === '/browser/profiles/save') {
+        await this.handleBrowserProfileSave(req, res);
+        return;
+      }
+      if (method === 'POST' && url.pathname === '/browser/profiles/forget') {
+        await this.handleBrowserProfileForget(req, res);
         return;
       }
       sendError(res, 404, 'NOT_FOUND', '接口不存在');
@@ -561,6 +645,7 @@ class MuseNodeServer {
       packs,
       runningJobs,
       outboxCount,
+      browserProfilesEnabled: this.browserProfilesEnabled,
     });
   }
 
@@ -1210,21 +1295,166 @@ class MuseNodeServer {
     return this.browser;
   }
 
+  requireBrowserProfiles() {
+    if (!this.browserProfilesEnabled) {
+      throw httpError(403, 'BROWSER_PROFILE_NODE_REQUIRED', '请使用已启用私密浏览器的专用节点');
+    }
+  }
+
+  withBrowserProfileLock(action) {
+    const pending = this.browserProfileQueue.then(action);
+    this.browserProfileQueue = pending.catch(() => {});
+    return pending;
+  }
+
+  browserProfileRequest(payload) {
+    this.requireBrowserProfiles();
+    const origin = browserProfileOrigin(payload.url);
+    const key = browserProfileKey(payload.profileKey);
+    const id = crypto.createHmac('sha256', key).update('muse-browser-profile-v1\0' + origin).digest('hex');
+    return { origin, key, id, file: path.join(this.browserProfilesDir, id + '.bin') };
+  }
+
+  browserSessionAuthorized(session, access) {
+    if (!session.accessHash) return true;
+    if (typeof access !== 'string' || !/^[0-9a-f]{64}$/.test(access)) return false;
+    return crypto.timingSafeEqual(session.accessHash, crypto.createHash('sha256').update(access).digest());
+  }
+
+  async handleBrowserProfileSave(req, res) {
+    this.requireBrowserProfiles();
+    const payload = await readJsonBody(req, 4096);
+    const profile = this.browserProfileRequest(payload);
+    try {
+      await this.withBrowserProfileLock(async () => {
+        const session = this.browserSessions.get(payload.sid);
+        if (session?.profileId !== profile.id || !this.browserSessionAuthorized(session, req.headers['x-muse-browser-session'])) {
+          throw httpError(404, 'BROWSER_SESSION_NOT_FOUND', '找不到该私密会话');
+        }
+        if (browserProfileOrigin(session.page.url()) !== profile.origin) {
+          throw httpError(409, 'BROWSER_PROFILE_ORIGIN_MISMATCH', '请先返回要保存登录状态的网站');
+        }
+        const state = filterBrowserProfileState(await session.context.storageState(), profile.origin);
+        if (!state.cookies.length && !state.origins.some((entry) => entry.localStorage.length)) {
+          throw httpError(409, 'BROWSER_PROFILE_EMPTY', '该网站没有可保存的登录状态');
+        }
+        const bytes = encodeBrowserProfile(state, profile.key, profile.origin);
+        const temp = profile.file + '.' + crypto.randomUUID() + '.tmp';
+        try {
+          await fsp.writeFile(temp, bytes, { mode: 0o600, flag: 'wx' });
+          await fsp.rename(temp, profile.file);
+        } finally {
+          await fsp.rm(temp, { force: true });
+        }
+        sendJson(res, 200, { ok: true });
+      });
+    } finally {
+      profile.key.fill(0);
+    }
+  }
+
+  async handleBrowserProfileForget(req, res) {
+    this.requireBrowserProfiles();
+    const profile = this.browserProfileRequest(await readJsonBody(req, 4096));
+    try {
+      await this.withBrowserProfileLock(async () => {
+        for (const session of [...this.browserSessions.values()]) {
+          if (session.profileId === profile.id) await this.closeBrowserSession(session, 'profile_revoked');
+        }
+        await fsp.rm(profile.file, { force: true });
+        sendJson(res, 200, { ok: true });
+      });
+    } finally {
+      profile.key.fill(0);
+    }
+  }
+
+  async limitRestoredBrowserContext(context, origin) {
+    const matchesOrigin = (url) => {
+      try { return new URL(url).origin === origin; } catch { return false; }
+    };
+    await context.route('**/*', async (route) => {
+      if (!matchesOrigin(route.request().url())) return await route.abort();
+      try {
+        // Do not allow Playwright to follow redirects past the request interceptor.
+        const response = await route.fetch({ maxRedirects: 0, timeout: 30000 });
+        try {
+          // Playwright's interception callback can be skipped on redirected requests.
+          // Restored mode requires a canonical URL rather than delegating any redirect to Chromium.
+          if (response.status() >= 300 && response.status() < 400 && response.headers().location) {
+            return await route.abort();
+          }
+          await route.fulfill({ response });
+        } finally {
+          await response.dispose().catch(() => {});
+        }
+      } catch {
+        await route.abort().catch(() => {});
+      }
+    });
+    // A stored cookie is not port-bound; disallow WebSocket upgrades outside the site too.
+    await context.routeWebSocket('**/*', (socket) => {
+      const url = socket.url().replace(/^wss:/i, 'https:');
+      if (matchesOrigin(url)) socket.connectToServer();
+      else return socket.close();
+    });
+  }
+
   async handleBrowserStart(req, res) {
-    const payload = await readJsonBody(req);
+    const payload = await readJsonBody(req, 16 * 1024);
+    if (payload.profileMode !== undefined && payload.profileMode !== 'fresh' && payload.profileMode !== 'restore') {
+      throw httpError(400, 'INVALID_BROWSER_PROFILE', '私密浏览器模式无效');
+    }
+    if (payload.profileMode) {
+      const profile = this.browserProfileRequest(payload);
+      try {
+        const access = req.headers['x-muse-browser-session'];
+        const accessBytes = browserProfileKey(access);
+        accessBytes.fill(0);
+        profile.accessHash = crypto.createHash('sha256').update(access).digest();
+        await this.withBrowserProfileLock(async () => {
+          if (payload.profileMode === 'restore') {
+            const bytes = await fsp.readFile(profile.file).catch((error) => {
+              if (error.code !== 'ENOENT') throw error;
+              throw httpError(404, 'BROWSER_PROFILE_NOT_FOUND', '此网站在此手机上还没有保存登录状态');
+            });
+            profile.state = decodeBrowserProfile(bytes, profile.key, profile.origin);
+          }
+          await this.openBrowser(res, payload, profile);
+        });
+      } finally {
+        profile.key.fill(0);
+      }
+      return;
+    }
+    if (this.browserProfilesEnabled) {
+      throw httpError(403, 'PRIVATE_BROWSER_REQUIRED', '请通过手机的私密浏览器入口打开此节点');
+    }
+    await this.openBrowser(res, payload);
+  }
+
+  async openBrowser(res, payload, profile = null) {
     const url = typeof payload.url === 'string' && payload.url ? payload.url : 'about:blank';
     if (url !== 'about:blank' && !/^https?:\/\//i.test(url)) throw httpError(400, 'INVALID_URL', 'url 必须是 http/https 地址');
     const width = toInt(payload.width, 720, 240, 4096);
     const height = toInt(payload.height, 1280, 240, 4096);
     const browser = await this.ensureBrowser();
     const sid = crypto.randomUUID();
-    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
-    const page = await context.newPage();
+    const context = await browser.newContext({
+      viewport: { width, height }, deviceScaleFactor: 1,
+      ...(profile ? { acceptDownloads: false } : {}),
+      ...(profile?.state ? { storageState: profile.state, serviceWorkers: 'block' } : {}),
+    });
+    let page;
     try {
+      if (profile?.state) await this.limitRestoredBrowserContext(context, profile.origin);
+      page = await context.newPage();
       if (url !== 'about:blank') await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
     } catch (error) {
       await context.close().catch(() => {});
-      throw httpError(502, 'BROWSER_NAVIGATION_FAILED', '打开页面失败: ' + error.message);
+      throw httpError(502, 'BROWSER_NAVIGATION_FAILED', profile
+        ? '打开私密页面失败，保存的登录只能用于同一 HTTPS 网站'
+        : '打开页面失败: ' + error.message);
     }
     const session = {
       sid,
@@ -1237,9 +1467,15 @@ class MuseNodeServer {
       subscribers: new Set(),
       frameTimer: null,
       capturing: false,
+      profileId: profile?.id,
+      accessHash: profile?.accessHash,
+      restrictedOrigin: profile?.state ? profile.origin : null,
     };
     this.browserSessions.set(sid, session);
-    sendJson(res, 200, { ok: true, sid, url: page.url(), title: await page.title().catch(() => ''), width, height });
+    sendJson(res, 200, {
+      ok: true, sid, url: page.url(), title: await page.title().catch(() => ''), width, height,
+      browserProfilesEnabled: this.browserProfilesEnabled,
+    });
   }
 
   startFramePump(session) {
@@ -1308,6 +1544,9 @@ class MuseNodeServer {
     socket.on('data', parser);
     socket.on('close', () => {
       session.subscribers.delete(socket);
+      if (session.profileId && session.subscribers.size === 0) {
+        this.closeBrowserSession(session, 'private_session_closed').catch(() => {});
+      }
     });
     if (head && head.length) parser(head);
     await this.pushBrowserFrame(session).catch(() => {});
@@ -1330,6 +1569,9 @@ class MuseNodeServer {
     if (message.type === 'navigate') {
       const url = String(message.url || '');
       if (!/^https?:\/\//i.test(url) && url !== 'about:blank') throw new Error('navigate 地址不合法');
+      if (session.restrictedOrigin && browserProfileOrigin(url) !== session.restrictedOrigin) {
+        throw new Error('保存的登录只能用于同一 HTTPS 网站');
+      }
       await session.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
       return;
     }
@@ -1389,8 +1631,8 @@ class MuseNodeServer {
       return;
     }
 
-    let execMatch = /^\/exec\/([^/]+)$/.exec(url.pathname);
-    let browserMatch = /^\/browser\/([^/]+)$/.exec(url.pathname);
+    const execMatch = !this.browserProfilesEnabled && /^\/exec\/([^/]+)$/.exec(url.pathname);
+    const browserMatch = /^\/browser\/([^/]+)$/.exec(url.pathname);
     if (!execMatch && !browserMatch) {
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       socket.destroy();
@@ -1410,7 +1652,7 @@ class MuseNodeServer {
     } else {
       const sid = decodeURIComponent(browserMatch[1]);
       session = this.browserSessions.get(sid);
-      if (!session) {
+      if (!session || !this.browserSessionAuthorized(session, req.headers['x-muse-browser-session'])) {
         socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
         socket.destroy();
         return;

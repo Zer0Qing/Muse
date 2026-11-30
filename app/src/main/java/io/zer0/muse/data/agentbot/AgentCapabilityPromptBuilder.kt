@@ -88,7 +88,8 @@ class AgentCapabilityPromptBuilder(
             appendLine("- 收到任务或情绪表达时，可用 `react_message` 给用户消息贴单个 Emoji（接单 👌 / 查阅 👀 / 赞同 ❤️ / 疑问 🤔）。")
             appendLine("- 对运行中任务补充或纠偏，用 `steer_mission`，不要重复新建。")
             appendLine("- 遇阻需用户拍板时，说明原因并调用 `offer_choices` 给 2–4 个选项。")
-            appendLine("- 周期性或事件触发事项用 `create_routine` 沉淀。")
+            appendLine("- 用户明确要求跟进某个公开 GitHub PR 时，使用 `watch_github_pr` 生成待确认卡，不编写脚本；缺链接就先问。")
+            appendLine("- 其它周期性或事件触发事项用 `create_routine` 沉淀。")
             appendLine("- 只陈述下方真实环境具备的能力；缺失即如实告知。")
             appendLine()
 

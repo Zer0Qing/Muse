@@ -1084,10 +1084,11 @@ fun AgentWatcherConfirmCard(
             ?.let { runCatching { kotlinx.serialization.json.Json.parseToJsonElement(it).jsonObject }.getOrNull() }
         val target = json?.get("computeTarget")?.jsonPrimitive?.contentOrNull.orEmpty()
         val interval = json?.get("intervalMinutes")?.jsonPrimitive?.intOrNull
+        val kind = json?.get("scriptKind")?.jsonPrimitive?.contentOrNull.orEmpty()
         val script = json?.get("script")?.jsonPrimitive?.contentOrNull.orEmpty()
         val webhook = json?.get("webhookUrl")?.jsonPrimitive?.contentOrNull.orEmpty()
         val destination = runCatching { android.net.Uri.parse(webhook).host.orEmpty() }.getOrDefault("")
-        listOf(target, interval?.toString().orEmpty(), script, destination)
+        listOf(target, interval?.toString().orEmpty(), script, destination, kind)
     }
     var scriptExpanded by rememberSaveable(card.cardId) { mutableStateOf(false) }
     Surface(
@@ -1187,17 +1188,18 @@ private fun WatcherConfirmDetails(
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    val isGitHub = watcherDetails[4] == io.zer0.muse.data.agentbot.GitHubPullRequestWatcher.KIND
     val hasExternalWebhook = watcherDetails[0].equals("cloud", ignoreCase = true) && watcherDetails[3].isNotBlank()
     Text(
-        text = if (hasExternalWebhook) {
-            stringResource(R.string.agent_watcher_confirm_notification, watcherDetails[3])
-        } else {
-            stringResource(R.string.agent_watcher_confirm_notification_app)
+        text = when {
+            isGitHub -> stringResource(R.string.github_pr_watcher_confirmation)
+            hasExternalWebhook -> stringResource(R.string.agent_watcher_confirm_notification, watcherDetails[3])
+            else -> stringResource(R.string.agent_watcher_confirm_notification_app)
         },
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    if (watcherDetails[2].isNotBlank()) {
+    if (!isGitHub && watcherDetails[2].isNotBlank()) {
         MuseCapsuleButton(
             text = stringResource(
                 if (scriptExpanded) R.string.agent_watcher_confirm_hide_script else R.string.agent_watcher_confirm_show_script,
@@ -1215,11 +1217,13 @@ private fun WatcherConfirmDetails(
             )
         }
     }
-    Text(
-        text = stringResource(R.string.agent_watcher_confirm_hint),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    if (!isGitHub) {
+        Text(
+            text = stringResource(R.string.agent_watcher_confirm_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

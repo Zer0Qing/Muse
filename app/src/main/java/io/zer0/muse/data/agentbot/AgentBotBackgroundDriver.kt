@@ -25,12 +25,8 @@ import kotlinx.coroutines.launch
  * 只负责**已经审核通过的结果**：把 `TASK_PUBLICATION_READY` 发布成对话正文，
  * `TASK_FAILED` 补一条失败状态，并在应用不在前台时补一条通知。
  *
- * 执行结果（`TASK_RESULT_READY`）与审核事实（`REVIEW_READY`）只在这里确认消费，
- * 不对外发言 —— 正文必须先经过审核。
- *
- * 不推进任何需要模型的事（新输入、进度、审核）：那些要有前台回合才能跑，
- * 属于页面里的 [io.zer0.muse.ui.agentbot.AgentBotViewModel.runTurnOnce]。
- * 这里对它们返回"没处理"，事件原样留在队列里。
+ * 审核要求用户决定时，发布持久的待决定消息和回到原任务的通知；不重新调用模型。
+ * 原始执行结果不对外发言。其余事件交给对应的前台或调度流程。
  */
 class AgentBotBackgroundDriver(
     private val context: Context,
@@ -59,7 +55,7 @@ class AgentBotBackgroundDriver(
         job = null
     }
 
-    private suspend fun tick() {
+    internal suspend fun tick() {
         val bindings = repository.enabledBindings()
         if (bindings.isEmpty()) return
         for (binding in bindings) {
@@ -69,6 +65,7 @@ class AgentBotBackgroundDriver(
                     // 审核允许之后才存在的事实：正文来自审核结论。
                     BotEventKind.TASK_PUBLICATION_READY,
                     BotEventKind.TASK_FAILED,
+                    BotEventKind.REVIEW_READY,
                     -> when (
                         results.dispatch(
                             event = event,
@@ -80,7 +77,7 @@ class AgentBotBackgroundDriver(
                         // "被拒绝"也是有结论的处理结果，但用户不该收到一条
                         // 声称完成、实际没发的通知。
                         AgentBotResultPublisher.Outcome.PUBLISHED -> {
-                            landed = results.textOf(event)
+                            if (event.kind != BotEventKind.REVIEW_READY) landed = results.textOf(event)
                             true
                         }
                         AgentBotResultPublisher.Outcome.HANDLED,
@@ -88,10 +85,9 @@ class AgentBotBackgroundDriver(
                         -> true
                         AgentBotResultPublisher.Outcome.RETRY -> false
                     }
-                    // 执行结果等着审核、审核事实是内部判据：都不对外发言。
-                    // 但必须在这里确认消费，否则它们会一直排在收件箱里占配额。
+                    // 未审核运行输出和已持久化的用户决定只确认消费，不进入公共会话。
                     BotEventKind.TASK_RESULT_READY,
-                    BotEventKind.REVIEW_READY,
+                    BotEventKind.TASK_USER_DECISION,
                     -> true
                     // 其余事件交给前台回合：它们要么需要模型调用，要么只是进度心跳。
                     else -> false

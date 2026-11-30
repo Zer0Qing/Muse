@@ -358,6 +358,93 @@ class AgentWatcherEngineTest {
         assertEquals("", dao.getById(WATCHER_ID)?.lastError)
     }
 
+    @Test
+    fun `github pulls baseline quietly and retries the same scoped publication key after failure`() = runTest {
+        val dao = FakeWatcherDao()
+        var snapshot = "open|${"a".repeat(40)}|1|2|3|4"
+        val observer = RecordingAnnouncer()
+        val notifier = RecordingNotifier()
+        val keys = mutableListOf<String>()
+        val engine = AgentWatcherEngine(
+            dao = dao,
+            collector = object : WatcherOutputCollector {
+                override suspend fun collect(watcher: AgentWatcherEntity): String = snapshot
+            },
+            announcer = observer,
+            notifier = notifier,
+            clock = { 1_000L },
+            publishGitHubChange = { watcher, key, text ->
+                assertEquals("bot-1", watcher.botId)
+                assertEquals("session-1", watcher.originSessionId)
+                assertTrue(text.contains("https://github.com/org/repo/pull/17"))
+                keys += key
+                if (keys.size == 1) throw java.io.IOException("temporary delivery failure")
+                true
+            },
+        )
+        val created = requireNotNull(engine.createWatcher(
+            botId = "bot-1",
+            originSessionId = "session-1",
+            title = "GitHub PR",
+            instruction = "Read metadata",
+            script = "https://github.com/Org/Repo/pull/17/",
+            scriptKind = GitHubPullRequestWatcher.KIND,
+            intervalMinutes = 1,
+        ))
+        assertEquals(15, created.intervalMinutes)
+        assertEquals("https://github.com/org/repo/pull/17", created.script)
+        val duplicate = engine.createWatcher(
+            botId = "bot-1",
+            originSessionId = "session-1",
+            title = "Follow the same GitHub PR again",
+            instruction = "Track updates",
+            script = "https://github.com/org/repo/pull/17",
+            scriptKind = GitHubPullRequestWatcher.KIND,
+            intervalMinutes = 45,
+            watcherId = "second-card",
+        )
+        assertEquals(created, duplicate)
+        assertEquals(1, dao.getAll().size)
+        val step = created.intervalMinutes * 60_000L
+
+        assertTrue(engine.checkDue(at = 1_000L, githubOnly = true).single() is WatcherCheckOutcome.Baseline)
+        assertTrue(engine.checkDue(at = 1_000L + step, githubOnly = true).single() is WatcherCheckOutcome.Unchanged)
+        assertTrue(keys.isEmpty())
+
+        snapshot = "merged|${"b".repeat(40)}|2|2|5|4"
+        assertTrue(engine.checkDue(at = 1_000L + 2 * step, githubOnly = true).single() is WatcherCheckOutcome.Changed)
+        assertTrue(notifier.messages.isEmpty())
+        assertTrue(dao.getById(created.watcherId)?.lastError.orEmpty().startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX))
+
+        assertTrue(engine.checkDue(at = 1_000L + 2 * step + 1, githubOnly = true).isEmpty())
+        assertEquals(2, keys.size)
+        assertEquals(keys[0], keys[1])
+        assertEquals(1, notifier.messages.size)
+        assertEquals(0, observer.calls)
+        assertEquals("", dao.getById(created.watcherId)?.lastError)
+    }
+
+    @Test
+    fun `github watcher rejects remote destinations and unsupported targets`() = runTest {
+        val dao = FakeWatcherDao()
+        val engine = engine(dao, FakeCollector(), RecordingAnnouncer(), RecordingNotifier())
+        suspend fun create(url: String, target: String = "local", webhook: String = "") = engine.createWatcher(
+            botId = "bot-1",
+            originSessionId = "session-1",
+            title = "GitHub PR",
+            instruction = "Read metadata",
+            script = url,
+            scriptKind = GitHubPullRequestWatcher.KIND,
+            computeTarget = target,
+            webhookUrl = webhook,
+        )
+        val good = "https://github.com/org/repo/pull/17"
+        assertNull(create(good, target = "cloud"))
+        assertNull(create(good, webhook = "https://example.org"))
+        assertNull(create("https://git.example.org/org/repo/pull/17"))
+        assertTrue(dao.getAll().isEmpty())
+    }
+
     private fun engine(
         dao: FakeWatcherDao,
         collector: WatcherOutputCollector,

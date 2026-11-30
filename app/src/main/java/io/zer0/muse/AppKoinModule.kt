@@ -784,6 +784,10 @@ val appModule = module {
         io.zer0.muse.data.agentbot.MuseWatcherNotificationSink(androidContext())
     }
     single {
+        val publication = get<io.zer0.muse.data.agentbot.PublicationService>()
+        val bots = get<io.zer0.muse.data.agentbot.AgentBotRepository>()
+        val sessions = get<io.zer0.muse.data.session.SessionRepository>()
+        val settings = get<io.zer0.muse.data.SettingsRepository>()
         io.zer0.muse.data.agentbot.AgentWatcherEngine(
             dao = get(),
             collector = get(),
@@ -793,6 +797,24 @@ val appModule = module {
                 router = get(),
                 client = get(),
             ),
+            githubScheduleEnabled = { settings.scheduleWorkEnabledFlow.first() },
+            publishGitHubChange = publish@{ watcher, deliveryKey, text ->
+                val binding = bots.getBinding(watcher.botId) ?: return@publish false
+                val session = sessions.getSessionById(watcher.originSessionId) ?: return@publish false
+                if (!binding.enabled || session.deletedAt != null || !session.isAgentSession || session.assistantId != binding.assistantId) {
+                    return@publish false
+                }
+                val result = publication.publishIdempotent(
+                    publicationKey = "github-pr:${watcher.botId}:${watcher.originSessionId}:${watcher.watcherId}:$deliveryKey",
+                    scope = io.zer0.muse.data.agentbot.PublicationService.PublicationScope(
+                        botId = watcher.botId,
+                        originSessionId = watcher.originSessionId,
+                    ),
+                    content = io.zer0.muse.data.agentbot.PublicationService.PublishedContent(text = text),
+                )
+                check(result.allCommitted) { "GitHub PR change has not been delivered" }
+                result.created
+            },
         ).also { it.start(get<CoroutineScope>()) }
     }
 
@@ -985,6 +1007,7 @@ val appModule = module {
         io.zer0.muse.data.agentbot.AgentBotResultPublisher(
             context = androidContext(),
             publication = get(),
+            settings = get(),
         )
     }
     // 后台收件箱消费者：页面不可见时也把结果发出去，并在后台时补一条通知。

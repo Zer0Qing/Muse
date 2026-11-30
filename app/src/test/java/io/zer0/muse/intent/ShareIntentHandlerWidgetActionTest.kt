@@ -1,6 +1,12 @@
 package io.zer0.muse.intent
 
+import android.app.Application
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
+import io.zer0.muse.notification.MuseNotificationTarget
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,7 +22,7 @@ import org.robolectric.annotation.Config
  * 所以这里把解析层钉住:新建会话必须带上小组件传来的助手 id。
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [33], application = Application::class)
 class ShareIntentHandlerWidgetActionTest {
 
     private fun intent(action: String, extras: Map<String, String> = emptyMap()): Intent = Intent().apply {
@@ -118,5 +124,21 @@ class ShareIntentHandlerWidgetActionTest {
     @Test
     fun `unknown widget action is ignored`() {
         assertNull(ShareIntentHandler.parseWidgetAction(intent("something_else")))
+    }
+
+    @Test
+    fun `decision notification carries the exact origin and task without resuming it`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val handler = ShareIntentHandler(context)
+        val target = MuseNotificationTarget.AgentDecision("session-9", "task-19")
+        assertEquals(
+            ShareIntentHandler.ShareResult.OpenSession("session-9", agentDecisionTaskId = "task-19"),
+            handler.handle(Intent(Intent.ACTION_VIEW, target.deepLink)),
+        )
+        val invalid = Uri.parse("muse://session/session-9?agentDecisionTaskId=illegal%2Ftask")
+        assertEquals(
+            ShareIntentHandler.ShareResult.OpenSession("session-9"),
+            handler.handle(Intent(Intent.ACTION_VIEW, invalid)),
+        )
     }
 }

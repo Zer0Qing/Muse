@@ -93,7 +93,7 @@ class ComputeNodeManager(
             if (!wasOnlineInSession) {
                 mutableEvents.emit(ComputeNodeEvent.Online(node.nodeId, health))
             }
-            pullOutboxQuietly(node.nodeId)
+            if (!health.browserProfilesEnabled) pullOutboxQuietly(node.nodeId)
             ComputeNodeStatus.ONLINE
         } catch (e: CancellationException) {
             throw e

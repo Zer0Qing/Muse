@@ -293,10 +293,11 @@ private fun ClassicHomeScreen(
     LaunchedEffect(Unit) {
         if (!initialPageSynced) {
             val savedPage = runCatching { settings.defaultHomePageFlow.first() }.getOrDefault(0).coerceIn(0, 2)
-            if (savedPage != pagerState.currentPage) {
-                pagerState.scrollToPage(savedPage)
+            // A notification may have selected a precise Agent session while settings loaded.
+            if (!initialPageSynced && viewModel.pendingHomeTab.value == null) {
+                if (savedPage != pagerState.currentPage) pagerState.scrollToPage(savedPage)
+                initialPageSynced = true
             }
-            initialPageSynced = true
         }
     }
     // 01①: 更多菜单触发任务列表的编辑/新建文件夹，ChatListScreen 消费后回执清零。
@@ -321,6 +322,7 @@ private fun ClassicHomeScreen(
     val widthClass = rememberWindowWidthClass()
     val isWideTasks = widthClass == WindowWidthClass.Expanded
     val pendingHomeTab by viewModel.pendingHomeTab.collectAsStateWithLifecycle()
+    val pendingAgentDecision by viewModel.pendingAgentDecision.collectAsStateWithLifecycle()
     LaunchedEffect(pendingHomeTab) {
         val target = pendingHomeTab ?: return@LaunchedEffect
         pagerState.scrollToPage(target.coerceIn(0, 2))
@@ -335,7 +337,9 @@ private fun ClassicHomeScreen(
     // v1.104: 用 settledPage 替代 currentPage,只在 ViewPager 完全停稳后触发,
     // 避免从 page 0→2 滑过 page 1 中间态时误触发 setAgentMode(会重载消息、停 TTS/ASR)
     LaunchedEffect(pagerState.settledPage) {
-        viewModel.setAgentMode(pagerState.settledPage == 1)
+        if (viewModel.pendingHomeTab.value == null) {
+            viewModel.setAgentMode(pagerState.settledPage == 1)
+        }
     }
 
     // v1.0.16: 新建任务/新会话统一入口 — 被 tab 下方卡片和右下角悬浮胶囊复用
@@ -837,11 +841,16 @@ private fun ClassicHomeScreen(
                             // Tab 1 "Agent": 长效日常聊天搭子
                             1 -> {
                                 if (io.zer0.muse.feature.FeatureFlags.AGENT_BOT && botViewModel != null) {
-                                    LaunchedEffect(state.currentAssistant?.id) {
+                                    LaunchedEffect(state.currentAssistant?.id, state.agentSessionId, pendingAgentDecision) {
                                         botViewModel.bind(
                                             botId = state.currentAssistant?.id ?: "default",
                                             originSessionId = state.agentSessionId.orEmpty(),
                                         )
+                                        val target = pendingAgentDecision
+                                        if (target != null && target.sessionId == state.agentSessionId) {
+                                            botViewModel.openDecisionTaskDetails(target.taskId, expectedSessionId = target.sessionId)
+                                            viewModel.consumePendingAgentDecision(target)
+                                        }
                                     }
                                     io.zer0.muse.ui.agentbot.AgentBotScreen(
                                         viewModel = botViewModel,

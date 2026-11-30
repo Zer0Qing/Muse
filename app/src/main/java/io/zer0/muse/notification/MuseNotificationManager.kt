@@ -199,6 +199,38 @@ class MuseNotificationManager(private val context: Context) {
             }
     }
 
+    /** A task decision is a prompt, not a completion. Never expose its contents on the lock screen. */
+    fun notifyAgentDecision(
+        policy: String,
+        target: MuseNotificationTarget.AgentDecision,
+        title: String,
+        text: String,
+    ) {
+        if (policy == "never") return
+        val unlocked = context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked != true
+        val interactive = context.getSystemService(android.os.PowerManager::class.java)?.isInteractive != false
+        if (policy != "always" && unlocked && interactive && isAppInForeground()) return
+        val notif = NotificationCompat.Builder(context, CHANNEL_CHAT_COMPLETED)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(buildMainActivityPendingIntent(target))
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .build()
+        resultOf { nm.notify(target.requestKey, NOTIF_ID_CHAT_PENDING_APPROVAL, notif) }
+            .onError { msg, t ->
+                Logger.w(TAG, "notifyAgentDecision failed: $msg")
+                if (t is SecurityException) NotificationPermissionBus.needed.value = true
+            }
+    }
+
+    fun cancelAgentDecision(target: MuseNotificationTarget.AgentDecision) {
+        resultOf { nm.cancel(target.requestKey, NOTIF_ID_CHAT_PENDING_APPROVAL) }
+            .onError { msg, _ -> Logger.w(TAG, "cancelAgentDecision failed: $msg") }
+    }
+
     /**
      * v0.32: 带策略的"回复完成"通知。
      *
@@ -622,8 +654,8 @@ class MuseNotificationManager(private val context: Context) {
             nm.cancel(NOTIF_ID_AUTO_BACKUP)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 nm.activeNotifications
-                    .filter { isMuseProactiveNotificationId(it.id) }
-                    .forEach { nm.cancel(it.id) }
+                    .filter { isMuseProactiveNotificationId(it.id) || it.tag?.startsWith("agent-decision:") == true }
+                    .forEach { nm.cancel(it.tag, it.id) }
             }
         }.onError { msg, _ -> Logger.w(TAG, "cancelAll failed: $msg") }
     }

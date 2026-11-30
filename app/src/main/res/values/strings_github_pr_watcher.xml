@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="github_pr_watcher_confirmation">只读取此公开 PR 的状态、最新提交和变更数量。首次建立基线；之后有变化才回到本对话，不运行脚本，不上传令牌。</string>
+    <string name="github_pr_watcher_next_check">预计下次检查：%1$s</string>
+</resources>

@@ -296,6 +296,47 @@ class AgentBotRepository(
         updatedResult
     }
 
+    /** Store the user's instruction and requeue the exact blocked run in one transaction. */
+    suspend fun continueWithDecision(
+        taskId: String,
+        originSessionId: String,
+        expectedRunId: String,
+        expectedRevision: Int,
+        instruction: String,
+    ): Boolean = writeLock.withLock {
+        val operation: suspend () -> Boolean = operation@{
+            val task = taskDao.getById(taskId) ?: return@operation false
+            val latest = runDao.listByTask(taskId).maxByOrNull { it.attempt } ?: return@operation false
+            if (task.originSessionId != originSessionId ||
+                latest.runId != expectedRunId || latest.taskRevision != expectedRevision || task.revision != expectedRevision
+            ) return@operation false
+            val next = BotTaskStatusMachine.next(task.status, BotTaskStatusMachine.Event.USER_CONFIRMED_CONTINUE)
+                ?: return@operation false
+            val detail = instruction.trim().take(2_000)
+            appendEventLocked(
+                botId = task.botId,
+                originSessionId = task.originSessionId,
+                taskId = task.taskId,
+                runId = "",
+                kind = BotEventKind.TASK_USER_DECISION,
+                dedupeKey = "task-decision:$taskId:$expectedRunId:$expectedRevision",
+                payloadRef = detail,
+            )
+            val updated = task.copy(status = next, updatedAt = now())
+            taskDao.upsert(updated)
+            settleRoutineTask(task, next, updated.updatedAt)
+            refreshActiveCount()
+            true
+        }
+        val db = database
+        if (db == null) operation() else db.withTransaction { operation() }
+    }
+
+    suspend fun latestUserDecision(taskId: String, expectedRevision: Int): String? =
+        eventDao.latestOfKind(taskId, "", BotEventKind.TASK_USER_DECISION)
+            ?.takeIf { it.dedupeKey.substringAfterLast(':').toIntOrNull() == expectedRevision }
+            ?.payloadRef?.takeIf(String::isNotBlank)
+
     suspend fun claimAndOpenRun(taskId: String): Pair<BotTaskEntity, TaskRunEntity>? = writeLock.withLock {
         var claimed: Pair<BotTaskEntity, TaskRunEntity>? = null
         val operation: suspend () -> Unit = operation@{

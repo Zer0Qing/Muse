@@ -1129,6 +1129,7 @@ class AgentStreamCoordinator(
             TOOL_OFFER_CHOICES -> appendChoiceOffer(args, actions)
             TOOL_CREATE_ROUTINE -> appendRoutine(args, actions)
             TOOL_CREATE_WATCHER -> appendWatcher(args, actions)
+            TOOL_WATCH_GITHUB_PR -> appendGitHubPrWatcher(args, actions)
             TOOL_UPSERT_GOAL -> appendGoal(args, actions)
             TOOL_UPDATE_GOAL_MILESTONE -> appendGoalMilestone(args, actions)
             ForegroundCoordinator.TOOL_SAY -> args?.str("text").orEmpty().trim()
@@ -1241,6 +1242,19 @@ class AgentStreamCoordinator(
             },
             intervalMinutes = interval,
             webhookUrl = args?.str("webhook_url").orEmpty().trim(),
+        )
+    }
+
+    private fun appendGitHubPrWatcher(args: JsonObject?, actions: ParsedActionsAccumulator) {
+        val target = GitHubPullRequestWatcher.parseTarget(args?.str("url").orEmpty()) ?: return
+        val interval = (args?.str("interval_minutes")?.toIntOrNull() ?: AgentWatcherEngine.DEFAULT_INTERVAL_MINUTES)
+            .coerceIn(GitHubPullRequestWatcher.MIN_INTERVAL_MINUTES, AgentWatcherEngine.MAX_INTERVAL_MINUTES)
+        actions.watchers += WatcherCreation(
+            title = "GitHub PR: ${target.label}",
+            instruction = target.webUrl,
+            script = target.webUrl,
+            scriptKind = GitHubPullRequestWatcher.KIND,
+            intervalMinutes = interval,
         )
     }
 
@@ -1388,6 +1402,7 @@ class AgentStreamCoordinator(
         const val TOOL_OFFER_CHOICES = "offer_choices"
         const val TOOL_CREATE_ROUTINE = "create_routine"
         const val TOOL_CREATE_WATCHER = "create_watcher"
+        const val TOOL_WATCH_GITHUB_PR = "watch_github_pr"
         const val TOOL_UPSERT_GOAL = "upsert_goal"
         const val TOOL_UPDATE_GOAL_MILESTONE = "update_goal_milestone"
 
@@ -1398,6 +1413,7 @@ class AgentStreamCoordinator(
             TOOL_OFFER_CHOICES,
             TOOL_CREATE_ROUTINE,
             TOOL_CREATE_WATCHER,
+            TOOL_WATCH_GITHUB_PR,
             TOOL_UPSERT_GOAL,
             TOOL_UPDATE_GOAL_MILESTONE,
             ForegroundCoordinator.TOOL_DISPATCH,
@@ -1657,7 +1673,7 @@ class AgentStreamCoordinator(
             ),
             ToolDefinition(
                 name = TOOL_CREATE_WATCHER,
-                description = "创建一个持续跟进项（Watcher）：按固定周期运行采集脚本，内容有变化才通知用户。",
+                description = "创建一个持续跟进项（Watcher）：按固定周期运行采集脚本，内容有变化才通知用户。跟进公开 GitHub PR 请改用 watch_github_pr，不要编写脚本。",
                 parametersJsonSchema = buildJsonObject {
                     put("type", "object")
                     put(
@@ -1736,6 +1752,31 @@ class AgentStreamCoordinator(
                             add(JsonPrimitive("script"))
                         },
                     )
+                }.toString(),
+            ),
+            ToolDefinition(
+                name = TOOL_WATCH_GITHUB_PR,
+                description = "仅在用户明确要求跟进公开 GitHub PR 时，拟一条待批准的只读跟进项。" +
+                    "必须使用用户指定的 PR URL，不猜测。首次只建立基线，后续状态或提交变化才回原对话。" +
+                    "由 Android 本机调度，不需令牌、脚本、云电脑或模型采集。不支持私有仓库。",
+                parametersJsonSchema = buildJsonObject {
+                    put("type", "object")
+                    put(
+                        "properties",
+                        buildJsonObject {
+                            put("url", buildJsonObject {
+                                put("type", "string")
+                                put("description", "公开 PR 链接：https://github.com/owner/repo/pull/123")
+                            })
+                            put("interval_minutes", buildJsonObject {
+                                put("type", "integer")
+                                put("minimum", GitHubPullRequestWatcher.MIN_INTERVAL_MINUTES)
+                                put("maximum", AgentWatcherEngine.MAX_INTERVAL_MINUTES)
+                                put("description", "轮询间隔（分钟），默认 30")
+                            })
+                        },
+                    )
+                    put("required", buildJsonArray { add(JsonPrimitive("url")) })
                 }.toString(),
             ),
             ToolDefinition(

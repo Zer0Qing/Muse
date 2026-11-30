@@ -438,7 +438,7 @@ class BotTaskScheduler(
         job.start()
     }
 
-    private fun buildRunnerParams(
+    private suspend fun buildRunnerParams(
         task: BotTaskEntity,
         run: TaskRunEntity,
         launchConfig: LaunchConfiguration,
@@ -449,7 +449,13 @@ class BotTaskScheduler(
         val assistant = launchConfig.assistant
         return SubagentRunner.Params(
             task = task.goal,
-            contextText = buildContext(task),
+            contextText = buildString {
+                append(buildContext(task))
+                repository.latestUserDecision(task.taskId, run.taskRevision)?.let { decision ->
+                    append("\n\nLatest instruction explicitly supplied by the user when continuing this task:\n")
+                    append(decision)
+                }
+            },
             targetPaths = parsePaths(task.resourceScope),
             access = "full",
             maxToolCalls = 16,

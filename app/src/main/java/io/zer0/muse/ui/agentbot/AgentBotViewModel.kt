@@ -372,7 +372,7 @@ class AgentBotViewModel(
     // ── 远程浏览器观战（W1-T7）────────────────────────────────────
     private val remoteBrowserFallback = MutableStateFlow<RemoteBrowserLiveState?>(null)
     private val remoteBrowserController by lazy {
-        museNodeClientRef?.let { RemoteBrowserLiveController(it, viewModelScope) }
+        museNodeClientRef?.let { RemoteBrowserLiveController(it, viewModelScope, appContext) }
     }
     val remoteBrowser: StateFlow<RemoteBrowserLiveState?> by lazy {
         remoteBrowserController?.state ?: remoteBrowserFallback
@@ -1242,6 +1242,18 @@ class AgentBotViewModel(
         remoteBrowserController?.setTakeover(takeover)
     }
 
+    fun openPrivateRemoteBrowser(url: String, restore: Boolean) {
+        remoteBrowserController?.openPrivate(url, restore)
+    }
+
+    fun saveRemoteBrowserProfile() {
+        remoteBrowserController?.saveProfile()
+    }
+
+    fun forgetRemoteBrowserProfile(url: String) {
+        remoteBrowserController?.forgetProfile(url)
+    }
+
     private fun isComputeNodeOnline(node: RemoteComputeNodeEntity): Boolean {
         val snapshotStatus = computeNodeSnapshots.value[node.nodeId]?.status
         return snapshotStatus == ComputeNodeStatus.ONLINE ||
@@ -1783,6 +1795,7 @@ class AgentBotViewModel(
             composerDraftGeneration += 1L
             pendingComposerSubmission = null
             pendingRefineTarget = null
+            _taskDetails.value = null
             ui.setSending(false)
             ui.setError(null)
             activeForegroundTurnIdentity = null
@@ -3116,9 +3129,9 @@ class AgentBotViewModel(
                 BotEventKind.USER_INPUT_RECEIVED -> true
                 BotEventKind.TASK_ACCEPTED -> true
                 BotEventKind.TASK_PROGRESSED -> true
-                // 后台审核完成或需要用户拍板时，优先回传给主助手消化并用人设/卡片自然回复；失败再回退静态摘要
+                // 后台审核完成时优先由主助手用人设/卡片自然转述；失败再回退静态摘要
                 BotEventKind.TASK_PUBLICATION_READY -> {
-                    relayBackgroundDecisionToAssistant(event, botId, sessionId, needsDecision = false)
+                    relayBackgroundResultToAssistant(event, botId, sessionId)
                         ?: publishResult(event, botId, sessionId)
                 }
                 BotEventKind.TASK_RESULT_READY,
@@ -3129,15 +3142,9 @@ class AgentBotViewModel(
                     }
                     publishResult(event, botId, sessionId)
                 }
-                // 审核结论为 NEEDS_USER 时主动唤醒主助手向用户发问，其余仅更新看板
-                BotEventKind.REVIEW_READY -> {
-                    val decision = ReviewDecision.decode(event.payloadRef)
-                    if (decision?.disposition == io.zer0.muse.data.agentbot.ReviewDisposition.NEEDS_USER) {
-                        relayBackgroundDecisionToAssistant(event, botId, sessionId, needsDecision = true) ?: true
-                    } else {
-                        true
-                    }
-                }
+                // Both front and back publish the same durable, scoped decision request.
+                BotEventKind.REVIEW_READY -> results.publish(event, botId, sessionId)
+                BotEventKind.TASK_USER_DECISION -> true
                 // 未识别的类型同样保留：宁可堆积也不静默丢弃。
                 else -> false
             }
@@ -3154,7 +3161,7 @@ class AgentBotViewModel(
      * 把当前主对话里由 @队友 派出的后台结果接回主总管。
      *
      * 只处理 originSessionId 等于当前会话的队友任务，避免把队友在其他会话里的任务串到本对话；
-     * 事件仍走 [relayBackgroundDecisionToAssistant] 的统一转述链路，因此页面可见时由主助手消化，
+     * 事件仍走 [relayBackgroundResultToAssistant] 的统一转述链路，因此页面可见时由主助手消化，
      * 页面不可见时后台驱动器直接发布，二者不会重复消费同一条事件。
      */
     private suspend fun relayDelegatedTaskResults(mainBotId: String, sessionId: String) {
@@ -3174,19 +3181,14 @@ class AgentBotViewModel(
                 when {
                     event.taskId !in delegatedTaskIds -> false
                     event.kind == BotEventKind.TASK_PUBLICATION_READY -> {
-                        val relayed = relayBackgroundDecisionToAssistant(
-                            event = event,
-                            botId = mainBotId,
-                            sessionId = sessionId,
-                            needsDecision = false,
-                        )
+                        val relayed = relayBackgroundResultToAssistant(event, mainBotId, sessionId)
                         if (relayed == null) {
                             results.publish(event, fallbackBotId = mainBotId, fallbackSessionId = sessionId)
                         } else {
                             relayed
                         }
                     }
-                    event.kind == BotEventKind.TASK_FAILED ->
+                    event.kind == BotEventKind.TASK_FAILED || event.kind == BotEventKind.REVIEW_READY ->
                         results.publish(event, fallbackBotId = mainBotId, fallbackSessionId = sessionId)
                     else -> false
                 }
@@ -3195,15 +3197,14 @@ class AgentBotViewModel(
     }
 
     /**
-     * 将后台任务完成或「需要用户决定」的事实回传给主助手，让主助手带着人设与卡片/产物展示能力自然回复用户。
+     * 将后台任务完成的事实回传给主助手，让主助手带着人设与卡片/产物展示能力自然回复用户。
      *
      * @return true 表示主助手已完成转述可消费该事件；false 表示前台正忙暂缓；null 表示走静态兜底。
      */
-    private suspend fun relayBackgroundDecisionToAssistant(
+    private suspend fun relayBackgroundResultToAssistant(
         event: io.zer0.muse.data.agentbot.BotEventEntity,
         botId: String,
         sessionId: String,
-        needsDecision: Boolean,
     ): Boolean? {
         val streamingEngine = streamCoordinator
         if (streamingEngine == null || botId != currentBotId || sessionId != currentSessionId) return null
@@ -3219,13 +3220,7 @@ class AgentBotViewModel(
             appendLine(
                 appString(
                     R.string.agent_voice_relay_status,
-                    appString(
-                        if (needsDecision) {
-                            R.string.agent_voice_relay_status_needs_decision
-                        } else {
-                            R.string.agent_voice_relay_status_done
-                        },
-                    ),
+                    appString(R.string.agent_voice_relay_status_done),
                 ),
             )
             if (decision.userVisibleSummary.isNotBlank()) {
@@ -3247,11 +3242,7 @@ class AgentBotViewModel(
                     ),
                 )
             }
-            if (needsDecision) {
-                appendLine(appString(R.string.agent_voice_relay_decision_hint))
-            } else {
-                appendLine(appString(R.string.agent_voice_relay_result_hint))
-            }
+            appendLine(appString(R.string.agent_voice_relay_result_hint))
         }
         val history = buildRecentHistory()
         val identity = io.zer0.muse.data.agentbot.AgentTurnIdentity(
@@ -4009,22 +4000,36 @@ class AgentBotViewModel(
      * 用户在 NEEDS_USER（需要你决定）详情中手动补充决定或修改要求后继续执行。
      */
     fun resolveNeedsDecision(taskId: String, instruction: String) {
+        val details = _taskDetails.value?.takeIf { it.taskId == taskId } ?: return
+        val originSession = currentSessionId
         viewModelScope.launch {
             try {
-                val cleaned = instruction.trim()
-                if (cleaned.isNotBlank()) {
-                    scheduler.steerTask(taskId, cleaned)
-                }
-                if (repository.transition(taskId, BotTaskStatusMachine.Event.USER_CONFIRMED_CONTINUE) != null) {
-                    scheduler.tick()
+                val queued = repository.continueWithDecision(
+                    taskId = details.taskId,
+                    originSessionId = originSession,
+                    expectedRunId = details.decisionRunId,
+                    expectedRevision = details.taskRevision,
+                    instruction = instruction,
+                )
+                if (queued) {
+                    clearDecisionNotification(originSession, taskId)
+                    scheduler.requestImmediateTick()
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: java.io.IOException) {
                 Logger.w("AgentBotVM", "提交任务决定并继续失败: ${itMessage(e)}", e)
             }
-            _taskDetails.value = null
+            _taskDetails.compareAndSet(details, null)
             refreshBoard()
+        }
+    }
+
+    private fun clearDecisionNotification(originSessionId: String, taskId: String) {
+        appContext?.let { context ->
+            io.zer0.muse.notification.MuseNotificationManager(context).cancelAgentDecision(
+                io.zer0.muse.notification.MuseNotificationTarget.AgentDecision(originSessionId, taskId),
+            )
         }
     }
 
@@ -4042,8 +4047,10 @@ class AgentBotViewModel(
     fun continueTask(taskId: String) {
         viewModelScope.launch {
             try {
-                if (repository.transition(taskId, BotTaskStatusMachine.Event.USER_CONFIRMED_CONTINUE) != null) {
-                    scheduler.tick()
+                val queued = repository.transition(taskId, BotTaskStatusMachine.Event.USER_CONFIRMED_CONTINUE)
+                if (queued != null) {
+                    clearDecisionNotification(queued.originSessionId, taskId)
+                    scheduler.requestImmediateTick()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -4086,10 +4093,19 @@ class AgentBotViewModel(
         }
     }
 
-    fun openTaskDetails(taskId: String) {
+    fun openTaskDetails(taskId: String) = openTaskDetailsScoped(taskId, expectedSessionId = null)
+
+    fun openDecisionTaskDetails(taskId: String, expectedSessionId: String) =
+        openTaskDetailsScoped(taskId, expectedSessionId)
+
+    private fun openTaskDetailsScoped(taskId: String, expectedSessionId: String?) {
+        val observedScope = scopeGeneration
         viewModelScope.launch {
             val details = runCatching {
                 val task = repository.getTask(taskId) ?: return@runCatching null
+                if (expectedSessionId != null &&
+                    (task.originSessionId != expectedSessionId || task.status != BotTaskStatus.NEEDS_USER)
+                ) return@runCatching null
                 val run = repository.listRuns(taskId).maxByOrNull { it.attempt }
                 val fact = run?.let {
                     repository.latestTaskEvent(taskId, it.runId, BotEventKind.REVIEW_READY)
@@ -4099,6 +4115,8 @@ class AgentBotViewModel(
                     goal = task.goal,
                     acceptanceCriteria = task.acceptanceCriteria,
                     status = task.status,
+                    decisionRunId = run?.runId.orEmpty(),
+                    taskRevision = task.revision,
                     summary = fact?.userVisibleSummary.orEmpty(),
                     findings = fact?.unverifiedItems.orEmpty(),
                     sideEffects = fact?.sideEffects.orEmpty(),
@@ -4107,7 +4125,9 @@ class AgentBotViewModel(
             }.onFailure {
                 Logger.w("AgentBotVM", "读取任务详情失败: ${it.message}", it)
             }.getOrNull()
-            _taskDetails.value = details
+            if (scopeGeneration == observedScope && (expectedSessionId == null || currentSessionId == expectedSessionId)) {
+                _taskDetails.value = details
+            }
         }
     }
 

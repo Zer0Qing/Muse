@@ -41,6 +41,7 @@ class ShareIntentHandler(private val context: Context) {
         data class OpenSession(
             val sessionId: String,
             val proactiveOutcomeId: String? = null,
+            val agentDecisionTaskId: String? = null,
         ) : ShareResult()
 
         /**
@@ -170,7 +171,10 @@ class ShareIntentHandler(private val context: Context) {
                     val outcomeId =
                         uri.getQueryParameter("proactiveOutcomeId")
                             ?.takeIf { SESSION_ID_REGEX.matches(it) }
-                    ShareResult.OpenSession(id, outcomeId)
+                    val decisionTaskId =
+                        uri.getQueryParameter("agentDecisionTaskId")
+                            ?.takeIf { SESSION_ID_REGEX.matches(it) }
+                    ShareResult.OpenSession(id, outcomeId, decisionTaskId)
                 } else {
                     if (id != null) Logger.w(TAG, "Deep link sessionId 格式非法,已忽略: $id")
                     ShareResult.None

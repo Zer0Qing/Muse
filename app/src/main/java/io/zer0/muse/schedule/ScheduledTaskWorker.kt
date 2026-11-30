@@ -49,6 +49,10 @@ class ScheduledTaskWorker(
             Logger.i(TAG, "后台调度总控已关闭,跳过本次执行")
             return Result.success()
         }
+        // The GitHub watcher is a bounded read-only fetch, safe to tick when Android
+        // wakes this process. The watcher claim serializes it with the foreground loop.
+        resultOf { koin.get<io.zer0.muse.data.agentbot.AgentWatcherEngine>().checkDue(githubOnly = true) }
+            .onError { msg, t -> Logger.w(TAG, "GitHub PR watcher tick failed: ${t?.message ?: msg}") }
         val runner = resultOf { koin.get<ScheduledTaskRunner>() }.getOrNull()
         if (runner == null) {
             Logger.w(TAG, "ScheduledTaskRunner 解析失败,跳过本次 Worker 执行")

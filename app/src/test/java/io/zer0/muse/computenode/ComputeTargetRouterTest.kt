@@ -78,6 +78,26 @@ class ComputeTargetRouterTest {
     }
 
     @Test
+    fun dedicatedBrowserNodeIsNeverSelectedOrAdvertisedForAgentTools() = runBlocking {
+        val browser = node("private", isDefault = true)
+        val shell = node("shell")
+        val snapshots = mapOf(
+            "private" to ComputeNodeSnapshot(
+                "private",
+                ComputeNodeStatus.ONLINE,
+                NodeHealth(browserProfilesEnabled = true),
+            ),
+        )
+        val router = ComputeTargetRouter(nodeProvider = { listOf(browser, shell) }, snapshotProvider = { snapshots })
+        assertEquals(ComputeTarget.RemoteNode("shell"), router.resolve("cloud", TaskCategory.BROWSER))
+        assertEquals(listOf("shell"), router.summaries().map { it.name })
+        val explicitError = runCatching { router.nodeFor(ComputeTarget.RemoteNode("private")) }.exceptionOrNull()
+        assertEquals(MuseNodeError.NODE_NOT_CONFIGURED, (explicitError as? MuseNodeException)?.error)
+        val browserOnly = ComputeTargetRouter(nodeProvider = { listOf(browser) }, snapshotProvider = { snapshots })
+        assertEquals(ComputeTarget.LocalProot, browserOnly.resolve("auto", TaskCategory.PYTHON))
+    }
+
+    @Test
     fun summariesOnlyContainOnlineNodesWithHealth() = runBlocking {
         val health = NodeHealth(
             nodeVersion = "v22.0.0",

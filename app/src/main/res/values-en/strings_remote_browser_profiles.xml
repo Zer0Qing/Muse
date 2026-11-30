@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_browser_profile_node">Private browser node</string>
+    <string name="remote_browser_profile_help">Open a site, sign in, and save it manually. Only you can restore the saved sign-in; Agent tools never receive it.</string>
+    <string name="remote_browser_profile_site">HTTPS site address</string>
+    <string name="remote_browser_profile_private">Open privately</string>
+    <string name="remote_browser_profile_restore">Restore sign-in</string>
+    <string name="remote_browser_profile_save">Save sign-in</string>
+    <string name="remote_browser_profile_forget">Forget sign-in</string>
+    <string name="remote_browser_profile_consent">Encrypt and save the sign-in for %1$s on the dedicated node. Only this phone can restore it. You can remove it at any time.</string>
+    <string name="remote_browser_profile_forget_warning">This closes private sessions for this site and deletes its saved sign-in from the node. It does not sign other devices out of the site.</string>
+    <string name="remote_browser_profile_https">Enter the full HTTPS address, without a username, password, or custom port.</string>
+    <string name="remote_browser_profile_missing">This phone does not have a private key to restore the sign-in.</string>
+    <string name="remote_browser_profile_key_error">This phone could not unlock or store the private browser key.</string>
+    <string name="remote_browser_profile_saved">The sign-in for this site was saved securely.</string>
+    <string name="remote_browser_profile_forgotten">The saved sign-in for this site was removed.</string>
+    <string name="remote_browser_profile_device_confirm">Confirm private browser action</string>
+    <string name="remote_browser_profile_device_lock_required">Set up a secure screen lock in Android Settings first.</string>
+    <string name="remote_browser_profile_ready">Enter a site address to open the private browser.</string>
+    <string name="remote_browser_profile_stop_control">Stop controlling</string>
+</resources>

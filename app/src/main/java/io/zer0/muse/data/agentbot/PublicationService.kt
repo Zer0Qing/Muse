@@ -223,6 +223,57 @@ class PublicationService(
     }
 
     /**
+     * Publish a decision request, not a completed result. Verify the current scope and review
+     * inside the same transaction that commits the durable conversation message.
+     */
+    suspend fun publishDecisionRequest(event: BotEventEntity, decision: ReviewDecision): PublicationResult =
+        withContext(Dispatchers.IO) {
+            db.withTransaction {
+                val key = "decision:" + publicationKeyFor(event.taskId, event.runId, decision.taskRevision)
+                val task = repository.getTask(event.taskId)
+                val run = task?.let { repository.listRuns(it.taskId).maxByOrNull { run -> run.attempt } }
+                val latest = repository.latestTaskEvent(event.taskId, event.runId, BotEventKind.REVIEW_READY)
+                if (event.kind != BotEventKind.REVIEW_READY ||
+                    decision.disposition != ReviewDisposition.NEEDS_USER ||
+                    decision.publicationAllowed ||
+                    decision.finalState != BotTaskStatus.NEEDS_USER ||
+                    decision.userVisibleSummary.isBlank() ||
+                    event.botId.isBlank() || event.originSessionId.isBlank() ||
+                    event.taskId.isBlank() || event.runId.isBlank() ||
+                    task == null || task.status != BotTaskStatus.NEEDS_USER ||
+                    task.botId != event.botId || task.originSessionId != event.originSessionId ||
+                    task.revision != decision.taskRevision ||
+                    run == null || run.runId != event.runId || run.taskRevision != decision.taskRevision ||
+                    run.status != TaskRunStatus.COMPLETED ||
+                    decision.publicationKey != publicationKeyFor(event.taskId, event.runId, decision.taskRevision) ||
+                    latest == null || latest.eventId != event.eventId || latest.payloadRef != event.payloadRef ||
+                    ReviewDecision.decode(event.payloadRef) != decision
+                ) {
+                    return@withTransaction PublicationResult(
+                        key,
+                        emptyList(),
+                        created = false,
+                        refusedReason = "Decision request is stale or outside its task scope",
+                    )
+                }
+                val session = sessionRepository.getSessionById(event.originSessionId)
+                if (session == null || session.deletedAt != null) {
+                    return@withTransaction PublicationResult(
+                        key,
+                        emptyList(),
+                        created = false,
+                        refusedReason = "Decision request has no active origin session",
+                    )
+                }
+                publishLocked(
+                    publicationKey = key,
+                    scope = PublicationScope(event.botId, event.originSessionId, event.taskId, event.runId, decision.taskRevision),
+                    content = PublishedContent(text = decision.userVisibleSummary),
+                )
+            }
+        }
+
+    /**
      * 发布前复核。返回 null 表示可以发，否则返回拒绝原因。
      *
      * 判据顺序按"最可能过期的在前"：审核结论 → 作用域 → 任务状态 → 轮次版本 → 落库的审核事实。

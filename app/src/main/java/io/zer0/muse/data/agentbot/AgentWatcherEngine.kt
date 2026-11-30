@@ -14,6 +14,7 @@ import io.zer0.muse.computenode.WatcherKind
 import io.zer0.muse.computenode.WatcherSpec
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
 import io.zer0.muse.notification.MuseNotificationManager
+import io.zer0.muse.notification.MuseNotificationTarget
 import io.zer0.muse.tools.NodeScriptTool
 import io.zer0.muse.tools.PythonScriptTool
 import io.zer0.muse.tools.script.SkillEngineResult
@@ -77,6 +78,9 @@ class AgentWatcherEngine(
     private val cloudHost: WatcherCloudHost? = null,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS,
+    // true: new conversation message; false: already delivered or origin no longer exists; throw to retry.
+    private val publishGitHubChange: suspend (AgentWatcherEntity, String, String) -> Boolean = { _, _, _ -> false },
+    private val githubScheduleEnabled: suspend () -> Boolean = { true },
 ) {
 
     private var loopJob: Job? = null
@@ -124,19 +128,34 @@ class AgentWatcherEngine(
         watcherId: String = "",
     ): AgentWatcherEntity? {
         val safeTitle = title.trim()
-        val safeScript = script.trim()
+        val kind = normalizeScriptKind(scriptKind)
+        val isGitHub = kind == GitHubPullRequestWatcher.KIND
+        val safeScript = if (isGitHub) {
+            val localOnly = computeTarget.trim().equals(ComputeTargetRouter.TARGET_LOCAL, ignoreCase = true)
+            if (!localOnly || botId.isBlank() || originSessionId.isBlank() || webhookUrl.isNotBlank()) return null
+            GitHubPullRequestWatcher.parseTarget(script)?.webUrl ?: return null
+        } else {
+            script.trim()
+        }
         if (safeTitle.isBlank() || safeScript.isBlank()) {
             Logger.w(TAG, "create watcher rejected: title or script is blank")
             return null
         }
         val ts = clock()
-        val interval = intervalMinutes.coerceIn(MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES)
+        val minInterval = if (isGitHub) GitHubPullRequestWatcher.MIN_INTERVAL_MINUTES else MIN_INTERVAL_MINUTES
+        val interval = intervalMinutes.coerceIn(minInterval, MAX_INTERVAL_MINUTES)
         val target = if (computeTarget.trim().equals(ComputeTargetRouter.TARGET_CLOUD, ignoreCase = true)) {
             ComputeTargetRouter.TARGET_CLOUD
         } else {
             ComputeTargetRouter.TARGET_LOCAL
         }
-        val stableId = watcherId.trim().ifBlank { UUID.randomUUID().toString() }
+        val stableId = if (isGitHub) {
+            // Approving a second card for the same PR in one conversation must not
+            // start a second monitor or reset the existing baseline.
+            "github-pr-" + sha256(listOf(botId.trim(), originSessionId.trim(), safeScript).joinToString("\u0000"))
+        } else {
+            watcherId.trim().ifBlank { UUID.randomUUID().toString() }
+        }
         val claim = watcherClaims.getOrPut(stableId) { Mutex() }
         val entity = claim.withLock {
             val existing = dao.getById(stableId)
@@ -144,10 +163,11 @@ class AgentWatcherEngine(
                 val requestedInstruction = instruction.trim().ifBlank { safeTitle }
                 val identityChanged = existing.botId != botId.trim() || existing.originSessionId != originSessionId.trim()
                 val contentChanged = existing.title != safeTitle || existing.instruction != requestedInstruction ||
-                    existing.script != safeScript || existing.scriptKind != normalizeScriptKind(scriptKind)
+                    existing.script != safeScript || existing.scriptKind != kind
                 val scheduleChanged = existing.computeTarget != target || existing.intervalMinutes != interval ||
                     existing.webhookUrl != webhookUrl.trim()
-                if (identityChanged || contentChanged || scheduleChanged) {
+                val sameGitHubTarget = isGitHub && existing.scriptKind == kind && existing.script == safeScript
+                if (identityChanged || (!sameGitHubTarget && (contentChanged || scheduleChanged))) {
                     Logger.w(TAG, "create watcher rejected: stable id is already owned or has a different definition")
                     null
                 } else {
@@ -161,12 +181,12 @@ class AgentWatcherEngine(
                     title = safeTitle,
                     instruction = instruction.trim().ifBlank { safeTitle },
                     script = safeScript,
-                    scriptKind = normalizeScriptKind(scriptKind),
+                    scriptKind = kind,
                     computeTarget = target,
                     intervalMinutes = interval,
                     webhookUrl = webhookUrl.trim(),
                     status = AgentWatcherStatus.ACTIVE,
-                    nextCheckAt = ts + interval * 60_000L,
+                    nextCheckAt = if (isGitHub) ts else ts + interval * 60_000L,
                     createdAt = ts,
                     updatedAt = ts,
                 ).also { dao.upsert(it) }
@@ -197,6 +217,7 @@ class AgentWatcherEngine(
     }
 
     private suspend fun syncCloudWatcherClaimed(watcher: AgentWatcherEntity): Boolean {
+        if (watcher.scriptKind == GitHubPullRequestWatcher.KIND) return false
         val host = cloudHost
         val existingBinding = RemoteWatcherBinding.decode(watcher.remoteWatcherId)
         return if (host == null || (watcher.remoteWatcherId.isNotBlank() && existingBinding == null)) {
@@ -257,11 +278,15 @@ class AgentWatcherEngine(
     }
 
     /** 检查所有到点的跟进项。单个失败不会中断其他项。 */
-    suspend fun checkDue(at: Long = clock()): List<WatcherCheckOutcome> {
-        reconcilePendingRemoteRevocations()
-        retryPendingNotifications()
+    suspend fun checkDue(at: Long = clock(), githubOnly: Boolean = false): List<WatcherCheckOutcome> {
+        if (!githubOnly) reconcilePendingRemoteRevocations()
+        retryPendingNotifications(githubOnly)
         val due = dao.listDue(at)
-        return due.map { watcher -> checkWatcher(watcher, at) }
+        val allowGitHub = due.any { it.scriptKind == GitHubPullRequestWatcher.KIND } && githubScheduleEnabled()
+        return due.mapNotNull { watcher ->
+            val isGitHub = watcher.scriptKind == GitHubPullRequestWatcher.KIND
+            if ((githubOnly && !isGitHub) || (isGitHub && !allowGitHub)) null else checkWatcher(watcher, at)
+        }
     }
 
     /** 检查一条跟进项；所有异常都收敛为 [WatcherCheckOutcome.Failed] 并记录 lastError。 */
@@ -291,6 +316,9 @@ class AgentWatcherEngine(
     private suspend fun checkWatcherClaimed(watcher: AgentWatcherEntity, at: Long): WatcherCheckOutcome {
         val nextCheckAt = at + intervalMillis(watcher)
 
+        if (watcher.scriptKind == GitHubPullRequestWatcher.KIND && watcher.computeTarget != ComputeTargetRouter.TARGET_LOCAL) {
+            return WatcherCheckOutcome.Failed(watcher.watcherId, "GitHub PR watcher is local-only")
+        }
         return if (watcher.computeTarget == ComputeTargetRouter.TARGET_CLOUD) {
             tryDelegateToCloud(watcher, at, nextCheckAt)
         } else {
@@ -350,11 +378,15 @@ class AgentWatcherEngine(
 
         var announcement = ""
         try {
-            announcement = announcer.announce(
-                watcher = watcher,
-                previousResult = watcher.lastResult,
-                currentResult = normalized.take(MAX_ANNOUNCEMENT_INPUT_CHARS),
-            ).trim()
+            announcement = if (watcher.scriptKind == GitHubPullRequestWatcher.KIND) {
+                GitHubPullRequestWatcher.summarize(watcher.script, watcher.lastResult, normalized, Locale.getDefault().language)
+            } else {
+                announcer.announce(
+                    watcher = watcher,
+                    previousResult = watcher.lastResult,
+                    currentResult = normalized.take(MAX_ANNOUNCEMENT_INPUT_CHARS),
+                ).trim()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -503,8 +535,8 @@ class AgentWatcherEngine(
         }
     }
 
-    private suspend fun retryPendingNotifications() {
-        dao.listPendingNotifications().forEach { stale ->
+    private suspend fun retryPendingNotifications(githubOnly: Boolean) {
+        dao.listPendingNotifications().filter { !githubOnly || it.scriptKind == GitHubPullRequestWatcher.KIND }.forEach { stale ->
             val claim = watcherClaims.getOrPut(stale.watcherId) { Mutex() }
             claim.withLock {
                 val current = dao.getById(stale.watcherId) ?: return@withLock
@@ -522,7 +554,12 @@ class AgentWatcherEngine(
             return true
         }
         try {
-            notifier.notify(watcher, pending.message)
+            if (watcher.scriptKind == GitHubPullRequestWatcher.KIND) {
+                val deliveryKey = "${watcher.lastCheckedAt}:${watcher.lastFingerprint}"
+                if (publishGitHubChange(watcher, deliveryKey, pending.message)) notifier.notify(watcher, pending.message)
+            } else {
+                notifier.notify(watcher, pending.message)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -610,8 +647,14 @@ class AgentWatcherEngine(
         null
     }
 
-    private fun intervalMillis(watcher: AgentWatcherEntity): Long =
-        watcher.intervalMinutes.coerceIn(MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES) * 60_000L
+    private fun intervalMillis(watcher: AgentWatcherEntity): Long {
+        val minimum = if (watcher.scriptKind == GitHubPullRequestWatcher.KIND) {
+            GitHubPullRequestWatcher.MIN_INTERVAL_MINUTES
+        } else {
+            MIN_INTERVAL_MINUTES
+        }
+        return watcher.intervalMinutes.coerceIn(minimum, MAX_INTERVAL_MINUTES) * 60_000L
+    }
 
     private fun AgentWatcherEntity.toWatcherSpec(): WatcherSpec = WatcherSpec(
         watcherId = RemoteWatcherBinding.decode(remoteWatcherId)?.remoteId ?: watcherId,
@@ -671,8 +714,11 @@ class AgentWatcherEngine(
             return builder.toString()
         }
 
-        private fun normalizeScriptKind(raw: String): String =
-            if (raw.trim().equals(SCRIPT_KIND_NODE, ignoreCase = true)) SCRIPT_KIND_NODE else SCRIPT_KIND_PYTHON
+        private fun normalizeScriptKind(raw: String): String = when (raw.trim().lowercase(Locale.ROOT)) {
+            SCRIPT_KIND_NODE -> SCRIPT_KIND_NODE
+            GitHubPullRequestWatcher.KIND -> GitHubPullRequestWatcher.KIND
+            else -> SCRIPT_KIND_PYTHON
+        }
 
         private const val HEX_CHARS = "0123456789abcdef"
     }
@@ -748,6 +794,7 @@ class LocalScriptWatcherCollector(
     override suspend fun collect(watcher: AgentWatcherEntity): String {
         val script = watcher.script.trim()
         require(script.isNotBlank()) { "watcher script is empty" }
+        if (watcher.scriptKind == GitHubPullRequestWatcher.KIND) return GitHubPullRequestWatcher.collect(script)
         val result = when (watcher.scriptKind.lowercase(Locale.ROOT)) {
             AgentWatcherEngine.SCRIPT_KIND_NODE -> NodeScriptTool.evaluate(context, script)
             else -> PythonScriptTool.evaluate(context, script)
@@ -845,6 +892,11 @@ class MuseWatcherNotificationSink(
             title = title,
             message = message,
             notificationId = watcher.watcherId.hashCode(),
+            target = if (watcher.scriptKind == GitHubPullRequestWatcher.KIND) {
+                MuseNotificationTarget.Session(watcher.originSessionId)
+            } else {
+                MuseNotificationTarget.Home
+            },
         )
     }
 }

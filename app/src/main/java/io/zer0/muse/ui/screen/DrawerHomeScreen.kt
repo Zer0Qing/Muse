@@ -390,6 +390,7 @@ internal fun DrawerHomeScreen(
     var requestedWorkbenchTab by rememberSaveable { mutableStateOf<AgentWorkbenchTab?>(null) }
 
     val pendingHomeTab by viewModel.pendingHomeTab.collectAsStateWithLifecycle()
+    val pendingAgentDecision by viewModel.pendingAgentDecision.collectAsStateWithLifecycle()
     LaunchedEffect(pendingHomeTab) {
         val target = pendingHomeTab ?: return@LaunchedEffect
         activeCanvas = when (target.coerceIn(0, 2)) {
@@ -402,19 +403,26 @@ internal fun DrawerHomeScreen(
     }
 
     LaunchedEffect(activeCanvas) {
-        viewModel.setAgentMode(activeCanvas == DrawerHomeCanvas.AGENT)
+        if (viewModel.pendingHomeTab.value == null) {
+            viewModel.setAgentMode(activeCanvas == DrawerHomeCanvas.AGENT)
+        }
     }
 
     LaunchedEffect(drawerOpen) {
         if (!drawerOpen) drawerSearchQuery = ""
     }
 
-    LaunchedEffect(state.currentAssistant?.id, state.agentSessionId, activeCanvas) {
+    LaunchedEffect(state.currentAssistant?.id, state.agentSessionId, activeCanvas, pendingAgentDecision) {
         if (botViewModel != null) {
             botViewModel.bind(
                 botId = state.currentAssistant?.id ?: "default",
                 originSessionId = state.agentSessionId.orEmpty(),
             )
+            val decision = pendingAgentDecision
+            if (activeCanvas == DrawerHomeCanvas.AGENT && decision != null && decision.sessionId == state.agentSessionId) {
+                botViewModel.openDecisionTaskDetails(decision.taskId, expectedSessionId = decision.sessionId)
+                viewModel.consumePendingAgentDecision(decision)
+            }
         }
     }
 

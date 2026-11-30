@@ -4103,7 +4103,20 @@ class ChatViewModel(
     suspend fun isAgentSession(sessionId: String): Boolean =
         runCatching { sessionRepository.getSessionById(sessionId)?.isAgentSession == true }.getOrDefault(false)
 
-    fun openSessionFromNotification(sessionId: String, proactiveOutcomeId: String? = null) {
+    data class AgentDecisionTarget(val sessionId: String, val taskId: String)
+
+    private val _pendingAgentDecision = MutableStateFlow<AgentDecisionTarget?>(null)
+    val pendingAgentDecision: StateFlow<AgentDecisionTarget?> = _pendingAgentDecision.asStateFlow()
+
+    fun consumePendingAgentDecision(target: AgentDecisionTarget) {
+        _pendingAgentDecision.compareAndSet(target, null)
+    }
+
+    fun openSessionFromNotification(
+        sessionId: String,
+        proactiveOutcomeId: String? = null,
+        agentDecisionTaskId: String? = null,
+    ) {
         viewModelScope.launch {
             if (!proactiveOutcomeId.isNullOrBlank()) {
                 runCatching {
@@ -4115,7 +4128,9 @@ class ChatViewModel(
                 }
             }
             val target = sessionRepository.getSessionById(sessionId)
-            if (target?.isAgentSession == true) {
+            _pendingAgentDecision.value = null
+            if (target?.isAgentSession == true && target.deletedAt == null) {
+                _pendingAgentDecision.value = agentDecisionTaskId?.let { AgentDecisionTarget(sessionId, it) }
                 setAgentMode(true, requestedSessionId = sessionId)
                 _pendingHomeTab.value = 1
                 return@launch

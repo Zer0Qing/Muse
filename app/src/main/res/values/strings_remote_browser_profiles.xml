@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_browser_profile_node">私密浏览器专用节点</string>
+    <string name="remote_browser_profile_help">可手动打开网站、登录并保存。保存的登录只在你选择恢复时使用，不交给 Agent 工具。</string>
+    <string name="remote_browser_profile_site">HTTPS 网站地址</string>
+    <string name="remote_browser_profile_private">私密打开</string>
+    <string name="remote_browser_profile_restore">恢复登录</string>
+    <string name="remote_browser_profile_save">保存登录</string>
+    <string name="remote_browser_profile_forget">清除登录</string>
+    <string name="remote_browser_profile_consent">将 %1$s 的单站点登录状态加密保存在专用云节点。只有这台手机可以恢复；你可以随时清除。</string>
+    <string name="remote_browser_profile_forget_warning">关闭对此网站的私密会话，并删除保存在节点上的登录状态。这不会从网站注销其他设备。</string>
+    <string name="remote_browser_profile_https">请输入网站的完整 HTTPS 地址，不能包含账号、密码或自定义端口。</string>
+    <string name="remote_browser_profile_missing">这台手机没有可用于恢复登录的私密密钥。</string>
+    <string name="remote_browser_profile_key_error">手机未能解锁或保存私密浏览器密钥。</string>
+    <string name="remote_browser_profile_saved">此网站的登录状态已加密保存。</string>
+    <string name="remote_browser_profile_forgotten">此网站的已保存登录状态已清除。</string>
+    <string name="remote_browser_profile_device_confirm">确认私密浏览器操作</string>
+    <string name="remote_browser_profile_device_lock_required">请先在 Android 设置中启用安全屏幕锁。</string>
+    <string name="remote_browser_profile_ready">请输入网站地址以打开私密浏览器。</string>
+    <string name="remote_browser_profile_stop_control">停止手动操作</string>
+</resources>

@@ -75,6 +75,7 @@ object BotEventKind {
     const val REVIEW_READY = "ReviewReady"
     const val RESOURCE_CHANGED = "ResourceChanged"
     const val TASK_STEERED = "TaskSteered"
+    const val TASK_USER_DECISION = "TaskUserDecision"
     const val STEP_UPDATED = "StepUpdated"
     const val COMPUTE_EXEC_OWNER = "ComputeExecOwner"
 
@@ -91,6 +92,7 @@ object BotEventKind {
         REVIEW_READY,
         RESOURCE_CHANGED,
         TASK_STEERED,
+        TASK_USER_DECISION,
         STEP_UPDATED,
         COMPUTE_EXEC_OWNER,
     )

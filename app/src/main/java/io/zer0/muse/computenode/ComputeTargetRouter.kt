@@ -84,7 +84,9 @@ class ComputeTargetRouter(
     suspend fun onlineNodes(): List<RemoteComputeNodeEntity> {
         val snapshots = snapshotProvider()
         return nodeProvider().filter { node ->
-            val snapshotStatus = snapshots[node.nodeId]?.status
+            val snapshot = snapshots[node.nodeId]
+            if (snapshot?.health?.browserProfilesEnabled == true) return@filter false
+            val snapshotStatus = snapshot?.status
             if (snapshotStatus == null) {
                 node.status == ComputeNodeStatus.ONLINE.wireValue
             } else {
@@ -94,10 +96,18 @@ class ComputeTargetRouter(
     }
 
     /** 按 nodeId 取节点实体，用于把路由结果交给传输层。 */
-    suspend fun nodeFor(target: ComputeTarget.RemoteNode): RemoteComputeNodeEntity = nodeById(target.nodeId) ?: throw MuseNodeException(
-        error = MuseNodeError.NODE_NOT_CONFIGURED,
-        message = "compute node not found: " + target.nodeId,
-    )
+    suspend fun nodeFor(target: ComputeTarget.RemoteNode): RemoteComputeNodeEntity {
+        if (snapshotProvider()[target.nodeId]?.health?.browserProfilesEnabled == true) {
+            throw MuseNodeException(
+                error = MuseNodeError.NODE_NOT_CONFIGURED,
+                message = "private browser nodes do not run Agent tools",
+            )
+        }
+        return nodeById(target.nodeId) ?: throw MuseNodeException(
+            error = MuseNodeError.NODE_NOT_CONFIGURED,
+            message = "compute node not found: " + target.nodeId,
+        )
+    }
 
     /** 按 nodeId 查询节点；不存在时返回 null。 */
     suspend fun nodeById(nodeId: String): RemoteComputeNodeEntity? = nodeProvider().firstOrNull { it.nodeId == nodeId }
@@ -112,7 +122,7 @@ class ComputeTargetRouter(
             } else {
                 snapshot.status == ComputeNodeStatus.ONLINE
             }
-            if (!online) {
+            if (!online || snapshot?.health?.browserProfilesEnabled == true) {
                 null
             } else {
                 val health = snapshot?.health

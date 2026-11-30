@@ -126,6 +126,7 @@ fun AgentWorkbenchSheet(
     onDeleteComputeNode: (String) -> Unit,
     onOpenComputeTerminal: (String) -> Unit,
     onOpenComputeFiles: (String) -> Unit,
+    onOpenComputeBrowser: (String) -> Unit,
     onDismiss: () -> Unit,
     onOpenTask: (String) -> Unit,
     onSteerTask: (String, String) -> Unit,
@@ -341,6 +342,7 @@ fun AgentWorkbenchSheet(
                     onDeleteComputeNode = onDeleteComputeNode,
                     onOpenComputeTerminal = onOpenComputeTerminal,
                     onOpenComputeFiles = onOpenComputeFiles,
+                    onOpenComputeBrowser = onOpenComputeBrowser,
                     onSwitchAssistant = { id ->
                         onSwitchAssistant(id)
                         onDismiss()
@@ -1160,6 +1162,7 @@ private fun WorkbenchSquadTab(
     onDeleteComputeNode: (String) -> Unit,
     onOpenComputeTerminal: (String) -> Unit,
     onOpenComputeFiles: (String) -> Unit,
+    onOpenComputeBrowser: (String) -> Unit,
     onSwitchAssistant: (String) -> Unit,
     onToggleChannelForBot: (String, String) -> Unit,
     onOpenGroupChats: (() -> Unit)?,
@@ -1181,6 +1184,7 @@ private fun WorkbenchSquadTab(
             onDelete = onDeleteComputeNode,
             onOpenTerminal = onOpenComputeTerminal,
             onOpenFiles = onOpenComputeFiles,
+            onOpenBrowser = onOpenComputeBrowser,
         )
         ConnectorHealthCard(snapshot = connectorHealth, onFix = onFixConnector)
         assistants.forEach { assistant ->
@@ -1374,6 +1378,7 @@ private fun ComputeNodesSection(
     onDelete: (String) -> Unit,
     onOpenTerminal: (String) -> Unit,
     onOpenFiles: (String) -> Unit,
+    onOpenBrowser: (String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         Row(
@@ -1410,6 +1415,7 @@ private fun ComputeNodesSection(
                     onInstallBrowserPack = { onInstallBrowserPack(node.nodeId) },
                     onOpenTerminal = { onOpenTerminal(node.nodeId) },
                     onOpenFiles = { onOpenFiles(node.nodeId) },
+                    onOpenBrowser = { onOpenBrowser(node.nodeId) },
                     onDelete = { onDelete(node.nodeId) },
                 )
             }

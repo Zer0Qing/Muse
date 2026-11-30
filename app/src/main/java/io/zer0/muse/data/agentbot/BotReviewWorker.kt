@@ -260,7 +260,7 @@ class BotReviewWorker {
             append(decision.unverifiedItems.joinToString("、"))
         }
         if (decision.disposition == ReviewDisposition.NEEDS_USER) {
-            append("\n请直接回复我下一步怎么做，或在右上角电脑面板点开该计划补充决定后继续。")
+            append("\n点开任务详情补充你的决定，再选择继续。")
         }
     }
 
