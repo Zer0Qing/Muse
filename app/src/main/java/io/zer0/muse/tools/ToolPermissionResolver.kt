@@ -398,6 +398,7 @@ object ToolPermissionResolver {
         "virtual_screen" to ToolRiskLevel.HIGH,
         "virtual_screen_input" to ToolRiskLevel.HIGH,
         "screen_read" to ToolRiskLevel.HIGH,
+        "screen_muse_local_debug" to ToolRiskLevel.HIGH,
         "screen_current_app" to ToolRiskLevel.HIGH,
         "screen_tap" to ToolRiskLevel.HIGH,
         "screen_tap_text" to ToolRiskLevel.HIGH,

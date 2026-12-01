@@ -568,6 +568,10 @@ object ToolExposurePolicy {
                 ),
             ),
             ToolFamily(
+                keywords = setOf("本机无线调试", "无线 adb", "本机 adb", "on-device wireless debugging", "local adb"),
+                toolNames = setOf("screen_muse_local_debug"),
+            ),
+            ToolFamily(
                 // 仅暴露规范的 screen_* 族，不再并行暴露已弃用的重复 ui_* 工具
                 keywords = setOf("屏幕", "界面", "当前应用", "前台应用", "读屏", "屏幕上", "screen content", "what's on screen"),
                 toolNames =

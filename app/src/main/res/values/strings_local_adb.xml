@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="local_adb_title">本机无线调试</string>
+    <string name="local_adb_unavailable">当前无法使用本机无线调试。</string>
+    <string name="local_adb_connected">已连接本机</string>
+    <string name="local_adb_disconnected">未连接</string>
+    <string name="local_adb_scope">配对会授予 Muse 设备调试权限。助手只可在你批准后操作 Muse 的前台界面。</string>
+    <string name="local_adb_assistant_help">回到对话，可以说「用本机无线调试查看 Muse 当前界面」。关闭系统无线调试会断开连接。</string>
+    <string name="local_adb_disconnect">断开连接</string>
+    <string name="local_adb_open_settings">打开开发者选项</string>
+    <string name="local_adb_settings_unavailable">请在系统设置中打开「开发者选项」。</string>
+    <string name="local_adb_pair_help">首次使用时，开启系统「无线调试」。用分屏同时打开 Muse 和系统设置，选择「使用配对码配对设备」，并保持配对弹窗打开。</string>
+    <string name="local_adb_pair_port">配对端口</string>
+    <string name="local_adb_pair_code">六位配对码</string>
+    <string name="local_adb_pair">配对本机</string>
+    <string name="local_adb_connect_help">配对后，使用系统「无线调试」主页面上「IP 地址和端口」里的端口。</string>
+    <string name="local_adb_connect_port">连接端口</string>
+    <string name="local_adb_connect">连接本机</string>
+    <string name="local_adb_forget">清除 Muse 配对</string>
+    <string name="local_adb_busy">正在与本机连接…</string>
+    <string name="local_adb_pair_success">已配对。请填写连接端口。</string>
+    <string name="local_adb_invalid_input">请检查端口和配对码。</string>
+    <string name="local_adb_pair_failed">配对失败。请保持系统配对弹窗打开，并使用新配对码和端口重试。</string>
+    <string name="local_adb_connect_failed">连接失败。请确认无线调试已开启，并检查连接端口。若已撤销配对，请重新配对。</string>
+    <string name="local_adb_forget_failed">未能清除 Muse 配对，请重试。</string>
+    <string name="local_adb_forgotten">Muse 的配对已清除。也可在系统「无线调试」的已配对设备中移除 Muse。</string>
+</resources>

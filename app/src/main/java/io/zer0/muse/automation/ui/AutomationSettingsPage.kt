@@ -240,6 +240,10 @@ fun AutomationSettingsPage(
                     }
                 }
 
+                AutomationSubPage.LOCAL_DEBUG -> {
+                    item(key = "local-wireless-debugging") { LocalWirelessDebuggingSettings() }
+                }
+
                 AutomationSubPage.ORCHESTRATION -> {
                     orchestrationSubPage(
                         testing = testing,
@@ -388,6 +392,14 @@ private fun LazyListScope.landingSubPage(
                 onClick = { onNavigate(AutomationSubPage.AUTONOMOUS) },
                 leadingContent = { SettingsRowIcon(MuseIcons.computer) },
             )
+            if (io.zer0.muse.automation.localadb.LocalWirelessDebugging.supported) {
+                navigationItem(
+                    key = "sub_local_debug",
+                    title = stringResource(R.string.local_adb_title),
+                    onClick = { onNavigate(AutomationSubPage.LOCAL_DEBUG) },
+                    leadingContent = { SettingsRowIcon(MuseIcons.link) },
+                )
+            }
             navigationItem(
                 key = "sub_orchestration",
                 title = stringResource(R.string.automation_sub_orchestration),
@@ -688,7 +700,7 @@ private fun FourPointSelfTestCard(result: FourPointSelfTestResult) {
     }
 }
 
-private enum class AutomationSubPage { LANDING, ACCESS, AUTONOMOUS, ORCHESTRATION }
+private enum class AutomationSubPage { LANDING, ACCESS, AUTONOMOUS, LOCAL_DEBUG, ORCHESTRATION }
 
 private enum class CheckState { PASS, WARN, FAIL }
 
@@ -708,6 +720,7 @@ private fun automationSubPageTitleRes(subPage: AutomationSubPage): Int = when (s
     AutomationSubPage.LANDING -> R.string.automation_settings_title
     AutomationSubPage.ACCESS -> R.string.automation_sub_access
     AutomationSubPage.AUTONOMOUS -> R.string.automation_sub_autonomous
+    AutomationSubPage.LOCAL_DEBUG -> R.string.local_adb_title
     AutomationSubPage.ORCHESTRATION -> R.string.automation_sub_orchestration
 }
 

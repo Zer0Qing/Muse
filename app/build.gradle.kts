@@ -438,6 +438,9 @@ dependencies {
     // P3-3: Shizuku SDK — 以 shell 权限执行命令(三通道路由之一,无需 root)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
+    implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
+    implementation("org.conscrypt:conscrypt-android:2.5.3")
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
 
     // 权限体系重设计: Root 通道持久 shell + 三态授权缓存(Magisk 作者库)
     implementation(libs.libsu.core)

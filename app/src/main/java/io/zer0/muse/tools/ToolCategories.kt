@@ -254,6 +254,7 @@ object ToolCategories {
             "ui_get_current_app",
             // 屏幕自动化(需无障碍权限,高风险)
             "screen_read",
+            "screen_muse_local_debug",
             "screen_current_app",
             "screen_back",
             "screen_home",

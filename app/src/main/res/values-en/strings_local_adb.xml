@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="local_adb_title">On-device wireless debugging</string>
+    <string name="local_adb_unavailable">On-device wireless debugging is unavailable.</string>
+    <string name="local_adb_connected">Connected to this phone</string>
+    <string name="local_adb_disconnected">Disconnected</string>
+    <string name="local_adb_scope">Pairing gives Muse debugging access to this phone. The assistant needs your approval to interact with Muse in the foreground.</string>
+    <string name="local_adb_assistant_help">In chat, ask your assistant to read Muse using on-device wireless debugging. Turning off wireless debugging in Settings ends the connection.</string>
+    <string name="local_adb_disconnect">Disconnect</string>
+    <string name="local_adb_open_settings">Open Developer options</string>
+    <string name="local_adb_settings_unavailable">Open Developer options in Android Settings.</string>
+    <string name="local_adb_pair_help">For first-time setup, turn on Wireless debugging. Open Muse and Settings in split screen, select Pair device with pairing code, and keep the dialog open.</string>
+    <string name="local_adb_pair_port">Pairing port</string>
+    <string name="local_adb_pair_code">Six-digit pairing code</string>
+    <string name="local_adb_pair">Pair this phone</string>
+    <string name="local_adb_connect_help">After pairing, use the port shown under IP address and port on the main Wireless debugging screen.</string>
+    <string name="local_adb_connect_port">Connection port</string>
+    <string name="local_adb_connect">Connect to this phone</string>
+    <string name="local_adb_forget">Clear Muse pairing</string>
+    <string name="local_adb_busy">Contacting this phone…</string>
+    <string name="local_adb_pair_success">Paired. Enter the connection port.</string>
+    <string name="local_adb_invalid_input">Check the port and pairing code.</string>
+    <string name="local_adb_pair_failed">Pairing failed. Keep the Android pairing dialog open and try a new code and port.</string>
+    <string name="local_adb_connect_failed">Connection failed. Make sure Wireless debugging is on and check the connection port. Pair again if access was revoked.</string>
+    <string name="local_adb_forget_failed">Could not clear Muse pairing. Try again.</string>
+    <string name="local_adb_forgotten">Muse pairing was cleared. You can also remove Muse from Paired devices in Android Wireless debugging.</string>
+</resources>

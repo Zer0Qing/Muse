@@ -3,6 +3,8 @@ package io.zer0.muse.automation
 import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.muse.automation.core.AutomationManager
+import io.zer0.muse.automation.localadb.LocalWirelessDebugging
+import io.zer0.muse.automation.localadb.registerLocalAdbUiTool
 import io.zer0.muse.automation.tools.AutomationTools
 import io.zer0.muse.terminal.TermuxChannel
 import io.zer0.muse.tools.ToolPermissionStatus
@@ -47,6 +49,9 @@ object AutomationInitializer {
 
     @Volatile
     private var _manager: AutomationManager? = null
+
+    internal var localWirelessDebugging: LocalWirelessDebugging? = null
+        private set
 
     /** 全局 AutomationManager 单例。未初始化时抛异常。 */
     val manager: AutomationManager
@@ -189,6 +194,13 @@ object AutomationInitializer {
                 },
             )
             tools.register(toolRegistry)
+            if (LocalWirelessDebugging.supported) {
+                val localDebugging = LocalWirelessDebugging(appContext, appScope)
+                localWirelessDebugging = localDebugging
+                registerLocalAdbUiTool(toolRegistry, localDebugging) {
+                    settingsRepository?.automationEnabled() == true
+                }
+            }
 
             // 注册 Root 级别工具(分层执行:Shizuku 优先、Root 兜底,注册本身无副作用)
             try {
