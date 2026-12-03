@@ -287,7 +287,7 @@
     <string name="channel_conversation_summary">Summary: %1$s</string>
     <string name="channel_conversation_reset">Reset context</string>
     <string name="channel_conversation_reset_confirm_title">Reset context?</string>
-    <string name="channel_conversation_reset_confirm_text">This clears the history and summary of this conversation. Future replies will no longer remember earlier messages.</string>
+    <string name="channel_conversation_reset_confirm_text">This clears this conversation’s history, summary, and attachment list. Future replies will no longer remember earlier messages.</string>
     <string name="channel_err_ai_timeout">AI request timed out</string>
     <string name="channel_err_no_assistant">No assistant available to generate an auto reply</string>
     <string-array name="channel_tutorial_weclaw_steps">
@@ -608,6 +608,15 @@
     <string name="workspace_import_success">Imported %1$d</string>
     <string name="workspace_import_failed">File import failed: %1$s</string>
     <string name="workspace_file_name">File name</string>
+    <string name="workspace_export">Save as</string>
+    <string name="workspace_export_saved">Copy saved</string>
+    <string name="workspace_export_failed">Couldn’t save the copy. Try again.</string>
+    <string name="workspace_export_incomplete">Saving stopped. The destination may contain an incomplete file.</string>
+    <string name="workspace_audio_preview_play">Play audio</string>
+    <string name="workspace_audio_preview_pause">Pause audio</string>
+    <string name="workspace_audio_preview_failed">Couldn’t play this audio.</string>
+    <string name="workspace_office_text_preview">Text preview</string>
+    <string name="workspace_office_preview_empty">This file has no text to preview.</string>
     <string name="workspace_delete_confirm">Delete “%1$s” from the workspace? Imported files keep their originals where they came from; files Muse wrote exist only here.</string>
     <string name="workspace_delete_confirm_mount">“%1$s” lives in the mounted folder “%2$s”. Deleting removes the original file there, not a copy. This cannot be undone.</string>
     <string name="workspace_rename">Rename</string>
@@ -733,7 +742,7 @@
     <string name="muse_plugins_global_switch_desc">When off, no plugin runs. Installs and settings are kept.</string>
     <string name="muse_plugins_runtime_label">Runtime: %1$s</string>
     <string name="muse_plugins_install_confirm_code">Entrypoint %1$d bytes · %2$d additional files · Entry SHA-256: %3$s</string>
-    <string name="muse_plugins_install_confirm_summary">Version %1$s · Author %2$s · External code will run in a restricted JS sandbox</string>
+    <string name="muse_plugins_install_confirm_summary">Version %1$s · Author %2$s</string>
     <string name="muse_plugins_install_confirm_title">Confirm installation: %1$s</string>
     <string name="muse_plugins_install_confirm_tools">Provides tools: %1$s</string>
     <string name="muse_plugins_install_save_draft">Only save a disabled draft</string>
@@ -840,8 +849,12 @@
     <string name="workspace_mounts_title">Mounts</string>
     <string name="workspace_mount_add">Add folder</string>
     <string name="workspace_mount_read_only">Read-only</string>
+    <string name="workspace_mount_permission_lost">Choose the folder again</string>
+    <string name="workspace_session_scope">Conversation folder access</string>
+    <string name="workspace_session_limit">Allow selected folders only</string>
+    <string name="workspace_session_limit_hint">The assistant can use workspace tools in selected folders. Terminal commands are disabled in this conversation.</string>
     <string name="workspace_mount_remove">Remove</string>
-    <string name="workspace_mount_remove_confirm">Only removes the mount entry for %1$s. The original folder and files on your phone are kept.</string>
+    <string name="workspace_mount_remove_confirm">Removing %1$s revokes folder access granted to the workspace. The original folder and files are kept.</string>
     <string name="workspace_mount_added">Mounted %1$s</string>
     <!-- 按下「移除」却什么都没变时必须有话说：以前 removeMount 的返回值被直接丢掉 -->
     <string name="workspace_mount_remove_failed">Couldn’t remove “%1$s” — it is still in the list</string>
@@ -863,4 +876,29 @@
     <string name="assistant_detail_pinned_remove_cd">Unpin</string>
     <string name="runtime_ready_continue_prompt">The runtime is ready. Continue with the task.</string>
     <string name="offline_resources_entry_title">Runtime</string>
+    <string name="muse_plugins_operation_failed">Action incomplete: %1$s</string>
+    <string name="plugin_market_submit">Submit plugin</string>
+    <string name="plugin_market_submit_hint">Send a package for review on GitHub</string>
+    <string name="plugin_market_submit_failed">Could not open the submission form</string>
+    <string name="plugin_market_submission_status">View submission reviews</string>
+    <string name="plugin_market_submission_status_failed">Could not open the submission reviews</string>
+    <string name="plugin_market_search">Search plugins</string>
+    <string name="plugin_market_uninstalled_only">Show only uninstalled plugins</string>
+    <string name="plugin_market_no_matches">No matching plugins</string>
+    <string name="plugin_market_reset_filters">Clear filters</string>
+    <string name="mcp_market_title">MCP marketplace</string>
+    <string name="mcp_market_search_label">Server name</string>
+    <string name="mcp_market_search">Search</string>
+    <string name="mcp_market_added">Added</string>
+    <string name="mcp_market_load_failed">Could not load the directory. Try again.</string>
+    <string name="mcp_market_empty">No compatible servers on this page.</string>
+    <string name="mcp_market_next">Load more</string>
+    <string name="mcp_market_add_hint">The server stays off until you enable it.</string>
+    <string name="mcp_market_auth_environment">Environment setup</string>
+    <string name="mcp_market_npm_run_hint">Enabling runs this version on your phone. The package may download on first launch.</string>
+    <string name="mcp_market_npm_input_invalid">Check this field.</string>
+    <string name="mcp_market_npm_repeated">Enter one value per line.</string>
+    <string name="mcp_market_npm_combination_invalid">Check the combined length and the number of lines in each field.</string>
+    <string name="mcp_market_add">Add server</string>
+    <string name="mcp_market_add_failed">Could not add the server. Check if it is already added.</string>
 </resources>

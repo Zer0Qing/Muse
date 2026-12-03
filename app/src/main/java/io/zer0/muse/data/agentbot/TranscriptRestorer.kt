@@ -71,7 +71,7 @@ class TranscriptRestorer(
                 )
             }
             .getOrDefault(emptyList())
-        return Page(restored.map(::toPublished), sessionId)
+        return Page(restored.map(UIMessage::toAgentTranscriptMessage), sessionId)
     }
 
     suspend fun readOlder(sessionId: String, beforeSeq: Long, limit: Int): Page {
@@ -80,7 +80,7 @@ class TranscriptRestorer(
             return Page(emptyList(), sessionId)
         }
         val restored = repo.getOlderMessages(sessionId, beforeSeq, limit)
-        return Page(restored.map(::toPublished), sessionId)
+        return Page(restored.map(UIMessage::toAgentTranscriptMessage), sessionId)
     }
 
     /**
@@ -96,7 +96,7 @@ class TranscriptRestorer(
         val repo = sessions ?: return flow {
             throw IllegalStateException("transcript_source_missing")
         }
-        return repo.observeMessages(sessionId).map { messages -> messages.map(::toPublished) }
+        return repo.observeMessages(sessionId).map { messages -> messages.map(UIMessage::toAgentTranscriptMessage) }
     }
 
     /**
@@ -120,22 +120,19 @@ class TranscriptRestorer(
         val extra = inMemory.filter { it.messageId !in persistedIds }
         return (persisted + extra).sortedWith(compareBy({ it.createdAt }, { it.seq }, { it.messageId }))
     }
-
-    private fun toPublished(message: UIMessage) = AgentBotUiState.PublishedMessage(
-        messageId = message.id.toString(),
-        role = if (message.role == MessageRole.USER) {
-            AgentBotUiState.Role.USER
-        } else {
-            AgentBotUiState.Role.BOT
-        },
-        text = message.content,
-        createdAt = message.createdAt,
-        seq = message.seq,
-        imageUrls = message.imageUrls,
-        imageBase64List = message.imageBase64List,
-        reasoning = message.reasoning.orEmpty(),
-        reasoningDurationMs = message.reasoningDurationMs,
-        mood = message.mood.orEmpty(),
-        citationUrls = message.citationUrls,
-    )
 }
+
+internal fun UIMessage.toAgentTranscriptMessage() = AgentBotUiState.PublishedMessage(
+    messageId = id.toString(),
+    role = if (role == MessageRole.USER) AgentBotUiState.Role.USER else AgentBotUiState.Role.BOT,
+    text = content,
+    createdAt = createdAt,
+    seq = seq,
+    imageUrls = imageUrls,
+    imageBase64List = imageBase64List,
+    reasoning = reasoning.orEmpty(),
+    reasoningDurationMs = reasoningDurationMs,
+    mood = mood.orEmpty(),
+    citationUrls = citationUrls,
+    modelId = modelId,
+)

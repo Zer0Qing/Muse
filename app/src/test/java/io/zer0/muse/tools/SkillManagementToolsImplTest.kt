@@ -537,6 +537,11 @@ class SkillManagementToolsImplTest {
             rows[entity.id] = entity
         }
 
+        override suspend fun insertPackageSkills(entities: List<SkillEntity>) {
+            check(entities.none { it.id in rows })
+            rows.putAll(entities.associateBy(SkillEntity::id))
+        }
+
         override suspend fun seedIfAbsent(entity: SkillEntity) {
             rows.putIfAbsent(entity.id, entity)
         }

@@ -121,6 +121,27 @@ class ChannelMediaCleanerTest {
     }
 
     @Test
+    fun keepsArchivedOriginalsUnlessStoragePressureReachesThem() {
+        val files = listOf(
+            meta("active", ageMs = 90 * day, size = 150),
+            meta("archive-old", ageMs = 70 * day, size = 50),
+            meta("archive-new", ageMs = 60 * day, size = 50),
+            meta("orphan-old", ageMs = 60 * day, size = 20),
+            meta("orphan-new", ageMs = 1 * day, size = 20),
+        )
+        val protected = setOf("active")
+        val archive = setOf("active", "archive-old", "archive-new")
+        assertEquals(
+            listOf("orphan-old"),
+            ChannelMediaCleaner.selectForDeletion(files, now, maxTotalBytes = 120, protectedPaths = protected, archivedPaths = archive),
+        )
+        assertEquals(
+            listOf("orphan-old", "orphan-new", "archive-old"),
+            ChannelMediaCleaner.selectForDeletion(files, now, maxTotalBytes = 55, protectedPaths = protected, archivedPaths = archive),
+        )
+    }
+
+    @Test
     fun keepsEverythingWhenUnderBothLimits() {
         val files = listOf(
             meta("x.bin", ageMs = 1 * day, size = 10),

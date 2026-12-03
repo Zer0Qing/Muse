@@ -25,7 +25,7 @@ class ReminderStore(private val context: Context) {
     private val file by lazy { java.io.File(context.filesDir, "reminders/reminders.json") }
 
     /** 读改写共享锁：开机重排与前台重排可能并发，避免把文件写坏。 */
-    private val ioLock = Any()
+    private val ioLock get() = sharedIoLock
 
     @Volatile
     private var lastError: String? = null
@@ -76,6 +76,24 @@ class ReminderStore(private val context: Context) {
         return entry.id
     }
 
+    /**
+     * 记录一次投递结果。成功时由调用方决定是否移除；
+     * 失败时保留条目，让用户在 `list_reminders` 中能看到并手动补发或标记处理。
+     */
+    fun markDelivery(id: String, delivered: Boolean, atMillis: Long = System.currentTimeMillis()): Boolean =
+        synchronized(ioLock) {
+            val all = readAll().toMutableList()
+            val idx = all.indexOfFirst { it.id == id }
+            if (idx >= 0) {
+                all[idx] = all[idx].copy(
+                    lastTriggerAtMillis = atMillis,
+                    deliveryFailed = !delivered,
+                )
+                writeAll(all)
+            }
+            idx >= 0
+        }
+
     /** 删除指定 id 的提醒。 */
     fun remove(id: String): Boolean = synchronized(ioLock) {
         val all = readAll().toMutableList()
@@ -109,20 +127,10 @@ class ReminderStore(private val context: Context) {
     }
 
     /**
-     * 重启/恢复后重排全部提醒（进程重启后 AlarmManager 里的闹钟会整体丢失）。
+     * 重启后重新排期，并按原 ID 补发过期提醒。
      *
-     * 规则：
-     *  - 触发时间在未来：重新排期（同一 PendingIntent，幂等，不会重复触发）。
-     *  - 已经过期（本该响但被错过）：**补发一次通知**后从存储移除，绝不重复补第二次。
-     *    补发通知复用提醒自身的通知 id，即使并发重排也只会互相覆盖为同一条，不会刷屏。
-     *
-     * 顺序是「先落盘移除、再发通知」，不是「先发通知、再落盘」。
-     * 反过来写的话，进程若在两者之间死亡，下次重排会看到那条依旧过期的提醒，
-     * 于是再补一遍 —— 用户收到两条一模一样的「(补)」通知，而这是设计上最不愿发生的事。
-     * 换成现在这个顺序，最坏情况只是丢一条通知（进程恰好在落盘后、通知前死亡），
-     * 而「少发一条」比「重复发」可接受。
-     *
-     * @return 本次重排的统计，供日志与调用方参考
+     * 每次投递仅更新当前文件里的对应条目，避免覆盖其他失败记录或并发新增内容。
+     * 系统确认成功才移除该条；失败或确认前中断时保留原 ID，供后续继续核对。
      */
     fun rescheduleAll(now: Long = System.currentTimeMillis()): RescheduleSummary {
         // 开机广播与冷启动可能同时触发重排；用进程内互斥避免对同一批过期提醒重复补发。
@@ -183,9 +191,35 @@ class ReminderStore(private val context: Context) {
                 }
             }
         }
-        // 先落盘：把过期条目从存储里去掉之后，才开始发通知。
-        synchronized(ioLock) { writeAll(remaining) }
-        overdue.forEach { catchUpNotify(it) }
+        synchronized(ioLock) {
+            val updates = remaining.associateBy { it.id }
+            writeAll(readAll().map { current -> updates[current.id]?.takeIf {
+                snapshot.firstOrNull { old -> old.id == current.id } == current
+            } ?: current })
+        }
+        var deliveredCount = 0
+        overdue.forEach { entry ->
+            // 保留原条目直到取得投递结果，后续条目的回写不能覆盖本条失败状态。
+            if (synchronized(ioLock) { readAll().none { it == entry } }) return@forEach
+            val pending = ReminderDeliveryLedger.beginDelivery(null, now)
+            val title = context.getString(R.string.tool_reminder_catchup_title, entry.title)
+            val delivered = postReminderNotification(title, entry)
+            val confirmed = ReminderDeliveryLedger.confirm(pending, delivered, now)
+            synchronized(ioLock) {
+                val all = readAll().toMutableList()
+                val idx = all.indexOfFirst { it.id == entry.id }
+                if (idx >= 0 && all[idx] == entry) {
+                    if (ReminderDeliveryLedger.isRemovable(confirmed)) all.removeAt(idx)
+                    else all[idx] = all[idx].copy(
+                        lastTriggerAtMillis = now,
+                        deliveryFailed = !ReminderDeliveryLedger.isRemovable(confirmed),
+                    )
+                }
+                writeAll(all)
+            }
+            if (delivered) deliveredCount++
+            Logger.i(TAG, "补发错过的提醒: id=${entry.id}, title=${entry.title}, delivered=$delivered")
+        }
         Logger.i(
             TAG,
             "提醒重排完成: 成功=$rescheduled, 补发=$caughtUp, 失败=$failed",
@@ -195,17 +229,12 @@ class ReminderStore(private val context: Context) {
             catchUpNotified = caughtUp,
             failed = failed,
             exact = ReminderAlarmScheduler.canScheduleExact(context),
+            delivered = deliveredCount,
         )
     }
 
-    /**
-     * 补发一条已错过的提醒：标题加「(补)」，发完即止。
-     *
-     * 调用方必须在调它之前就把条目从存储里移除（见 [rescheduleAllLocked] 的顺序说明），
-     * 否则进程死亡会让同一条被补第二次。
-     */
-    private fun catchUpNotify(entry: ReminderEntry) {
-        val title = context.getString(R.string.tool_reminder_catchup_title, entry.title)
+    /** 投递一条提醒，返回系统是否确认通知已发出。 */
+    private fun postReminderNotification(title: String, entry: ReminderEntry): Boolean {
         val target = if (
             entry.targetType == ReminderAlarmReceiver.TARGET_QUICK_NOTE && entry.targetId.isNotBlank()
         ) {
@@ -213,13 +242,12 @@ class ReminderStore(private val context: Context) {
         } else {
             MuseNotificationTarget.Home
         }
-        MuseNotificationManager(context).notifyReminder(
+        return MuseNotificationManager(context).notifyReminder(
             title = title,
             message = entry.message,
             notificationId = entry.id.hashCode(),
             target = target,
         )
-        Logger.i(TAG, "补发错过的提醒: id=${entry.id}, title=${entry.title}")
     }
 
     /** 内部读取全部提醒(文件不存在时返回空列表)。 */
@@ -259,6 +287,7 @@ class ReminderStore(private val context: Context) {
             }
         } catch (e: Exception) {
             Logger.w(TAG, "写入提醒列表失败: ${e.message}")
+            throw e
         }
     }
 
@@ -268,9 +297,11 @@ class ReminderStore(private val context: Context) {
         val catchUpNotified: Int,
         val failed: Int,
         val exact: Boolean,
+        val delivered: Int = 0,
     )
 
     companion object {
+        private val sharedIoLock = Any()
         private const val TAG = "ReminderStore"
 
         /** 跨实例的重排互斥（Receiver 与 MuseApp 各自 new 一个 Store，需共享此标记）。 */
@@ -295,6 +326,10 @@ data class ReminderEntry(
     @SerialName("scheduled_exact") val scheduledExact: Boolean = true,
     /** 上次排期失败的原始原因；null 表示没有失败记录。 */
     @SerialName("schedule_error") val scheduleError: String? = null,
+    /** 最后一次到点触发的时间；0 表示尚未触发。 */
+    @SerialName("last_trigger_at") val lastTriggerAtMillis: Long = 0L,
+    /** 最后一次投递是否失败。失败时条目保留在列表中，供用户在应用内处理。 */
+    @SerialName("delivery_failed") val deliveryFailed: Boolean = false,
 ) {
     /** 闹钟是否当前有效：已排期且未记录失败。 */
     val alarmLive: Boolean get() = alarmScheduledAt > 0L && scheduleError == null

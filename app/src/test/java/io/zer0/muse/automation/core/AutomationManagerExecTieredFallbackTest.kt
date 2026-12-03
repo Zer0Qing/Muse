@@ -42,11 +42,16 @@ class AutomationManagerExecTieredFallbackTest {
                 shellExecutor = shell,
             )
 
+        val unconfirmed = manager.execTiered("id", retryOnFailure = false)
+        assertEquals("Shizuku", unconfirmed?.first)
+        assertEquals(-1, unconfirmed?.second?.exitCode)
+        coVerify(exactly = 0) { root.execDetailed("id") }
+
         val result = manager.execTiered("id")
 
         assertEquals("Root", result?.first)
         assertEquals(0, result?.second?.exitCode)
-        coVerify(exactly = 1) { shell.execDetailed("id") }
+        coVerify(exactly = 2) { shell.execDetailed("id") }
         coVerify(exactly = 1) { root.execDetailed("id") }
     }
 }

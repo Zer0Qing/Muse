@@ -2,6 +2,7 @@
 
 package io.zer0.muse.ui.knowledge
 
+import io.zer0.muse.tools.CoverImageProviderUnavailableException
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -53,6 +54,7 @@ import io.zer0.muse.R
 import io.zer0.muse.data.knowledge.KnowledgeDocDao
 import io.zer0.muse.data.knowledge.KnowledgeDocEntity
 import io.zer0.muse.rag.KnowledgeFolderBrowser
+import io.zer0.muse.rag.RagService
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
@@ -464,6 +466,7 @@ fun KnowledgeScreen(
             var parsedCoverage: io.zer0.muse.knowledge.ingest.ParseCoverage =
                 io.zer0.muse.knowledge.ingest.ParseCoverage.COMPLETE
             var parsedCoverageNote = ""
+            var parsedBlocks: List<io.zer0.muse.knowledge.ingest.ParsedBlock>? = null
             val content = when {
                 isParsedDoc -> {
                     importProgress = context.getString(R.string.knowledge_parsing_doc)
@@ -497,8 +500,9 @@ fun KnowledgeScreen(
                         -> {
                             parsedCoverage = outcome.coverage
                             parsedCoverageNote = outcome.coverageNote
+                            parsedBlocks = outcome.blocks
                             // 用 blocks 文本建索引:截断标记已在适配层从 blocks 里剥离
-                            outcome.blocks.joinToString("\n") { it.text }.trim()
+                            KnowledgeParsedArtifact.joinedText(outcome.blocks).trim()
                         }
                     }
                 }
@@ -541,6 +545,21 @@ fun KnowledgeScreen(
             } else {
                 content
             }
+            // 解析工件在首次落库前生成:docId/revisionId/contentHash 一起固定,后续不可变。
+            val parsedContentHash = parsedBlocks?.let { RagService.computeContentHash(content) }
+            val parsedArtifact = parsedBlocks?.let { blocks ->
+                val stableHash = checkNotNull(parsedContentHash) { "解析正文 hash 缺失: $docId" }
+                KnowledgeParsedArtifact.of(
+                    docId = docId,
+                    revisionId = "rev-$docId-1-${stableHash.take(8)}",
+                    coverage = parsedCoverage,
+                    blocks = blocks,
+                )
+            }
+            val coverageMetadata = withParseCoverage("{}", parsedCoverage, parsedCoverageNote)
+            val initialMetadata = parsedArtifact?.let { KnowledgeParsedArtifact.attach(coverageMetadata, it) }
+                ?: coverageMetadata
+            val savedArtifact = parsedArtifact?.takeIf { initialMetadata != coverageMetadata }
             dao.upsert(
                 KnowledgeFolderBrowser.withFolderPath(
                     KnowledgeDocEntity(
@@ -554,7 +573,7 @@ fun KnowledgeScreen(
                         // F-31: 写入导入时选定的目标知识库(空串 → 默认知识库)
                         kbId = targetKbId,
                         // 覆盖度写进 metadata_json(不新增 Room 列):UI 靠它显示「部分导入」
-                        metadataJson = withParseCoverage("{}", parsedCoverage, parsedCoverageNote),
+                        metadataJson = initialMetadata,
                     ),
                     folderPath,
                 ),
@@ -567,13 +586,23 @@ fun KnowledgeScreen(
             var indexError: Throwable? = null
             var indexErrorMsg: String? = null
             val indexResult = resultOf {
-                ragService.indexDocumentStreamed(
-                    docId = docId,
-                    textPieces = kotlinx.coroutines.flow.flow {
-                        content.chunked(io.zer0.muse.rag.RagService.STREAM_WINDOW_CHARS).forEach { emit(it) }
-                    },
-                    ragConfig = ragConfig,
-                )
+                if (savedArtifact == null) {
+                    ragService.indexDocumentStreamed(
+                        docId = docId,
+                        textPieces = kotlinx.coroutines.flow.flow {
+                            content.chunked(RagService.STREAM_WINDOW_CHARS).forEach { emit(it) }
+                        },
+                        ragConfig = ragConfig,
+                    )
+                } else {
+                    ragService.indexDocumentSegmented(
+                        docId = docId,
+                        segments = savedArtifact.blocks.map { block ->
+                            block.text to KnowledgeParsedArtifact.locator(block)
+                        },
+                        ragConfig = ragConfig,
+                    )
+                }
             }.onError { msg, t ->
                 indexErrorMsg = msg
                 indexError = t
@@ -582,13 +611,15 @@ fun KnowledgeScreen(
             if (chunkCount != null && chunkCount > 0) {
                 // 更新文档的分块数和 embedding 模型
                 val modelKey = io.zer0.muse.rag.RagConfig.embeddingModelKey(ragConfig)
+                val boundHash = parsedContentHash ?: io.zer0.muse.rag.RagService.computeContentHash(content)
+                val savedDoc = dao.getById(docId) ?: error("document vanished after import: $docId")
                 dao.upsert(
-                    (dao.getById(docId) ?: error("document vanished after import: $docId")).copy(
+                    savedDoc.copy(
                         chunkCount = chunkCount,
                         embeddingModel = modelKey,
                         // Hash the complete extracted text, not the DB preview, so reindexing can
                         // distinguish truncated content instead of silently treating it as canonical.
-                        contentHash = io.zer0.muse.rag.RagService.computeContentHash(content),
+                        contentHash = boundHash,
                         updatedAt = System.currentTimeMillis(),
                     ),
                 )
@@ -780,13 +811,25 @@ fun KnowledgeScreen(
                     Logger.w("KnowledgeScreen", "读取 RAG 配置失败: ${e.message}")
                     io.zer0.muse.rag.RagConfig()
                 }
-                val chunkCount = ragService.reindexDocument(
-                    docId = doc.id,
-                    ragConfig = ragConfig,
-                    sourceContentProvider = { sourceDoc ->
-                        originalDocumentContent(sourceDoc, ragConfig)
-                    },
-                )
+                val storedArtifact = KnowledgeParsedArtifact.read(doc.metadataJson)
+                val chunkCount = if (storedArtifact != null && KnowledgeParsedArtifact.matchesDocument(storedArtifact, doc)) {
+                    ragService.reindexFromArtifact(
+                        docId = doc.id,
+                        segments = storedArtifact.blocks.map { block ->
+                            block.text to KnowledgeParsedArtifact.locator(block)
+                        },
+                        ragConfig = ragConfig,
+                        expectedContentHash = storedArtifact.contentHash,
+                    )
+                } else {
+                    ragService.reindexDocument(
+                        docId = doc.id,
+                        ragConfig = ragConfig,
+                        sourceContentProvider = { sourceDoc ->
+                            originalDocumentContent(sourceDoc, ragConfig)
+                        },
+                    )
+                }
                 if (chunkCount > 0) {
                     // F-33: 重索引后更新"最近一次索引用到的 embedding 配置"
                     scope.launch { settings.saveLastEmbeddingModelKey(io.zer0.muse.rag.RagConfig.embeddingModelKey(ragConfig)) }
@@ -874,14 +917,18 @@ fun KnowledgeScreen(
         scope.launch {
             try {
                 var failureMsg: String? = null
+                var missingImageProvider = false
                 val item = coverGenerator.generateCover(
                     title = doc.title,
                     description = doc.content.take(200),
-                ).onError { msg, _ -> failureMsg = msg }.getOrNull()
+                ).onError { message, cause ->
+                    failureMsg = message
+                    missingImageProvider = cause is CoverImageProviderUnavailableException
+                }.getOrNull()
                 if (item == null) {
                     MuseToast.show(
                         context.getString(
-                            if (failureMsg?.contains("未配置绘图模型") == true) {
+                            if (missingImageProvider) {
                                 R.string.cover_generate_no_provider
                             } else {
                                 R.string.cover_generate_failed
@@ -907,6 +954,8 @@ fun KnowledgeScreen(
                         } else {
                             doc.contentHash
                         },
+                        // 封面写回也改变了正文;旧解析块的定位不再代表当前版本。
+                        metadataJson = KnowledgeParsedArtifact.markStale(doc.metadataJson),
                         updatedAt = System.currentTimeMillis(),
                     ),
                 )
@@ -1482,6 +1531,7 @@ fun KnowledgeScreen(
                             content = newContent,
                             // Saving the editor makes this text the new authoritative document content.
                             contentHash = io.zer0.muse.rag.RagService.computeContentHash(newContent),
+                            metadataJson = KnowledgeParsedArtifact.markStale(doc.metadataJson),
                             updatedAt = System.currentTimeMillis(),
                         ),
                     )

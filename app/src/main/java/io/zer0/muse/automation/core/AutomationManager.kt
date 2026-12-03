@@ -175,7 +175,10 @@ class AutomationManager(
      *
      * @return 档位名("Shizuku"/"Root")与详细结果;两档均不可用时返回 null。
      */
-    suspend fun execTiered(command: String): Pair<String, io.zer0.muse.automation.executors.ShellExecutor.ExecDetail>? {
+    suspend fun execTiered(
+        command: String,
+        retryOnFailure: Boolean = true,
+    ): Pair<String, io.zer0.muse.automation.executors.ShellExecutor.ExecDetail>? {
         var state = permissionState.value
         if (!state.shellEnabled && !state.rootEnabled) {
             // 缓存可能过期(刚授权/撤销),探一次再决定
@@ -184,7 +187,7 @@ class AutomationManager(
         return when {
             state.shellEnabled -> {
                 val shizukuResult = shell.execDetailed(command)
-                if (shizukuResult.exitCode == 0 || !state.rootEnabled) {
+                if (shizukuResult.exitCode == 0 || !retryOnFailure || !state.rootEnabled) {
                     "Shizuku" to shizukuResult
                 } else {
                     Logger.w(TAG, "Shizuku command failed at runtime, falling back to Root")

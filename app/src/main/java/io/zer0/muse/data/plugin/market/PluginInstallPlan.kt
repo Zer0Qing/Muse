@@ -2,6 +2,7 @@ package io.zer0.muse.data.plugin.market
 
 import io.zer0.muse.data.plugin.PluginSecurityGate
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * A confirmation-bound install plan.
@@ -19,6 +20,23 @@ data class PluginInstallPlan(
     val expiresAtEpochMs: Long,
 ) {
     fun isExpired(nowEpochMs: Long): Boolean = nowEpochMs >= expiresAtEpochMs
+}
+
+/** Carries one host approval in memory. A model call cannot construct or replay it. */
+class ApprovedPluginInstall internal constructor(
+    private val sessionId: String,
+    private val plan: PluginInstallPlan,
+) {
+    private val taken = AtomicBoolean(false)
+
+    internal fun claim(sessionId: String?, pluginId: String): PluginInstallPlan? {
+        if (sessionId != this.sessionId || pluginId != plan.entry.id || !taken.compareAndSet(false, true)) return null
+        return plan
+    }
+
+    internal fun discard(gateway: PluginMarketToolGateway) {
+        if (taken.compareAndSet(false, true)) gateway.discardInstall(plan)
+    }
 }
 
 sealed class InstallPlanResult {
@@ -56,7 +74,7 @@ class PluginInstallCoordinator(
         if (!verification.valid) {
             return InstallPlanResult.Rejected(verification.reason ?: "目录校验失败")
         }
-        val entry = signedCatalog.payload.entries.firstOrNull { it.id == entryId }
+        val entry = signedCatalog.payload.installableEntries.firstOrNull { it.id == entryId }
             ?: return InstallPlanResult.Rejected("目录中不存在插件: $entryId")
         if (!stagedFile.isFile) return InstallPlanResult.Rejected("插件包不存在")
         if (!artifactSha256.equals(entry.artifactSha256, ignoreCase = true)) {
@@ -86,7 +104,7 @@ class PluginInstallCoordinator(
                 artifactSha256 = artifactSha256,
                 preview = reviewedPackage.preview,
                 createdAtEpochMs = nowEpochMs,
-                expiresAtEpochMs = nowEpochMs + planTtlMs,
+                expiresAtEpochMs = minOf(nowEpochMs + planTtlMs, signedCatalog.payload.expiresAtEpochMs),
             ),
         )
     }

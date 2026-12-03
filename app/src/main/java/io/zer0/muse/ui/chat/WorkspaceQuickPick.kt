@@ -1,10 +1,9 @@
 package io.zer0.muse.ui.chat
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -21,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.screen.workspaceDirectoryLabelRes
 import io.zer0.muse.ui.theme.MuseCornerRadius
@@ -47,30 +47,36 @@ internal fun workspacePickFolders(entries: List<WorkspaceManager.WorkspaceEntry>
     entries.filter { it.isDirectory && !it.name.startsWith(".") }
 
 /**
- * 「更多 → 工作区」的下钻选择器。
- *
- * 第一层就是各个工作区：`listDir("")` 会把其它挂载一并作为目录列出，
- * 所以这里不再另写一份挂载列表（本项目反复出的问题就是抄第二份）。
+ * 从工作区根目录下钻，沿用目录列表对挂载和相对路径的处理。
  */
 @Composable
-internal fun WorkspaceQuickPickDialog(onOpen: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun WorkspaceQuickPickDialog(
+    onOpen: ((String) -> Unit)? = null,
+    onDismiss: () -> Unit,
+    sessionId: String? = null,
+    onSelectFile: ((String) -> Unit)? = null,
+) {
     val manager: WorkspaceManager = org.koin.compose.koinInject()
+    val pickingFile = onSelectFile != null
+    var editScope by remember(sessionId) { mutableStateOf(false) }
     val stack = remember { WorkspacePickStack() }
     var path by remember { mutableStateOf(WorkspacePickStack.ROOT) }
     var entries by remember { mutableStateOf<List<WorkspaceManager.WorkspaceEntry>?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
     var mountLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
-    LaunchedEffect(path) {
+    LaunchedEffect(path, sessionId, pickingFile) {
         entries = null
+        failure = null
         if (mountLabels.isEmpty()) {
             // 只为把 `docs:` 这种挂载根显示成人类看得懂的名字（标签表取一次就够）
             mountLabels = manager.mounts().associate { it.id to it.label }
         }
-        when (val result = manager.listDir(path)) {
+        val scope = if (pickingFile) manager.sessionMountIds(sessionId) else null
+        when (val result = manager.listDir(path, scope)) {
             is WorkspaceManager.ListResult.Success -> {
-                entries = workspacePickFolders(result.entries)
-                failure = null
+                entries = if (pickingFile) result.entries.filterNot { it.name.startsWith('.') }
+                else workspacePickFolders(result.entries)
             }
 
             is WorkspaceManager.ListResult.Error -> {
@@ -80,53 +86,76 @@ internal fun WorkspaceQuickPickDialog(onOpen: (String) -> Unit, onDismiss: () ->
         }
     }
 
+    if (editScope && !sessionId.isNullOrBlank()) {
+        io.zer0.muse.ui.workspace.SessionWorkspaceScopeDialog(sessionId, onDismiss = { editScope = false }, manager = manager)
+        return
+    }
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(MuseCornerRadius.CARD.dp),
             color = MaterialTheme.colorScheme.surface,
         ) {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                MuseListItem(
-                    onClick = if (stack.canGoBack) {
-                        { if (stack.back()) path = stack.current }
-                    } else {
-                        null
-                    },
-                    leadingContent = {
-                        Icon(
-                            imageVector = MuseIcons.arrowLeft,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                    headlineContent = {
-                        Text(workspacePickTitle(path, mountLabels, stringResource(R.string.workspace_title)))
-                    },
-                    supportingContent = { Text(stringResource(R.string.workspace_pick_hint)) },
-                )
-                val folders = entries.orEmpty()
-                if (folders.isEmpty()) {
+            LazyColumn {
+                item {
                     MuseListItem(
-                        headlineContent = {
-                            Text(
-                                stringResource(
-                                    if (failure == null) R.string.workspace_pick_empty else R.string.workspace_pick_failed,
-                                ),
-                            )
-                        },
-                        supportingContent = failure?.let { { Text(it) } },
-                    )
-                }
-                folders.forEach { entry ->
-                    MuseListItem(
-                        onClick = {
-                            stack.enter(WorkspacePickStack.normalize(entry.relativePath))
-                            path = stack.current
+                        onClick = if (stack.canGoBack) {
+                            { if (stack.back()) path = stack.current }
+                        } else {
+                            null
                         },
                         leadingContent = {
                             Icon(
-                                imageVector = MuseIcons.folder,
+                                imageVector = MuseIcons.arrowLeft,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(MuseIconSizes.iconMedium),
+                            )
+                        },
+                        headlineContent = {
+                            Text(workspacePickTitle(path, mountLabels, stringResource(R.string.workspace_title)))
+                        },
+                        supportingContent = {
+                            Text(stringResource(if (pickingFile) R.string.chat_artifact_choose_file else R.string.workspace_pick_hint))
+                        },
+                    )
+                }
+                if (!pickingFile && !sessionId.isNullOrBlank()) {
+                    item {
+                        MuseListItem(
+                            onClick = { editScope = true },
+                            headlineContent = { Text(stringResource(R.string.workspace_session_scope)) },
+                        )
+                    }
+                }
+                val visibleEntries = entries
+                if (visibleEntries == null) {
+                    item { MuseListItem(headlineContent = { MuseSpinner() }) }
+                } else if (visibleEntries.isEmpty()) {
+                    item {
+                        val message = when {
+                            failure != null -> R.string.workspace_pick_failed
+                            pickingFile -> R.string.chat_artifact_choose_empty
+                            else -> R.string.workspace_pick_empty
+                        }
+                        MuseListItem(
+                            headlineContent = { Text(stringResource(message)) },
+                            supportingContent = failure?.let { { Text(it) } },
+                        )
+                    }
+                }
+                items(visibleEntries.orEmpty(), key = { it.relativePath }) { entry ->
+                    MuseListItem(
+                        onClick = {
+                            if (entry.isDirectory) {
+                                stack.enter(WorkspacePickStack.normalize(entry.relativePath))
+                                path = stack.current
+                            } else {
+                                onSelectFile?.invoke(entry.relativePath)
+                            }
+                        },
+                        leadingContent = {
+                            Icon(
+                                imageVector = if (entry.isDirectory) MuseIcons.folder else MuseIcons.fileText,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(MuseIconSizes.iconMedium),
@@ -135,28 +164,34 @@ internal fun WorkspaceQuickPickDialog(onOpen: (String) -> Unit, onDismiss: () ->
                         // 与 WorkspaceScreen 条目行同一份内置目录映射，选择器与打开页叫法一致。
                         headlineContent = {
                             Text(
-                                workspaceDirectoryLabelRes(entry.name)
+                                entry.name.takeIf { entry.isDirectory }?.let(::workspaceDirectoryLabelRes)
                                     ?.let { stringResource(it) } ?: entry.name,
                             )
                         },
                     )
                 }
-                MuseListItem(
-                    onClick = { onOpen(path) },
-                    leadingContent = {
-                        Icon(
-                            imageVector = MuseIcons.folderOpen,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
+                if (onOpen != null) {
+                    item {
+                        MuseListItem(
+                            onClick = { onOpen(path) },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = MuseIcons.folderOpen,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(MuseIconSizes.iconMedium),
+                                )
+                            },
+                            headlineContent = { Text(stringResource(R.string.workspace_pick_open_here)) },
                         )
-                    },
-                    headlineContent = { Text(stringResource(R.string.workspace_pick_open_here)) },
-                )
-                MuseListItem(
-                    onClick = onDismiss,
-                    headlineContent = { Text(stringResource(R.string.common_cancel)) },
-                )
+                    }
+                }
+                item {
+                    MuseListItem(
+                        onClick = onDismiss,
+                        headlineContent = { Text(stringResource(R.string.common_cancel)) },
+                    )
+                }
             }
         }
     }

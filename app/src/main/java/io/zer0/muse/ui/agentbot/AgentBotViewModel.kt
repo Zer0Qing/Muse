@@ -4,7 +4,13 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
+import io.zer0.common.resultOf
+import io.zer0.memory.dream.MemoryMaintenanceLock
+import io.zer0.memory.runtime.SaveMemoryResult
+import io.zer0.memory.space.MemorySpaceRepository
 import io.zer0.muse.R
 import io.zer0.muse.computenode.BootstrapEvent
 import io.zer0.muse.computenode.BootstrapMode
@@ -66,7 +72,9 @@ import io.zer0.muse.data.agentbot.BotTaskEntity
 import io.zer0.muse.data.agentbot.BotTaskScheduler
 import io.zer0.muse.data.agentbot.BotTaskStatus
 import io.zer0.muse.data.agentbot.BotTaskStatusMachine
-import io.zer0.muse.data.agentbot.ChatTeachSkillRefiner
+import io.zer0.muse.data.agentbot.TaskSteeringTarget
+import io.zer0.muse.data.agentbot.PendingTaskInstruction
+import io.zer0.muse.data.agentbot.PendingTaskSteering
 import io.zer0.muse.data.agentbot.ConversationToolAllowanceStore
 import io.zer0.muse.data.agentbot.ForegroundCoordinator
 import io.zer0.muse.data.agentbot.LiveMissionProgressBus
@@ -76,11 +84,15 @@ import io.zer0.muse.data.agentbot.ReconnectActionKind
 import io.zer0.muse.data.agentbot.ReconnectCardPayload
 import io.zer0.muse.data.agentbot.ReviewDecision
 import io.zer0.muse.data.agentbot.RoutineTriggerType
+import io.zer0.muse.data.agentbot.RoutineWorkflowDecision
+import io.zer0.muse.data.agentbot.RoutineWorkflowRun
 import io.zer0.muse.data.agentbot.SpaceRefreshOutcome
 import io.zer0.muse.data.agentbot.StagedArtifactStore
 import io.zer0.muse.data.agentbot.StagedCandidatesUnavailableException
 import io.zer0.muse.data.agentbot.TaskCreationInput
 import io.zer0.muse.data.agentbot.TeachSkillCompiler
+import io.zer0.muse.data.agentbot.isScopedSkillRoutine
+import io.zer0.muse.data.agentbot.visibleInSpace
 import io.zer0.muse.data.agentbot.TranscriptRestorer
 import io.zer0.muse.data.agentbot.asScopeStates
 import io.zer0.muse.data.card.CardEntity
@@ -89,6 +101,9 @@ import io.zer0.muse.data.computenode.ComputeNodeMode
 import io.zer0.muse.data.computenode.ComputeNodeStatus
 import io.zer0.muse.data.computenode.RemoteComputeNodeDao
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
+import io.zer0.muse.data.skill.SCOPED_SKILL_ID_PREFIX
+import io.zer0.muse.data.skill.SkillEntity
+import io.zer0.muse.data.skill.SkillOwner
 import io.zer0.muse.data.skill.SkillRepository
 import io.zer0.muse.data.withResolvedEndpoint
 import io.zer0.muse.ui.chat.readImageContentBase64
@@ -106,11 +121,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -192,10 +209,10 @@ class AgentBotViewModel(
         progressBus?.liveSteps ?: MutableStateFlow(emptyMap())
     val sandboxLogs: StateFlow<List<LiveMissionProgressBus.SandboxLogLine>> =
         progressBus?.sandboxLogs ?: MutableStateFlow(emptyList())
-    val pendingSteerCounts: StateFlow<Map<String, Int>> =
-        progressBus?.pendingSteerCounts ?: MutableStateFlow(emptyMap())
-    val activeVirtualDisplay: StateFlow<LiveMissionProgressBus.ActiveVirtualDisplay?> =
-        progressBus?.activeVirtualDisplay ?: MutableStateFlow(null)
+    private val pendingSteering: StateFlow<Map<String, PendingTaskSteering>> =
+        progressBus?.pendingSteering ?: MutableStateFlow(emptyMap())
+    val activeVirtualDisplays: StateFlow<Map<Int, LiveMissionProgressBus.ActiveVirtualDisplay>> =
+        progressBus?.activeVirtualDisplays ?: MutableStateFlow(emptyMap())
     val modelRoutes: StateFlow<AgentModelRouter.Snapshot> =
         modelRouter?.snapshot ?: MutableStateFlow(AgentModelRouter.Snapshot())
     val squadIdentityBindings: StateFlow<Map<String, AgentSquadIdentityStore.IdentityBinding>> =
@@ -216,16 +233,36 @@ class AgentBotViewModel(
     val teachControlState: StateFlow<TeachOverlayController.UiState> =
         teachOverlayController?.state ?: MutableStateFlow(TeachOverlayController.UiState())
 
-    private val teachSkillCompiler = TeachSkillCompiler(
-        refiner = runCatching {
-            org.koin.core.context.GlobalContext.getOrNull()
-                ?.get<io.zer0.ai.ChatService>()
-                ?.let(::ChatTeachSkillRefiner)
-        }.getOrNull(),
-    )
+    private val teachSkillCompiler = TeachSkillCompiler()
+    private var teachRecordingTarget: TeachRecordingTarget? = null
+    private var teachStartJob: Job? = null
+    private val _teachReview = MutableStateFlow<TeachSkillReview?>(null)
+    internal val teachReview: StateFlow<TeachSkillReview?> = _teachReview.asStateFlow()
+    private val _preferenceDraft = MutableStateFlow<ExplicitPreferenceDraft?>(null)
+    internal val preferenceDraft: StateFlow<ExplicitPreferenceDraft?> = _preferenceDraft.asStateFlow()
+    private val replyPreferenceDraft = TurnAttachmentDraft<String>()
+    internal val replyPreference = replyPreferenceDraft.attachment
+    private val _replyPreferenceEditor = MutableStateFlow<ReplyPreferenceEditor?>(null)
+    internal val replyPreferenceEditor = _replyPreferenceEditor.asStateFlow()
+    private val _chatSkillDraft = MutableStateFlow<ChatSkillDraft?>(null)
+    internal val chatSkillDraft = _chatSkillDraft.asStateFlow()
+    private val chatSkillSelection = TurnAttachmentDraft<ChatSkillSelection>()
+    internal val selectedChatSkill = chatSkillSelection.attachment
     private val teachSkillRepository: SkillRepository? = runCatching {
         org.koin.core.context.GlobalContext.getOrNull()?.get<SkillRepository>()
     }.getOrNull()
+    internal val chatSkills: Flow<List<SkillEntity>> = combine(
+        composer.map { it.botId }.distinctUntilChanged(),
+        settingsRepository?.currentSpaceIdFlow ?: flowOf("default"),
+    ) { assistantId, spaceId -> assistantId.ifBlank { DEFAULT_BOT_ID } to spaceId }
+        .flatMapLatest { (assistantId, spaceId) ->
+            flow<List<SkillEntity>> {
+                emit(emptyList())
+                val repository = teachSkillRepository ?: return@flow
+                emitAll(repository.observeOwned(SkillOwner(assistantId, spaceId)))
+            }
+        }
+        .catch { error -> Logger.w("AgentBotVM", "无法读取空间技能", error) }
 
     val channelsFlow: StateFlow<List<io.zer0.muse.channel.ChannelConfig>> =
         channelManager?.channels ?: MutableStateFlow(emptyList())
@@ -251,6 +288,15 @@ class AgentBotViewModel(
 
     private val _asrState = MutableStateFlow(io.zer0.muse.asr.ASRState())
     val asrState: StateFlow<io.zer0.muse.asr.ASRState> = _asrState.asStateFlow()
+
+    private val _taskVoiceDraft = MutableStateFlow<TaskVoiceDraft?>(null)
+    internal val taskVoiceDraft = _taskVoiceDraft.asStateFlow()
+    private val _taskSteeringSelection = MutableStateFlow<TaskSteeringSelection?>(null)
+    internal val taskSteeringSelection = _taskSteeringSelection.asStateFlow()
+    private var taskSteeringSelectionId = 0L
+    private var taskVoiceRequest = 0L
+    private var taskVoiceRecording: Long? = null
+    private var taskVoiceTargetJob: Job? = null
 
     private val asrCoordinator: io.zer0.muse.asr.StreamingAsrCoordinator? = appContext?.let { ctx ->
         io.zer0.muse.asr.StreamingAsrCoordinator(
@@ -380,9 +426,12 @@ class AgentBotViewModel(
 
     private val _taskDetails = MutableStateFlow<AgentBotUiState.TaskDetails?>(null)
     val taskDetails: StateFlow<AgentBotUiState.TaskDetails?> = _taskDetails.asStateFlow()
+    private var taskDetailsJob: Job? = null
+    private var taskDetailsRequest = 0L
 
     private val _candidatePreview = MutableStateFlow<AgentBotUiState.CandidatePreview?>(null)
-    val candidatePreview: StateFlow<AgentBotUiState.CandidatePreview?> = _candidatePreview.asStateFlow()
+    internal val candidatePreview: StateFlow<AgentBotUiState.CandidatePreview?> = _candidatePreview.asStateFlow()
+    private var candidatePreviewJob: Job? = null
 
     /** 解析后的 canonical 会话。宿主只给 assistantId 时，页面靠它恢复上次的会话。 */
     private val _boundSessionId = MutableStateFlow("")
@@ -392,10 +441,15 @@ class AgentBotViewModel(
     private val scopeRequest = MutableStateFlow<ScopeRequest?>(null)
 
     /** 必须在 scopeRequest 声明之后初始化，避免 Kotlin 属性初始化顺序 NPE。 */
-    val routinesFlow: Flow<List<BotRoutineEntity>> =
-        scopeRequest.flatMapLatest { req ->
-            val botId = req?.assistantId.orEmpty().ifBlank { DEFAULT_BOT_ID }
-            routineEngine?.observeByBot(botId) ?: flowOf(emptyList())
+    val routinesFlow: Flow<List<BotRoutineEntity>> = combine(
+        scopeRequest,
+        settingsRepository?.currentSpaceIdFlow ?: flowOf("default"),
+    ) { request, spaceId -> request?.assistantId.orEmpty().ifBlank { DEFAULT_BOT_ID } to spaceId }
+        .flatMapLatest { (botId, spaceId) ->
+            flow<List<BotRoutineEntity>> {
+                emit(emptyList())
+                routineEngine?.observeByBot(botId, spaceId)?.let { emitAll(it) }
+            }
         }
 
     val watchersFlow: Flow<List<AgentWatcherEntity>> =
@@ -458,6 +512,27 @@ class AgentBotViewModel(
     private var mentionRoster: List<AgentMentionDispatch.Target> = emptyList()
 
     init {
+        settingsRepository?.let { settings ->
+            viewModelScope.launch {
+                settings.currentSpaceIdFlow
+                    .catch { error -> Logger.w("AgentBotVM", "无法观察本次回复的记忆空间", error) }
+                    .collect { spaceId ->
+                        replyPreferenceDraft.clearOtherSpace(spaceId)
+                        chatSkillSelection.clearOtherSpace(spaceId)
+                        _replyPreferenceEditor.update { editor -> editor?.takeIf { it.scope.spaceId == spaceId } }
+                        _chatSkillDraft.update { draft ->
+                            draft?.takeIf { it.saving || it.scope.spaceId == spaceId }
+                        }
+                        if (teachRecordingTarget?.scope?.spaceId?.let { it != spaceId } == true) {
+                            cancelTeachRecording()
+                            showPreferenceMessage(R.string.agent_hub_teach_scope_changed)
+                        }
+                        _teachReview.update { review ->
+                            review?.takeIf { it.saving || it.target.scope.spaceId == spaceId }
+                        }
+                    }
+            }
+        }
         viewModelScope.launch {
             combine(scopeRequest, scopeRetry) { request, token -> request to token }
                 .flatMapLatest { (request, token) ->
@@ -702,7 +777,7 @@ class AgentBotViewModel(
                 io.zer0.muse.automation.executors.AccessibilityExecutor(context).isAvailableSync()
             }.getOrDefault(false)
             val virtualDisplayReady = runCatching {
-                progressBus?.activeVirtualDisplay?.value != null ||
+                progressBus?.activeVirtualDisplays?.value?.isNotEmpty() == true ||
                     io.zer0.muse.automation.vdisplay.VirtualDisplayHandoffRegistry
                         .list(System.currentTimeMillis()).isNotEmpty()
             }.getOrDefault(false)
@@ -1535,6 +1610,338 @@ class AgentBotViewModel(
         return bridge.writableScope(currentBotId, currentMemorySpaceId())
     }
 
+    internal fun beginExplicitPreference() = openExplicitPreference(sourceMessageId = null)
+
+    internal fun beginExplicitPreferenceFromMessage(messageId: String) = openExplicitPreference(messageId)
+
+    private fun openExplicitPreference(sourceMessageId: String?) {
+        if (_preferenceDraft.value != null) return
+        val bridge = memoryBridge ?: return
+        val settings = settingsRepository ?: return
+        val botId = currentBotId
+        val origin = currentSessionId
+        val generation = ProcessWriteGate.generation
+        viewModelScope.launch {
+            resultOf {
+                val initialText = if (sourceMessageId == null) "" else {
+                    preferenceSourceText(sourceMessageId, origin) ?: return@resultOf null
+                }
+                val assistant = assistantRepository?.getById(botId) ?: return@resultOf null
+                val spaceId = settings.currentSpaceIdFlow.first()
+                val plan = bridge.aboutYouPlan(botId, spaceId, settings.memoryEnabledFlow.first(), assistant)
+                val scope = plan.ownScope ?: return@resultOf null
+                val spaces = org.koin.core.context.GlobalContext.get().get<MemorySpaceRepository>()
+                val space = spaces.getSpace(scope.spaceId) ?: return@resultOf null
+                ExplicitPreferenceDraft(
+                    scope = scope,
+                    assistantName = assistant.name,
+                    spaceName = space.name,
+                    originSessionId = origin,
+                    restoreGeneration = generation,
+                    sourceMessageId = sourceMessageId,
+                    initialText = initialText,
+                )
+            }.onSuccess { draft ->
+                if (draft == null) {
+                    showPreferenceMessage(R.string.agent_about_you_preference_unavailable)
+                } else if (currentBotId == botId && currentSessionId == origin && generation == ProcessWriteGate.generation) {
+                    _preferenceDraft.compareAndSet(null, draft)
+                }
+            }.onError { _, error ->
+                Logger.w("AgentBotVM", "Could not open preference editor: " + error?.javaClass?.simpleName)
+                showPreferenceMessage(R.string.agent_about_you_preference_unavailable)
+            }
+        }
+    }
+
+    private suspend fun preferenceSourceText(messageId: String, sessionId: String): String? {
+        if (sessionId.isBlank()) return null
+        val message = sessions.getMessageById(messageId) ?: return null
+        if (message.sessionId != sessionId || message.role != io.zer0.ai.core.MessageRole.USER.name) return null
+        return io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(message.content)
+            .trim()
+            .takeIf(String::isNotEmpty)
+    }
+
+    internal fun dismissExplicitPreference() {
+        if (_preferenceDraft.value?.saving != true) _preferenceDraft.value = null
+    }
+
+    internal fun saveExplicitPreference(text: String) {
+        val draft = _preferenceDraft.value ?: return
+        if (draft.saving || text.isBlank()) return
+        val bridge = memoryBridge ?: return
+        val settings = settingsRepository ?: return
+        val saving = draft.copy(saving = true, error = null)
+        if (!_preferenceDraft.compareAndSet(draft, saving)) return
+        viewModelScope.launch {
+            val error = resultOf {
+                MemoryMaintenanceLock.mutex.withLock {
+                    val source = draft.sourceMessageId
+                    if (source != null && preferenceSourceText(source, draft.originSessionId) != draft.initialText) {
+                        return@withLock R.string.agent_about_you_preference_message_changed
+                    }
+                    val spaceRepo = org.koin.core.context.GlobalContext.get().get<MemorySpaceRepository>()
+                    if (spaceRepo.getSpace(draft.scope.spaceId) == null) {
+                        return@withLock R.string.agent_about_you_preference_scope_changed
+                    }
+                    val spaceId = settings.currentSpaceIdFlow.first()
+                    val currentScope = bridge.writableScope(currentBotId, spaceId)
+                    if (draft.scope != currentScope || draft.originSessionId != currentSessionId ||
+                        draft.restoreGeneration != ProcessWriteGate.generation || ProcessWriteGate.restoring
+                    ) {
+                        return@withLock R.string.agent_about_you_preference_scope_changed
+                    }
+                    val quote = text.trim().takeIf { source != null && it in draft.initialText }
+                    when (bridge.saveExplicitPreference(draft.scope, text, draft.originSessionId, source, quote)) {
+                        is SaveMemoryResult.Saved -> null
+                        is SaveMemoryResult.Rejected -> R.string.agent_about_you_preference_failed
+                    }
+                }
+            }
+            error.onSuccess { message ->
+                if (message == null) {
+                    _preferenceDraft.compareAndSet(saving, null)
+                    showPreferenceMessage(R.string.agent_about_you_preference_saved)
+                } else {
+                    _preferenceDraft.compareAndSet(saving, draft.copy(error = message))
+                }
+            }.onError { _, cause ->
+                Logger.w("AgentBotVM", "Could not save explicit preference: " + cause?.javaClass?.simpleName)
+                _preferenceDraft.compareAndSet(saving, draft.copy(error = R.string.agent_about_you_preference_failed))
+            }
+        }
+    }
+
+    private fun showPreferenceMessage(resource: Int) {
+        appContext?.getString(resource)?.let { io.zer0.muse.ui.common.feedback.MuseToast.show(it) }
+    }
+
+    internal fun openReplyPreferenceEditor() {
+        if (_replyPreferenceEditor.value != null || ProcessWriteGate.restoring) return
+        val botId = currentBotId
+        val sessionId = currentSessionId
+        val generation = scopeGeneration
+        val restore = ProcessWriteGate.generation
+        viewModelScope.launch {
+            resultOf {
+                val space = settingsRepository?.currentSpaceIdFlow?.first() ?: "default"
+                ReplyPreferenceScope(botId, sessionId, space, generation, restore)
+            }.onSuccess { scope ->
+                if (!replyPreferenceScopeIsCurrent(scope)) return@onSuccess
+                val current = replyPreference.value?.takeIf {
+                    it.scope.spaceId == scope.spaceId && replyPreferenceScopeIsCurrent(it.scope)
+                }
+                _replyPreferenceEditor.compareAndSet(null, ReplyPreferenceEditor(scope, current?.value.orEmpty()))
+            }.onError { _, error ->
+                Logger.w("AgentBotVM", "无法读取本次回复偏好所在空间", error)
+                showPreferenceMessage(R.string.agent_about_you_preference_unavailable)
+            }
+        }
+    }
+
+    internal fun dismissReplyPreferenceEditor() {
+        _replyPreferenceEditor.value = null
+    }
+
+    internal fun attachReplyPreference(text: String) {
+        val editor = _replyPreferenceEditor.value ?: return
+        val preference = text.trim().take(io.zer0.muse.data.agentbot.MAX_REPLY_PREFERENCE_CHARS)
+        if (preference.isBlank()) return
+        viewModelScope.launch {
+            resultOf {
+                val space = settingsRepository?.currentSpaceIdFlow?.first() ?: "default"
+                editor.scope.spaceId == space && replyPreferenceScopeIsCurrent(editor.scope)
+            }.onSuccess { valid ->
+                if (!_replyPreferenceEditor.compareAndSet(editor, null)) return@onSuccess
+                if (valid) replyPreferenceDraft.attach(editor.scope, preference)
+                else showPreferenceMessage(R.string.agent_about_you_preference_scope_changed)
+            }.onError { _, error ->
+                Logger.w("AgentBotVM", "无法确认本次回复偏好所在空间", error)
+                showPreferenceMessage(R.string.agent_about_you_preference_unavailable)
+            }
+        }
+    }
+
+    internal fun clearReplyPreference() = replyPreferenceDraft.clear()
+
+    private fun replyPreferenceScopeIsCurrent(scope: ReplyPreferenceScope): Boolean =
+        !ProcessWriteGate.restoring &&
+            scope.matchesConversation(currentBotId, currentSessionId, scopeGeneration, ProcessWriteGate.generation)
+
+    internal fun beginChatSkill(messageId: String) {
+        if (_chatSkillDraft.value != null || ProcessWriteGate.restoring) return
+        val assistantId = currentBotId
+        val sessionId = currentSessionId
+        val generation = scopeGeneration
+        val restoreGeneration = ProcessWriteGate.generation
+        if (sessionId.isBlank()) return
+        viewModelScope.launch {
+            resultOf {
+                val source = chatSkillSourceText(sessionId, messageId) ?: return@resultOf null
+                val assistant = assistantRepository?.getById(assistantId) ?: return@resultOf null
+                val spaces = org.koin.core.context.GlobalContext.get().get<MemorySpaceRepository>()
+                val spaceId = settingsRepository?.currentSpaceIdFlow?.first() ?: "default"
+                val space = spaces.getSpace(spaceId) ?: return@resultOf null
+                ChatSkillDraft(
+                    scope = ReplyPreferenceScope(assistantId, sessionId, spaceId, generation, restoreGeneration),
+                    assistantName = assistant.name,
+                    spaceName = space.name,
+                    messageId = messageId,
+                    sourceText = source,
+                )
+            }.onSuccess { draft ->
+                if (draft == null) showPreferenceMessage(R.string.agent_chat_skill_source_unavailable)
+                else if (replyPreferenceScopeIsCurrent(draft.scope)) _chatSkillDraft.compareAndSet(null, draft)
+            }.onError { _, error ->
+                Logger.w("AgentBotVM", "无法打开聊天技能草稿", error)
+                showPreferenceMessage(R.string.agent_chat_skill_unavailable)
+            }
+        }
+    }
+
+    internal fun dismissChatSkill() {
+        _chatSkillDraft.update { it?.takeIf(ChatSkillDraft::saving) }
+    }
+
+    internal fun saveChatSkill(name: String, instructions: String) {
+        val draft = _chatSkillDraft.value ?: return
+        val title = name.trim().take(MAX_CHAT_SKILL_NAME)
+        val body = instructions.trim()
+        if (draft.saving || title.isBlank() || body.isBlank() || body.length > io.zer0.muse.tools.SkillImporter.MAX_PROMPT_CHARS) return
+        val saving = draft.copy(saving = true, error = null)
+        if (!_chatSkillDraft.compareAndSet(draft, saving)) return
+        viewModelScope.launch {
+            resultOf {
+                MemoryMaintenanceLock.mutex.withLock {
+                    if (chatSkillSourceText(draft.scope.sessionId, draft.messageId) != draft.sourceText) {
+                        return@withLock R.string.agent_about_you_preference_message_changed
+                    }
+                    if (!matchesChatSkillScope(draft.scope)) return@withLock R.string.agent_about_you_preference_scope_changed
+                    val repository = checkNotNull(teachSkillRepository)
+                    repository.insertOwned(
+                        owner = SkillOwner(draft.scope.assistantId, draft.scope.spaceId),
+                        entity = SkillEntity(
+                            id = SCOPED_SKILL_ID_PREFIX + java.util.UUID.randomUUID(),
+                            name = title,
+                            description = title,
+                            implementationKotlin = io.zer0.muse.tools.SkillImporter.encodePromptText(body),
+                            category = "user",
+                            sourceSessionId = draft.scope.sessionId,
+                            sourceMessageId = draft.messageId,
+                        ),
+                    )
+                    null
+                }
+            }.onSuccess { error ->
+                _chatSkillDraft.compareAndSet(saving, error?.let { draft.copy(error = it) })
+                if (error == null) showPreferenceMessage(R.string.agent_chat_skill_saved)
+            }.onError { _, error ->
+                Logger.w("AgentBotVM", "无法保存聊天技能", error)
+                _chatSkillDraft.compareAndSet(saving, draft.copy(error = R.string.common_save_failed))
+            }
+        }
+    }
+
+    private suspend fun chatSkillSourceText(sessionId: String, messageId: String): String? {
+        val message = sessions.getMessageById(messageId) ?: return null
+        if (message.sessionId != sessionId || message.role !in CHAT_SKILL_SOURCE_ROLES) return null
+        return io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(message.content).trim()
+            .takeIf(String::isNotEmpty)
+    }
+
+    private suspend fun matchesChatSkillScope(scope: ReplyPreferenceScope): Boolean {
+        val spaceId = settingsRepository?.currentSpaceIdFlow?.first() ?: "default"
+        return spaceId == scope.spaceId && replyPreferenceScopeIsCurrent(scope)
+    }
+
+    private fun chatSkillScope(skill: SkillEntity): ReplyPreferenceScope =
+        ReplyPreferenceScope(skill.ownerAssistantId, currentSessionId, skill.ownerSpaceId, scopeGeneration, ProcessWriteGate.generation)
+
+    internal fun selectChatSkill(skill: SkillEntity, onSelected: () -> Unit) {
+        val scope = chatSkillScope(skill)
+        viewModelScope.launch {
+            resultOf {
+                val active = resolveChatSkill(scope, skill.id) ?: return@resultOf false
+                chatSkillSelection.attach(scope, ChatSkillSelection(active.id, active.name))
+                true
+            }.onSuccess { ok ->
+                if (ok) onSelected() else showPreferenceMessage(R.string.agent_chat_skill_unavailable)
+            }.onError { _, error ->
+                Logger.w("AgentBotVM", "无法选择聊天技能", error)
+                showPreferenceMessage(R.string.agent_chat_skill_unavailable)
+            }
+        }
+    }
+
+    internal fun clearSelectedChatSkill() = chatSkillSelection.clear()
+
+    private suspend fun resolveChatSkill(scope: ReplyPreferenceScope, skillId: String): SkillEntity? {
+        if (!replyPreferenceScopeIsCurrent(scope)) return null
+        val owner = SkillOwner(scope.assistantId, scope.spaceId)
+        val skill = teachSkillRepository?.getOwned(owner, skillId) ?: return null
+        return skill.takeIf { it.enabled && matchesChatSkillScope(scope) }
+    }
+
+    private suspend fun resolveSelectedChatSkill(selection: TurnAttachmentDraft.Attachment<ChatSkillSelection>): String? =
+        resultOf {
+            val skill = resolveChatSkill(selection.scope, selection.value.id) ?: return@resultOf null
+            val instructions = io.zer0.muse.tools.SkillImporter.decodePromptText(skill.implementationKotlin)
+                ?.trim()
+                ?.takeIf(String::isNotBlank) ?: return@resultOf null
+            val context = appContext
+            if (skill.teachProfileJson.isBlank() || context == null) instructions else {
+                io.zer0.muse.data.agentbot.TeachSkillCompatibility.annotate(
+                    skill, instructions, io.zer0.muse.data.agentbot.TeachAppVersionReader.installed(context),
+                )
+            }
+        }.onError { _, error ->
+            Logger.w("AgentBotVM", "无法读取已选择的技能", error)
+        }.getOrNull()
+
+    internal suspend fun readChatSkillSource(skill: SkillEntity): String? {
+        val scope = chatSkillScope(skill)
+        if (!matchesChatSkillScope(scope)) return null
+        val owner = SkillOwner(scope.assistantId, scope.spaceId)
+        val stored = teachSkillRepository?.getOwned(owner, skill.id) ?: return null
+        val source = chatSkillSourceText(stored.sourceSessionId, stored.sourceMessageId)
+        return source.takeIf { matchesChatSkillScope(scope) }
+    }
+
+    internal fun setChatSkillEnabled(skill: SkillEntity, enabled: Boolean) {
+        changeChatSkill(skill, clearSelection = !enabled) { repository, owner ->
+            repository.setOwnedEnabled(owner, skill.id, enabled)
+        }
+    }
+
+    internal fun deleteChatSkill(skill: SkillEntity) {
+        changeChatSkill(skill, clearSelection = true) { repository, owner -> repository.deleteOwned(owner, skill.id) }
+    }
+
+    private fun changeChatSkill(
+        skill: SkillEntity,
+        clearSelection: Boolean,
+        change: suspend (SkillRepository, SkillOwner) -> Boolean,
+    ) {
+        val scope = chatSkillScope(skill)
+        viewModelScope.launch {
+            resultOf {
+                MemoryMaintenanceLock.mutex.withLock {
+                    matchesChatSkillScope(scope) && change(
+                        checkNotNull(teachSkillRepository),
+                        SkillOwner(scope.assistantId, scope.spaceId),
+                    )
+                }
+            }.onSuccess { changed ->
+                if (!changed) showPreferenceMessage(R.string.agent_chat_skill_unavailable)
+                else if (clearSelection) chatSkillSelection.clearIf { it.id == skill.id }
+            }.onError { _, error ->
+                Logger.w("AgentBotVM", "无法更改聊天技能", error)
+                showPreferenceMessage(R.string.common_save_failed)
+            }
+        }
+    }
+
     /** 删除一条「关于你」记忆。共享全局库的行只读，不发起写入。 */
     fun deleteMemoryFact(fact: AboutYouFact) {
         val bridge = memoryBridge ?: return
@@ -1747,14 +2154,22 @@ class AgentBotViewModel(
 
     fun shouldUseApiRecording(): Boolean = asrCoordinator?.shouldUseApiRecording() == true
 
-    fun startStreamingAsr(): Boolean = asrCoordinator?.startStreamingAsr() == true
+    fun startStreamingAsr(): Boolean {
+        val recipient = composerRecipient() ?: return false
+        return _taskVoiceDraft.value == null && asrCoordinator?.startStreamingAsr {
+            _taskVoiceDraft.value == null && composerRecipient() == recipient
+        } == true
+    }
 
-    fun stopStreamingAsrAndSend() {
-        asrCoordinator?.stopStreamingAsrAndSend {
-            if (ui.composer.value.text.isNotBlank()) {
-                send()
-            }
-        }
+    private fun voiceDraftScopeKey(): String = "$scopeGeneration/$currentBotId/$currentSessionId"
+
+    internal fun applySystemVoiceDraft(expectedRecipient: String?, spoken: String) {
+        if (expectedRecipient == null || composerRecipient() != expectedRecipient || _taskVoiceDraft.value != null || spoken.isBlank()) return
+        onComposerTextChange(io.zer0.muse.ui.speech.SpeechInput.appendSegment(ui.composer.value.text, spoken))
+    }
+
+    fun stopStreamingAsr() {
+        asrCoordinator?.stopStreamingAsr()
     }
 
     fun cancelStreamingAsr() {
@@ -1762,7 +2177,120 @@ class AgentBotViewModel(
     }
 
     fun disposeAsr() {
+        taskVoiceRecording = null
         asrCoordinator?.dispose()
+    }
+
+    internal fun openTaskVoiceDraft(taskId: String) {
+        if (taskId.isBlank() || currentSessionId.isBlank() || ProcessWriteGate.restoring || asrState.value.isRecording) return
+        val request = ++taskVoiceRequest
+        val scope = voiceDraftScopeKey()
+        val generation = ProcessWriteGate.generation
+        viewModelScope.launch {
+            val task = resultOf { repository.getTask(taskId) }
+                .onError { _, error -> Logger.w("AgentBotVM", "无法读取插话任务", error) }.getOrNull()
+            if (request != taskVoiceRequest || scope != voiceDraftScopeKey() || ProcessWriteGate.generation != generation) return@launch
+            if (task == null || task.botId != currentBotId || task.originSessionId != currentSessionId || BotTaskStatus.isTerminal(task.status)) {
+                appContext?.getString(R.string.agent_steer_voice_send_failed)?.let { io.zer0.muse.ui.common.feedback.MuseToast.show(it) }
+                return@launch
+            }
+            if (asrState.value.isRecording) return@launch
+            disposeAsr()
+            val draft = TaskVoiceDraft(
+                request, TaskSteeringTarget.from(task), scope, generation,
+                io.zer0.muse.tools.ToolDataPrivacy.redactText(task.goal).take(160),
+            )
+            _taskVoiceDraft.value = draft
+            observeTaskVoiceTarget(draft)
+        }
+    }
+
+    private fun observeTaskVoiceTarget(draft: TaskVoiceDraft) {
+        taskVoiceTargetJob?.cancel()
+        taskVoiceTargetJob = viewModelScope.launch {
+            val changed = resultOf {
+                repository.observeTask(draft.target.taskId).first { it == null || !draft.target.accepts(it) }
+            }.onError { _, error -> Logger.w("AgentBotVM", "无法观察插话任务状态", error) }
+            if (changed is io.zer0.common.Result.Error) return@launch
+            _taskVoiceDraft.update { current ->
+                if (current?.requestId == draft.requestId) current.copy(targetUnavailable = true) else current
+            }
+            if (taskVoiceRecording == draft.requestId) disposeAsr()
+        }
+    }
+
+    private fun currentTaskVoiceDraft(request: Long): TaskVoiceDraft? = _taskVoiceDraft.value?.takeIf {
+        it.requestId == request && it.scopeKey == voiceDraftScopeKey() && !it.sending &&
+            !ProcessWriteGate.restoring && it.restoreGeneration == ProcessWriteGate.generation
+    }
+
+    internal fun editTaskVoiceDraft(request: Long, text: String) {
+        val draft = currentTaskVoiceDraft(request) ?: return
+        _taskVoiceDraft.value = draft.copy(text = text, sendFailed = false)
+    }
+
+    internal fun startTaskVoiceRecording(request: Long): Boolean {
+        val draft = currentTaskVoiceDraft(request)?.takeUnless { it.targetUnavailable } ?: return false
+        val started = asrCoordinator?.startDraftCapture(
+            readDraft = { draft.text },
+            writeDraft = { update ->
+                currentTaskVoiceDraft(request)?.takeUnless { it.targetUnavailable }?.let { target ->
+                    editTaskVoiceDraft(request, update(target.text))
+                }
+            },
+            isCurrent = { currentTaskVoiceDraft(request)?.targetUnavailable == false },
+        ) == true
+        if (started) taskVoiceRecording = request
+        return started
+    }
+
+    internal fun stopTaskVoiceRecording(request: Long) {
+        if (taskVoiceRecording == request) {
+            asrCoordinator?.stopStreamingAsr {
+                if (taskVoiceRecording == request) taskVoiceRecording = null
+            }
+        }
+    }
+
+    internal fun cancelTaskVoiceRecording(request: Long) {
+        if (taskVoiceRecording != request) return
+        taskVoiceRecording = null
+        asrCoordinator?.cancelStreamingAsr()
+    }
+
+    internal fun applyTaskSystemVoiceDraft(request: Long, transcript: String) {
+        val draft = currentTaskVoiceDraft(request)?.takeUnless { it.targetUnavailable } ?: return
+        if (transcript.isNotBlank()) {
+            editTaskVoiceDraft(request, io.zer0.muse.ui.speech.SpeechInput.appendSegment(draft.text, transcript))
+        }
+    }
+
+    internal fun submitTaskVoiceDraft(request: Long) {
+        val draft = _taskVoiceDraft.value?.takeIf { it.requestId == request && !it.sending && !it.targetUnavailable } ?: return
+        if (currentTaskVoiceDraft(request) == null) {
+            _taskVoiceDraft.compareAndSet(draft, draft.copy(sendFailed = true))
+            return
+        }
+        if (draft.text.isBlank() || asrState.value.isRecording) return
+        val sending = draft.copy(sending = true, sendFailed = false)
+        if (!_taskVoiceDraft.compareAndSet(draft, sending)) return
+        viewModelScope.launch {
+            val accepted = resultOf { scheduler.steerTask(draft.target, draft.text, draft.restoreGeneration) }
+                .onError { _, error -> Logger.w("AgentBotVM", "无法发送任务插话", error) }.getOrNull() == true
+            val latest = _taskVoiceDraft.value?.takeIf { it.requestId == request && it.sending } ?: return@launch
+            if (accepted) dismissTaskVoiceDraft(request)
+            else _taskVoiceDraft.compareAndSet(latest, latest.copy(sending = false, sendFailed = true))
+        }
+    }
+
+    internal fun dismissTaskVoiceDraft(request: Long? = null) {
+        val current = _taskVoiceDraft.value
+        if (request != null && current?.requestId != request) return
+        taskVoiceRequest++
+        taskVoiceTargetJob?.cancel()
+        taskVoiceTargetJob = null
+        _taskVoiceDraft.value = null
+        if (taskVoiceRecording != null) disposeAsr()
     }
 
     override fun onCleared() {
@@ -1791,11 +2319,28 @@ class AgentBotViewModel(
         val scopeChanged = assistantId != previousBotId ||
             (originSessionId.isNotBlank() && originSessionId != currentSessionId)
         if (scopeChanged) {
+            dismissTaskVoiceDraft()
+            closeTaskSteeringQueue()
+            asrCoordinator?.let { asr ->
+                val audio = asr.state.value
+                if (audio.isRecording || audio.status == io.zer0.muse.asr.ASRStatus.Stopping) {
+                    asr.cancelStreamingAsr()
+                } else {
+                    asr.dispose()
+                }
+            }
             scopeGeneration += 1L
             composerDraftGeneration += 1L
             pendingComposerSubmission = null
             pendingRefineTarget = null
-            _taskDetails.value = null
+            clearReplyPreference()
+            dismissReplyPreferenceEditor()
+            clearSelectedChatSkill()
+            dismissChatSkill()
+            cancelTeachRecording()
+            dismissTeachReview()
+            closeTaskDetails()
+            closeCandidatePreview()
             ui.setSending(false)
             ui.setError(null)
             activeForegroundTurnIdentity = null
@@ -1860,7 +2405,7 @@ class AgentBotViewModel(
             }
             Triple(scope, entries, transcript)
         }
-        return combine(baseFlow, liveSteps, pendingSteerCounts) { (scope, entries, transcript), _, _ ->
+        return combine(baseFlow, liveSteps, pendingSteering) { (scope, entries, transcript), _, _ ->
             project(scope, entries, transcript)
         }
     }
@@ -1914,7 +2459,7 @@ class AgentBotViewModel(
     ): AgentBotProjection {
         val approvedAwaitingRetry = approvedAwaitingRetryTaskIds(scope)
         val liveStepMap = progressBus?.liveSteps?.value.orEmpty()
-        val steerCounts = progressBus?.pendingSteerCounts?.value.orEmpty()
+        val generation = ProcessWriteGate.generation
         val persistedStepsByTask = groupPersistedStepsByTask(scope)
         val mergedStepsByTask = scope.tasks.associate { task ->
             val persisted = persistedStepsByTask[task.taskId].orEmpty()
@@ -1935,10 +2480,15 @@ class AgentBotViewModel(
             task.taskId to merged
         }
         val rows = scope.tasks.map { task ->
+            val steering = TaskSteeringTarget.from(task)
             task.toRow(
                 approvedAwaitingRetry = task.taskId in approvedAwaitingRetry,
                 steps = mergedStepsByTask[task.taskId].orEmpty(),
-                pendingSteerCount = steerCounts[task.taskId] ?: 0,
+                pendingSteerCount = if (steering.accepts(task)) {
+                    progressBus?.currentSteering(steering, generation)?.instructions?.size ?: 0
+                } else {
+                    0
+                },
             )
         }
         val annotationsByMessage = scope.annotations
@@ -2072,6 +2622,10 @@ class AgentBotViewModel(
         }
         lastProjection = projection
         _pendingCandidates.value = projection.candidates
+        val openedCandidate = _candidatePreview.value?.stagedId.orEmpty()
+        if (openedCandidate.isNotEmpty() && projection.candidates.none { it.stagedId == openedCandidate }) {
+            closeCandidatePreview()
+        }
         ui.setTaskBoard(
             AgentBotUiState.TaskBoard(
                 tasks = projection.taskRows,
@@ -2241,28 +2795,36 @@ class AgentBotViewModel(
         }
     }
 
+    private val composerOwner = java.util.UUID.randomUUID().toString()
+
+    internal fun composerRecipient(): String? {
+        if (ProcessWriteGate.restoring) return null
+        return "$composerOwner/$scopeGeneration/$composerDraftGeneration/${ProcessWriteGate.generation}/$currentBotId/$currentSessionId"
+    }
+
     fun addPendingImage(uri: Uri, context: Context) {
-        if (ui.composer.value.pendingImages.size >= AgentBotUiState.MAX_PENDING_IMAGES) {
-            ui.setError(AgentBotError.ATTACHMENT_LIMIT)
-            return
-        }
-        val botAtStart = currentBotId
-        val sessionAtStart = currentSessionId
-        val scopeGenerationAtStart = scopeGeneration
-        val draftGenerationAtStart = composerDraftGeneration
+        val recipient = composerRecipient() ?: return
+        addPendingImages(recipient, listOf(uri), context)
+    }
+
+    internal fun addPendingImages(recipient: String, uris: List<Uri>, context: Context) {
         viewModelScope.launch {
-            if (isCurrentComposerDraft(botAtStart, sessionAtStart, scopeGenerationAtStart, draftGenerationAtStart)) {
-                ui.setError(null)
-            }
-            val image = readImageContentBase64(uri, context) { error ->
-                Logger.w("AgentBotVM", "读取图片附件失败: ${error.message}", error)
-            }
-            if (!isCurrentComposerDraft(botAtStart, sessionAtStart, scopeGenerationAtStart, draftGenerationAtStart)) {
-                Logger.w("AgentBotVM", "忽略已切换作用域或草稿的图片读取结果")
-            } else if (image.isBlank()) {
-                ui.setError(AgentBotError.ATTACHMENT_FAILED)
-            } else if (!ui.addPendingImage(image)) {
-                ui.setError(AgentBotError.ATTACHMENT_LIMIT)
+            if (recipient != composerRecipient()) return@launch
+            ui.setError(null)
+            for (uri in uris) {
+                if (recipient != composerRecipient()) return@launch
+                if (ui.composer.value.pendingImages.size >= AgentBotUiState.MAX_PENDING_IMAGES) {
+                    ui.setError(AgentBotError.ATTACHMENT_LIMIT)
+                    return@launch
+                }
+                val image = readImageContentBase64(uri, context.applicationContext)
+                if (recipient != composerRecipient()) return@launch
+                if (image.isBlank()) {
+                    ui.setError(AgentBotError.ATTACHMENT_FAILED)
+                } else if (!ui.addPendingImage(image)) {
+                    ui.setError(AgentBotError.ATTACHMENT_LIMIT)
+                    return@launch
+                }
             }
         }
     }
@@ -2313,6 +2875,12 @@ class AgentBotViewModel(
         val scopeGenerationAtSubmit = scopeGeneration
         val draftGenerationAtSubmit = composerDraftGeneration
         val submissionId = ++submissionGeneration
+        val reservedPreference = if (submittedComposer != null) replyPreferenceDraft.reserve(submissionId) else null
+        val reservedSkill = if (submittedComposer != null) chatSkillSelection.reserve(submissionId) else null
+        fun releaseAttachments() {
+            replyPreferenceDraft.settle(reservedPreference, accepted = false)
+            chatSkillSelection.settle(reservedSkill, accepted = false)
+        }
         activeSubmissionGeneration = submissionId
         pendingComposerSubmission = PendingComposerSubmission(
             submissionId = submissionId,
@@ -2339,6 +2907,7 @@ class AgentBotViewModel(
                 // 绑定读不出来：中止本次发送。新建会话会覆盖绑定，
                 // 用户原来的历史看起来就像"消失"了 —— 那比"这次没发出去"糟得多。
                 SessionResolution.BindingUnreadable -> {
+                    releaseAttachments()
                     clearPendingComposerSubmission(submissionId)
                     if (isCurrentSubmission(submissionId, botId, scopeGenerationAtSubmit, sessionAtSubmit)) {
                         ui.setSending(false)
@@ -2347,6 +2916,7 @@ class AgentBotViewModel(
                     return@launch
                 }
                 SessionResolution.CannotCreate -> {
+                    releaseAttachments()
                     clearPendingComposerSubmission(submissionId)
                     if (isCurrentSubmission(submissionId, botId, scopeGenerationAtSubmit, sessionAtSubmit)) {
                         ui.setSending(false)
@@ -2356,6 +2926,16 @@ class AgentBotViewModel(
                 }
             }
             val accepted = try {
+                if (reservedSkill != null && resolveSelectedChatSkill(reservedSkill) == null) {
+                    chatSkillSelection.settle(reservedSkill, accepted = true)
+                    releaseAttachments()
+                    clearPendingComposerSubmission(submissionId)
+                    if (isCurrentSubmission(submissionId, botId, scopeGenerationAtSubmit, sessionAtSubmit)) {
+                        ui.setSending(false)
+                        showPreferenceMessage(R.string.agent_chat_skill_unavailable)
+                    }
+                    return@launch
+                }
                 facade.acceptUserInput(
                     botId = botId,
                     originSessionId = sessionId,
@@ -2365,12 +2945,14 @@ class AgentBotViewModel(
                     replacedMessageId = editingMessageId?.takeIf { it.isNotBlank() },
                 )
             } catch (error: CancellationException) {
+                releaseAttachments()
                 throw error
             } catch (error: java.io.IOException) {
                 Logger.w("AgentBotVM", "用户输入写入失败", error)
                 null
             }
             if (accepted == null) {
+                releaseAttachments()
                 clearPendingComposerSubmission(submissionId)
                 if (isCurrentSubmission(submissionId, botId, scopeGenerationAtSubmit, sessionAtSubmit)) {
                     ui.setSending(false)
@@ -2378,6 +2960,10 @@ class AgentBotViewModel(
                 }
                 return@launch
             }
+            val attachedPreference = reservedPreference.takeIf {
+                replyPreferenceDraft.settle(it, accepted = true)
+            }
+            val attachedSkill = reservedSkill.takeIf { chatSkillSelection.settle(it, accepted = true) }
             if (pendingComposerSubmission?.let {
                     it.submissionId == submissionId && it.draftGeneration == composerDraftGeneration
                 } == true
@@ -2448,7 +3034,21 @@ class AgentBotViewModel(
                 val refineContext = refineContextTarget?.let { target -> resolveRefineContext(target) }
                 if (!isCurrentForegroundTurn(identity)) return@launch
                 // 记忆空间在发送瞬间定下来：prompt、工具执行上下文、写入与管线通知共用这一个值。
-                val memorySpaceId = currentMemorySpaceId()
+                val attachmentSpaceId = if (attachedPreference != null || attachedSkill != null) {
+                    resultOf { settingsRepository?.currentSpaceIdFlow?.first() ?: "default" }
+                        .onError { _, error -> Logger.w("AgentBotVM", "本轮无法核对草稿附件的记忆空间", error) }
+                        .getOrNull()
+                } else {
+                    null
+                }
+                val memorySpaceId = attachmentSpaceId ?: currentMemorySpaceId()
+                val skillInstructions = attachedSkill?.takeIf { it.scope.spaceId == attachmentSpaceId }
+                    ?.let { resolveSelectedChatSkill(it) }
+                if (!isCurrentForegroundTurn(identity)) return@launch
+                if (attachedSkill != null && skillInstructions == null) {
+                    ui.setError(AgentBotError.SELECTED_SKILL_UNAVAILABLE)
+                    return@launch
+                }
                 lastMemorySpaceId = memorySpaceId
                 memoryBridge?.onSessionActive(sessionId)
                 val published = runForegroundTurn(
@@ -2458,6 +3058,10 @@ class AgentBotViewModel(
                     refineContext = refineContext,
                     mentionResolution = mentionResolution,
                     memorySpaceId = memorySpaceId,
+                    replyPreference = attachedPreference
+                        ?.takeIf { it.scope.spaceId == attachmentSpaceId && replyPreferenceScopeIsCurrent(it.scope) }
+                        ?.value,
+                    selectedSkillInstructions = skillInstructions,
                 )
                 if (published) {
                     notifyMemoryTurn(identity, memorySpaceId)
@@ -2480,6 +3084,8 @@ class AgentBotViewModel(
         refineContext: String? = null,
         mentionResolution: AgentMentionDispatch.Resolution? = null,
         memorySpaceId: String = "",
+        replyPreference: String? = null,
+        selectedSkillInstructions: String? = null,
     ): Boolean {
         // 多轮上下文：取该会话最近若干条。不传空列表 ——
         // 主 Bot 只看到"这一句"时无法理解"那个""再来一次"这类指代。
@@ -2502,6 +3108,8 @@ class AgentBotViewModel(
                 refineContext = refineContext,
                 mentionResolution = mentionResolution,
                 memorySpaceId = memorySpaceId,
+                replyPreference = replyPreference,
+                selectedSkillInstructions = selectedSkillInstructions,
             )
         }
 
@@ -2513,6 +3121,8 @@ class AgentBotViewModel(
                 repository.latestUserInputSequence(identity.assistantId, identity.sessionId)
             },
             inputImageBase64List = imageBase64List,
+            replyPreference = replyPreference,
+            selectedSkillInstructions = selectedSkillInstructions,
         ) ?: return false
         if (turn.requestSuperseded) return false
         // V15: 模型始终没调 bot_say 时，明确告诉用户"这条没发出去"，并保留重试入口。
@@ -2605,6 +3215,8 @@ class AgentBotViewModel(
         refineContext: String? = null,
         mentionResolution: AgentMentionDispatch.Resolution? = null,
         memorySpaceId: String = "",
+        replyPreference: String? = null,
+        selectedSkillInstructions: String? = null,
     ): Boolean {
         val isCurrentScope = { isCurrentForegroundTurn(identity) }
         if (isCurrentScope()) {
@@ -2612,19 +3224,12 @@ class AgentBotViewModel(
             ui.setStreaming(AgentBotUiState.StreamingBubble(active = true))
         }
         var published = false
+        val restoreGeneration = ProcessWriteGate.generation
         try {
             val assistant = runCatching { assistantRepository?.getById(identity.assistantId) }.getOrNull()
-            val activeMissions = runCatching {
-                repository.listTasks(identity.assistantId)
-                    .filter { it.originSessionId == identity.sessionId && it.status in BotTaskStatus.NON_TERMINAL }
-                    .map { task ->
-                        AgentCapabilityPromptBuilder.ActiveMissionSummary(
-                            taskId = task.taskId,
-                            goal = task.goal,
-                            status = task.status,
-                        )
-                    }
-            }.getOrDefault(emptyList())
+            val activeMissions = resultOf { repository.recentConversationMissions(identity, restoreGeneration) }
+                .onError { _, error -> Logger.w("AgentBotVM", "读取当前会话的任务索引失败", error) }
+                .getOrNull().orEmpty()
             val promptSplit = promptBuilder?.buildSplit(
                 assistantName = assistant?.name.orEmpty(),
                 assistantSystemPrompt = assistant?.systemPrompt.orEmpty(),
@@ -2654,14 +3259,17 @@ class AgentBotViewModel(
                 routedFromRouter
             } else if (assistant?.modelId != null && store != null) {
                 val providers = runCatching { store.getAllProviders() }.getOrDefault(emptyList())
-                val matchedProvider = assistant.providerId?.takeIf { it.isNotBlank() }?.let { pid ->
-                    providers.firstOrNull { p -> p.id == pid && p.models.any { it.id == assistant.modelId } }
-                } ?: providers.firstOrNull { p -> p.models.any { it.id == assistant.modelId } }
-                val matchedModel = matchedProvider?.models?.firstOrNull { it.id == assistant.modelId }
-                if (matchedModel != null) matchedProvider to matchedModel else routedFromRouter
+                val route = AgentModelRouter.inspect(
+                    AgentModelRouter.Role.FOREGROUND,
+                    AgentModelRouter.Binding(assistant.providerId.orEmpty(), assistant.modelId),
+                    providers,
+                ) as? AgentModelRouter.Route.Selected
+                if (route != null) route.provider to route.model else routedFromRouter
             } else {
                 routedFromRouter
             }
+            val turnProvider = routedProvider ?: store?.get()
+            val turnModel = routedModel ?: store?.getPreferredModel() ?: turnProvider?.models?.firstOrNull()
             val suggestionRoute = if (routedProvider != null && routedModel != null) {
                 routedProvider to routedModel
             } else {
@@ -2692,8 +3300,8 @@ class AgentBotViewModel(
                 history = history,
                 userText = buildModelUserText(userText, refineContext),
                 inputImageBase64List = imageBase64List,
-                providerConfig = routedProvider,
-                model = routedModel,
+                providerConfig = turnProvider,
+                model = turnModel,
                 assistant = assistant,
                 nativeWebSearch = webSearchEnabled,
                 reasoningLevel = reasoningLevel,
@@ -2702,6 +3310,15 @@ class AgentBotViewModel(
                 },
                 mentionTarget = mentionResolution?.target,
                 memorySpaceId = memorySpaceId,
+                replyPreference = replyPreference,
+                selectedSkillInstructions = selectedSkillInstructions,
+                restoreGeneration = restoreGeneration,
+                onSteerMission = steer@{ taskId, runId, instruction ->
+                    if (!isCurrentScope()) return@steer false
+                    val target = repository.conversationMissionSteeringTarget(identity, restoreGeneration, taskId, runId)
+                        ?: return@steer false
+                    isCurrentScope() && scheduler.steerTask(target, instruction, restoreGeneration, expectedRunId = runId)
+                },
                 onDraft = { draft ->
                     if (isCurrentScope()) {
                         ui.setStreaming(
@@ -2719,7 +3336,7 @@ class AgentBotViewModel(
                     }
                 },
                 onMcpApproval = approval@{ request ->
-                    if (allowances.isAllowed(identity.sessionId, request.toolName)) {
+                    if (request.serverId != null && allowances.isAllowed(identity.sessionId, request.toolName)) {
                         return@approval true
                     }
                     val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
@@ -2740,7 +3357,7 @@ class AgentBotViewModel(
                         decision.complete(false)
                     }
                     try {
-                        decision.await()
+                        decision.await() && isCurrentScope()
                     } finally {
                         if (foregroundMcpApprovalRequestId == request.requestId) {
                             foregroundMcpApprovalDecision = null
@@ -2798,6 +3415,7 @@ class AgentBotViewModel(
                             reasoningDurationMs = outcome.reasoningDurationMs,
                             mood = outcome.mood,
                             citationUrls = outcome.citationUrls,
+                            modelId = turnModel?.id,
                         ),
                     )
                 }
@@ -2895,12 +3513,6 @@ class AgentBotViewModel(
             if (anyDispatched) {
                 scheduler.requestImmediateTick()
                 if (isCurrentScope()) refreshBoard()
-            }
-
-            // 4. 活体插话热注入运行中任务
-            outcome.steerings.forEach { steer ->
-                runCatching { scheduler.steerTask(steer.taskId, steer.instruction) }
-                    .onFailure { Logger.w("AgentBotVM", "活体插话失败: ${it.message}") }
             }
 
             // 5. 可点选后续建议卡片
@@ -3084,16 +3696,6 @@ class AgentBotViewModel(
         activeForegroundTurnIdentity == identity &&
             currentBotId == identity.assistantId &&
             currentSessionId == identity.sessionId
-
-    private fun isCurrentComposerDraft(
-        botId: String,
-        sessionId: String,
-        expectedScopeGeneration: Long,
-        expectedDraftGeneration: Long,
-    ): Boolean = currentBotId == botId &&
-        scopeGeneration == expectedScopeGeneration &&
-        composerDraftGeneration == expectedDraftGeneration &&
-        (sessionId.isBlank() || currentSessionId == sessionId)
 
     private fun isCurrentSubmission(submissionId: Long, botId: String, expectedScopeGeneration: Long, sessionAtStart: String): Boolean =
         activeSubmissionGeneration == submissionId &&
@@ -3452,13 +4054,58 @@ class AgentBotViewModel(
         }
     }
 
-    /** 对运行中的后台任务进行活体插话纠偏。 */
-    fun steerTask(taskId: String, instruction: String) {
-        if (taskId.isBlank() || instruction.isBlank()) return
-        viewModelScope.launch {
-            runCatching { scheduler.steerTask(taskId, instruction) }
-                .onFailure { Logger.w("AgentBotVM", "任务插话失败: ${it.message}") }
+    suspend fun steerTask(row: AgentBotUiState.TaskRow, instruction: String): Boolean {
+        val target = taskSteeringTarget(row) ?: return false
+        val generation = ProcessWriteGate.generation
+        return resultOf { scheduler.steerTask(target, instruction, generation) }
+            .onError { _, error -> Logger.w("AgentBotVM", "任务插话失败", error) }
+            .getOrNull() == true
+    }
+
+    internal fun openTaskSteeringQueue(row: AgentBotUiState.TaskRow) {
+        val target = taskSteeringTarget(row) ?: return
+        _taskSteeringSelection.value = TaskSteeringSelection(
+            ++taskSteeringSelectionId, target, ProcessWriteGate.generation, row.goal,
+        )
+    }
+
+    internal fun closeTaskSteeringQueue() {
+        _taskSteeringSelection.value = null
+    }
+
+    internal fun observePendingSteering(selection: TaskSteeringSelection): Flow<TaskSteeringQueueState> =
+        combine<BotTaskEntity?, Map<String, PendingTaskSteering>, TaskSteeringQueueState>(
+            repository.observeTask(selection.target.taskId), pendingSteering,
+        ) { task, _ ->
+            val instructions = if (task != null && selection.target.accepts(task) && _taskSteeringSelection.value == selection) {
+                progressBus?.currentSteering(selection.target, selection.restoreGeneration)?.instructions.orEmpty()
+            } else {
+                emptyList()
+            }
+            TaskSteeringQueueState.Ready(instructions)
+        }.catch { cause ->
+            if (cause is CancellationException) throw cause
+            Logger.w("AgentBotVM", "读取待接收指令失败", cause)
+            emit(TaskSteeringQueueState.Unavailable)
         }
+
+    internal suspend fun updatePendingSteering(
+        selection: TaskSteeringSelection,
+        expected: PendingTaskInstruction,
+        replacement: String?,
+    ): Boolean {
+        val bus = progressBus ?: return false
+        return resultOf {
+            repository.withTaskSteeringTarget(selection.target, selection.restoreGeneration) {
+                _taskSteeringSelection.value == selection &&
+                    bus.updateSteer(selection.target, selection.restoreGeneration, expected, replacement)
+            } == true
+        }.onError { _, error -> Logger.w("AgentBotVM", "修改待接收指令失败", error) }.getOrNull() == true
+    }
+
+    private fun taskSteeringTarget(row: AgentBotUiState.TaskRow): TaskSteeringTarget? {
+        if (row.taskId.isBlank() || currentSessionId.isBlank() || ProcessWriteGate.restoring) return null
+        return TaskSteeringTarget(row.taskId, currentBotId, currentSessionId, row.revision)
     }
 
     /** 点击流内决策/建议卡或自动化确认卡上的某个选项。 */
@@ -3651,48 +4298,128 @@ class AgentBotViewModel(
         }
     }
 
-    fun createRoutine(title: String, goalPrompt: String, triggerType: String = RoutineTriggerType.MANUAL, triggerExpr: String = "") {
-        if (title.isBlank() || goalPrompt.isBlank()) return
-        viewModelScope.launch {
-            runCatching {
-                routineEngine?.createOrUpdate(
-                    botId = currentBotId,
-                    title = title,
-                    goalPrompt = goalPrompt,
-                    triggerType = triggerType,
-                    triggerExpr = triggerExpr,
-                    originSessionId = currentSessionId,
-                )
-            }.onFailure { Logger.w("AgentBotVM", "创建惯例失败: ${it.message}") }
-        }
+    suspend fun createRoutine(
+        title: String,
+        goalPrompt: String,
+        steps: String = "",
+        triggerType: String = RoutineTriggerType.MANUAL,
+        triggerExpr: String = "",
+        runStepByStep: Boolean = false,
+    ): Boolean {
+        if (title.isBlank() || goalPrompt.isBlank() || ProcessWriteGate.restoring) return false
+        val engine = routineEngine ?: return false
+        val botId = currentBotId
+        val sessionId = currentSessionId
+        return resultOf {
+            engine.createOrUpdate(
+                botId = botId,
+                title = title,
+                goalPrompt = goalPrompt,
+                stepsSummary = steps,
+                triggerType = triggerType,
+                triggerExpr = triggerExpr,
+                originSessionId = sessionId,
+                runStepByStep = runStepByStep,
+            )
+        }.onError { _, cause ->
+            Logger.w("AgentBotVM", "Could not create routine: " + cause?.javaClass?.simpleName)
+        }.getOrNull() != null
     }
 
-    fun runRoutineNow(routine: BotRoutineEntity) {
+    internal suspend fun updateRoutinePlan(
+        routine: BotRoutineEntity, title: String, goal: String, steps: String, runStepByStep: Boolean,
+    ): Boolean {
+        if (title.isBlank() || goal.isBlank() || currentBotId != routine.botId || ProcessWriteGate.restoring) return false
+        return resultOf {
+            if (!routine.visibleInSpace(routineSpaceForAction(routine))) return@resultOf false
+            repository.updateRoutinePlan(routine, title.trim(), goal.trim(), steps.trim(), runStepByStep)
+        }
+            .onError { _, error -> Logger.w("AgentBotVM", "Could not update routine: " + error?.javaClass?.simpleName) }
+            .getOrNull() == true
+    }
+
+    internal fun observeRoutineRuns(routine: BotRoutineEntity): Flow<List<BotTaskEntity>> =
+        combine(scopeRequest, settingsRepository?.currentSpaceIdFlow ?: flowOf("default")) { _, space -> space }
+            .flatMapLatest { space ->
+                val sessionId = currentSessionId
+                if (sessionId.isBlank() || routine.botId != currentBotId || !routine.visibleInSpace(space)) flowOf(emptyList())
+                else repository.observeRoutineRuns(routine.botId, sessionId, routine.routineId)
+            }
+
+    internal fun observeRoutineWorkflows(routine: BotRoutineEntity): Flow<List<RoutineWorkflowRun>> =
+        scopeRequest.flatMapLatest {
+            val sessionId = currentSessionId
+            if (sessionId.isBlank() || routine.botId != currentBotId) flowOf(emptyList())
+            else repository.observeRoutineWorkflows(routine.botId, sessionId, routine.routineId)
+        }
+
+    internal fun observeRoutineWorkflowTasks(run: RoutineWorkflowRun): Flow<List<BotTaskEntity>> =
+        scopeRequest.flatMapLatest {
+            if (currentSessionId != run.originSessionId || currentBotId != run.botId) flowOf(emptyList())
+            else repository.observeRoutineWorkflowTasks(run.botId, run.originSessionId, run.runId)
+        }
+
+    internal suspend fun pauseRoutineWorkflow(run: RoutineWorkflowRun, paused: Boolean): Boolean =
+        changeRoutineWorkflow(run) { repository.setRoutineWorkflowPaused(run, paused) }
+
+    internal suspend fun stopRoutineWorkflow(run: RoutineWorkflowRun): Boolean =
+        changeRoutineWorkflow(run) { repository.requestRoutineWorkflowStop(run) }
+
+    internal suspend fun decideRoutineWorkflow(run: RoutineWorkflowRun, decision: RoutineWorkflowDecision, result: String): Boolean =
+        changeRoutineWorkflow(run) { repository.decideRoutineWorkflowStep(run, decision, result) }
+
+    private suspend fun changeRoutineWorkflow(run: RoutineWorkflowRun, change: suspend () -> Boolean): Boolean {
+        if (currentBotId != run.botId || currentSessionId != run.originSessionId) return false
+        val saved = resultOf { change() }
+            .onError { _, error -> Logger.w("AgentBotVM", "Could not update workflow run: ${error?.javaClass?.simpleName}") }
+            .getOrNull() == true
+        if (saved) scheduler.requestImmediateTick()
+        return saved
+    }
+
+    fun runRoutineNow(routine: BotRoutineEntity, input: String = "") {
+        val botId = currentBotId
+        if (routine.botId != botId) return
         viewModelScope.launch {
-            val session = when (val res = ensureAgentSession(currentBotId)) {
+            val session = when (val res = ensureAgentSession(botId)) {
                 is SessionResolution.Ready -> res.sessionId
                 else -> return@launch
             }
-            val result = runCatching { routineEngine?.runNow(routine, session) }
-                .onFailure { Logger.w("AgentBotVM", "运行惯例失败: ${it.message}", it) }
+            if (currentBotId != botId || currentSessionId != session) return@launch
+            val result = resultOf {
+                val spaceId = routineSpaceForAction(routine)
+                if (currentBotId != botId || currentSessionId != session) return@resultOf null
+                routineEngine?.runNow(routine, session, input = input, requestingSpaceId = spaceId)
+            }.onError { _, error -> Logger.w("AgentBotVM", "运行惯例失败", error) }
                 .getOrNull()
-            if (result == null) ui.setError(AgentBotError.SAVE_FAILED)
+            if (result == null) {
+                ui.setError(if (routine.isScopedSkillRoutine) AgentBotError.SELECTED_SKILL_UNAVAILABLE else AgentBotError.SAVE_FAILED)
+            }
         }
     }
 
     fun toggleRoutine(routine: BotRoutineEntity, enabled: Boolean) {
+        if (routine.botId != currentBotId) return
         viewModelScope.launch {
-            runCatching { routineEngine?.toggleEnabled(routine, enabled) }
-                .onFailure { Logger.w("AgentBotVM", "切换惯例开关失败: ${it.message}") }
+            resultOf {
+                val spaceId = routineSpaceForAction(routine)
+                if (currentBotId == routine.botId) routineEngine?.toggleEnabled(routine, enabled, spaceId)
+            }.onError { _, error -> Logger.w("AgentBotVM", "切换惯例开关失败", error) }
         }
     }
 
     fun deleteRoutine(routine: BotRoutineEntity) {
+        if (routine.botId != currentBotId) return
         viewModelScope.launch {
-            runCatching { routineEngine?.delete(routine) }
-                .onFailure { Logger.w("AgentBotVM", "删除惯例失败: ${it.message}") }
+            resultOf {
+                val spaceId = routineSpaceForAction(routine)
+                if (currentBotId == routine.botId) routineEngine?.delete(routine, spaceId)
+            }.onError { _, error -> Logger.w("AgentBotVM", "删除惯例失败", error) }
         }
     }
+
+    private suspend fun routineSpaceForAction(routine: BotRoutineEntity): String? =
+        if (routine.isScopedSkillRoutine) settingsRepository?.currentSpaceIdFlow?.first() ?: "default" else null
 
     /** 工作台勾选/取消勾选目标里程碑；进度与状态由引擎重算。 */
     fun toggleGoalMilestone(goalId: String, milestoneId: String, done: Boolean) {
@@ -3901,7 +4628,34 @@ class AgentBotViewModel(
     }
 
     fun startTeachRecording(title: String = "") {
-        teachRecorder?.start(currentBotId, title)
+        if (_teachReview.value != null || teachControlState.value.active || teachState.value.recording) return
+        if (teachStartJob?.isActive == true || ProcessWriteGate.restoring) return
+        val recorder = teachRecorder ?: return
+        val botId = currentBotId
+        val sessionId = currentSessionId
+        val generation = scopeGeneration
+        val restoreGeneration = ProcessWriteGate.generation
+        teachStartJob = viewModelScope.launch {
+            resultOf {
+                val assistant = assistantRepository?.getById(botId) ?: return@resultOf null
+                val spaces = org.koin.core.context.GlobalContext.get().get<MemorySpaceRepository>()
+                val spaceId = settingsRepository?.currentSpaceIdFlow?.first() ?: "default"
+                val space = spaces.getSpace(spaceId) ?: return@resultOf null
+                val scope = ReplyPreferenceScope(botId, sessionId, spaceId, generation, restoreGeneration)
+                if (!matchesChatSkillScope(scope)) return@resultOf null
+                TeachRecordingTarget(scope, assistant.name, space.name)
+            }.onSuccess { target ->
+                if (target != null) {
+                    teachRecordingTarget = target
+                    recorder.start(botId, title)
+                } else {
+                    showPreferenceMessage(R.string.agent_hub_teach_scope_changed)
+                }
+            }.onError { _, error ->
+                Logger.w("AgentBotVM", "无法读取示范录制范围", error)
+                showPreferenceMessage(R.string.agent_hub_teach_scope_changed)
+            }
+        }
     }
 
     fun updateTeachTitle(title: String) {
@@ -3923,6 +4677,9 @@ class AgentBotViewModel(
     }
 
     fun cancelTeachRecording() {
+        teachStartJob?.cancel()
+        teachStartJob = null
+        teachRecordingTarget = null
         if (teachOverlayController != null) {
             teachOverlayController.cancel()
         } else {
@@ -3931,31 +4688,78 @@ class AgentBotViewModel(
     }
 
     fun finishTeachRecording() {
+        val target = teachRecordingTarget
+        teachRecordingTarget = null
         val draft = teachOverlayController?.finish() ?: teachRecorder?.finish() ?: return
+        if (target == null || draft.botId != target.scope.assistantId) return
+        viewModelScope.launch {
+            val compiled = teachSkillCompiler.compileDetailed(draft)
+            resultOf { matchesChatSkillScope(target.scope) }
+                .onError { _, error -> Logger.w("AgentBotVM", "无法核对示范录制范围", error) }
+                .onSuccess { current ->
+                    if (current) _teachReview.compareAndSet(null, TeachSkillReview(target, compiled))
+                    else showPreferenceMessage(R.string.agent_hub_teach_scope_changed)
+                }
+        }
+    }
+
+    internal fun dismissTeachReview() {
+        if (_teachReview.value?.saving != true) _teachReview.value = null
+    }
+
+    internal fun saveTeachReview(title: String, steps: Set<Int>) {
+        val review = _teachReview.value ?: return
+        if (review.saving) return
+        val compiled = teachSkillCompiler.revise(review.compiled, title, steps)
+        if (compiled == null) {
+            _teachReview.value = review.copy(error = R.string.agent_hub_teach_review_limit)
+            return
+        }
+        val saving = review.copy(saving = true, error = null)
+        if (!_teachReview.compareAndSet(review, saving)) return
         viewModelScope.launch {
             try {
-                val compiled = teachSkillCompiler.compileDetailed(draft)
-                val skillRepository = teachSkillRepository
-                val skillId = if (skillRepository != null) {
-                    skillRepository.upsert(compiled.skill)
-                    compiled.skill.id
-                } else {
-                    Logger.w("AgentBotVM", "技能仓库不可用，示范流程只保存为惯例")
-                    ""
+                val context = checkNotNull(appContext)
+                val skillRepository = checkNotNull(teachSkillRepository)
+                val routines = checkNotNull(routineEngine)
+                val db = io.zer0.muse.data.session.MuseDb.get(context)
+                val scope = review.target.scope
+                val saved = MemoryMaintenanceLock.mutex.withLock {
+                    if (!matchesChatSkillScope(scope)) return@withLock false
+                    val id = SCOPED_SKILL_ID_PREFIX + compiled.skill.id
+                    db.withTransaction {
+                        skillRepository.insertOwned(
+                            SkillOwner(scope.assistantId, scope.spaceId),
+                            compiled.skill.copy(id = id, sourceSessionId = scope.sessionId),
+                        )
+                        routines.createOrUpdate(
+                            botId = scope.assistantId,
+                            title = compiled.title,
+                            goalPrompt = compiled.title,
+                            triggerType = RoutineTriggerType.MANUAL,
+                            skillId = id,
+                            originSessionId = scope.sessionId,
+                            routineId = id,
+                            ownerSpaceId = scope.spaceId,
+                        )
+                    }
+                    true
                 }
-                routineEngine?.createOrUpdate(
-                    botId = draft.botId.ifBlank { currentBotId },
-                    title = compiled.title,
-                    goalPrompt = compiled.executionPrompt,
-                    stepsSummary = draft.stepsSummary,
-                    triggerType = RoutineTriggerType.MANUAL,
-                    skillId = skillId,
-                    originSessionId = currentSessionId,
-                )
+                if (!saved) {
+                    _teachReview.compareAndSet(saving, review.copy(error = R.string.agent_hub_teach_scope_changed))
+                    return@launch
+                }
+                _teachReview.compareAndSet(saving, null)
+                io.zer0.muse.ui.common.feedback.MuseToast.show(context.getString(R.string.agent_hub_teach_review_saved))
             } catch (e: CancellationException) {
+                _teachReview.compareAndSet(saving, review)
                 throw e
-            } catch (e: java.io.IOException) {
-                Logger.w("AgentBotVM", "保存示范惯例失败: ${e.message}", e)
+            } catch (e: Exception) {
+                Logger.w("AgentBotVM", "Could not save demonstration: " + e.javaClass.simpleName)
+                _teachReview.compareAndSet(
+                    saving,
+                    review.copy(error = R.string.agent_hub_teach_review_failed),
+                )
             }
         }
     }
@@ -3999,18 +4803,30 @@ class AgentBotViewModel(
     /**
      * 用户在 NEEDS_USER（需要你决定）详情中手动补充决定或修改要求后继续执行。
      */
-    fun resolveNeedsDecision(taskId: String, instruction: String) {
+    fun resolveNeedsDecision(taskId: String, instruction: String, expectedRunId: String? = null, expectedRevision: Int? = null) {
         val details = _taskDetails.value?.takeIf { it.taskId == taskId } ?: return
+        if (details.status != BotTaskStatus.NEEDS_USER) return
+        if (expectedRunId != null && details.decisionRunId != expectedRunId) return
+        if (expectedRevision != null && details.taskRevision != expectedRevision) return
         val originSession = currentSessionId
+        val request = taskDetailsRequest
+        val workflowId = details.deviceWorkflowId
         viewModelScope.launch {
+            var queued = false
             try {
-                val queued = repository.continueWithDecision(
-                    taskId = details.taskId,
-                    originSessionId = originSession,
-                    expectedRunId = details.decisionRunId,
-                    expectedRevision = details.taskRevision,
-                    instruction = instruction,
-                )
+                queued = if (workflowId.isNotBlank()) {
+                    scheduler.continueDeviceWorkflow(
+                        details.taskId, originSession, details.decisionRunId, details.taskRevision, workflowId,
+                    )
+                } else {
+                    repository.continueWithDecision(
+                        taskId = details.taskId,
+                        originSessionId = originSession,
+                        expectedRunId = details.decisionRunId,
+                        expectedRevision = details.taskRevision,
+                        instruction = instruction,
+                    )
+                }
                 if (queued) {
                     clearDecisionNotification(originSession, taskId)
                     scheduler.requestImmediateTick()
@@ -4020,7 +4836,15 @@ class AgentBotViewModel(
             } catch (e: java.io.IOException) {
                 Logger.w("AgentBotVM", "提交任务决定并继续失败: ${itMessage(e)}", e)
             }
-            _taskDetails.compareAndSet(details, null)
+            if (request == taskDetailsRequest) {
+                if (queued || workflowId.isBlank()) {
+                    closeTaskDetails()
+                } else {
+                    appContext?.let { context ->
+                        io.zer0.muse.ui.common.feedback.MuseToast.show(context.getString(R.string.workflow_recovery_stale))
+                    }
+                }
+            }
             refreshBoard()
         }
     }
@@ -4045,8 +4869,13 @@ class AgentBotViewModel(
      * 因为副作用不可逆。
      */
     fun continueTask(taskId: String) {
+        val originSession = currentSessionId
         viewModelScope.launch {
             try {
+                if (repository.listRuns(taskId).firstOrNull()?.deviceWorkflowId?.isNotBlank() == true) {
+                    if (originSession == currentSessionId) openDecisionTaskDetails(taskId, originSession)
+                    return@launch
+                }
                 val queued = repository.transition(taskId, BotTaskStatusMachine.Event.USER_CONFIRMED_CONTINUE)
                 if (queued != null) {
                     clearDecisionNotification(queued.originSessionId, taskId)
@@ -4099,61 +4928,140 @@ class AgentBotViewModel(
         openTaskDetailsScoped(taskId, expectedSessionId)
 
     private fun openTaskDetailsScoped(taskId: String, expectedSessionId: String?) {
+        closeTaskDetails()
         val observedScope = scopeGeneration
-        viewModelScope.launch {
-            val details = runCatching {
-                val task = repository.getTask(taskId) ?: return@runCatching null
-                if (expectedSessionId != null &&
-                    (task.originSessionId != expectedSessionId || task.status != BotTaskStatus.NEEDS_USER)
-                ) return@runCatching null
-                val run = repository.listRuns(taskId).maxByOrNull { it.attempt }
-                val fact = run?.let {
-                    repository.latestTaskEvent(taskId, it.runId, BotEventKind.REVIEW_READY)
-                }?.let { ReviewDecision.decode(it.payloadRef) }
-                AgentBotUiState.TaskDetails(
+        val observedRestore = ProcessWriteGate.generation
+        val request = taskDetailsRequest
+        val origin = expectedSessionId ?: currentSessionId
+        taskDetailsJob = viewModelScope.launch {
+            var opened = false
+            repository.observeTaskHistory(taskId).catch { error ->
+                Logger.w("AgentBotVM", "Unable to read task history: ${error.javaClass.simpleName}")
+                if (taskDetailsRequest == request) {
+                    closeTaskDetails()
+                    ui.setError(AgentBotError.TASK_HISTORY_READ_FAILED)
+                }
+            }.collect { snapshot ->
+                if (scopeGeneration != observedScope || taskDetailsRequest != request) return@collect
+                if (snapshot == null) {
+                    closeTaskDetails()
+                    return@collect
+                }
+                val task = snapshot.task
+                val changedContext = task.originSessionId != origin || currentSessionId != origin || ProcessWriteGate.restoring ||
+                    ProcessWriteGate.generation != observedRestore
+                val staleDecision = !opened && expectedSessionId != null && task.status != BotTaskStatus.NEEDS_USER
+                if (changedContext || staleDecision) {
+                    closeTaskDetails()
+                    return@collect
+                }
+                val fact = snapshot.latestReview
+                val applied = fact?.takeIf {
+                    task.status == BotTaskStatus.SUCCEEDED && it.publicationAllowed &&
+                        it.finalState == BotTaskStatus.SUCCEEDED && it.taskRevision == task.revision
+                }
+                _taskDetails.value = AgentBotUiState.TaskDetails(
                     taskId = task.taskId,
-                    goal = task.goal,
-                    acceptanceCriteria = task.acceptanceCriteria,
+                    goal = io.zer0.muse.tools.ToolDataPrivacy.redactText(task.goal),
+                    acceptanceCriteria = io.zer0.muse.tools.ToolDataPrivacy.redactText(task.acceptanceCriteria),
                     status = task.status,
-                    decisionRunId = run?.runId.orEmpty(),
+                    decisionRunId = snapshot.latestRun?.runId.orEmpty(),
                     taskRevision = task.revision,
-                    summary = fact?.userVisibleSummary.orEmpty(),
-                    findings = fact?.unverifiedItems.orEmpty(),
-                    sideEffects = fact?.sideEffects.orEmpty(),
-                    candidateRefs = fact?.candidateRefs.orEmpty(),
+                    summary = fact?.userVisibleSummary?.let(io.zer0.muse.tools.ToolDataPrivacy::redactText).orEmpty(),
+                    findings = fact?.unverifiedItems.orEmpty().map(io.zer0.muse.tools.ToolDataPrivacy::redactText),
+                    sideEffects = fact?.sideEffects.orEmpty().map(io.zer0.muse.tools.ToolDataPrivacy::redactText),
+                    candidateRefs = if (applied == null) fact?.candidateRefs.orEmpty().map(::taskOutputName) else emptyList(),
+                    originSessionId = task.originSessionId,
+                    history = snapshot.entries,
+                    outputRefs = applied?.candidateRefs.orEmpty().distinct(),
+                    deviceWorkflowId = snapshot.latestRun?.deviceWorkflowId.orEmpty(),
                 )
-            }.onFailure {
-                Logger.w("AgentBotVM", "读取任务详情失败: ${it.message}", it)
-            }.getOrNull()
-            if (scopeGeneration == observedScope && (expectedSessionId == null || currentSessionId == expectedSessionId)) {
-                _taskDetails.value = details
+                opened = true
             }
         }
     }
 
     fun closeTaskDetails() {
+        taskDetailsRequest++
+        taskDetailsJob?.cancel()
+        taskDetailsJob = null
         _taskDetails.value = null
     }
 
-    fun openCandidatePreview(stagedId: String) {
-        viewModelScope.launch {
-            val candidate = withContext(Dispatchers.IO) {
-                resultApplier.readCandidate(stagedId)
+    fun openTaskOutput(targetRef: String) {
+        val details = _taskDetails.value ?: return
+        if (targetRef !in details.outputRefs || details.originSessionId != currentSessionId) return
+        val request = taskDetailsRequest
+        val generation = ProcessWriteGate.generation
+        closeCandidatePreview()
+        candidatePreviewJob = viewModelScope.launch {
+            val preview = try {
+                val name = taskOutputName(targetRef)
+                val format = io.zer0.muse.data.media.ReviewedMediaFormat.fromFileName(name)
+                val media = format?.let { resultApplier.readTaskOutputMedia(details.originSessionId, targetRef, it) }
+                val text = if (format == null) {
+                    resultApplier.readTaskOutput(details.originSessionId, targetRef, CANDIDATE_PREVIEW_MAX_CHARS + 1)
+                } else {
+                    null
+                }
+                if (text == null && media == null) null else AgentBotUiState.CandidatePreview(
+                    stagedId = "",
+                    targetRef = name,
+                    content = text.orEmpty().take(CANDIDATE_PREVIEW_MAX_CHARS),
+                    verificationState = "",
+                    taskRevision = details.taskRevision,
+                    truncated = text.orEmpty().length > CANDIDATE_PREVIEW_MAX_CHARS,
+                    workspaceOutput = true,
+                    generatedFileTitle = name.takeIf { media != null },
+                    generatedMedia = media,
+                )
+            } catch (error: java.io.IOException) {
+                Logger.w("AgentBotVM", "Unable to read task output: ${error.javaClass.simpleName}")
+                null
             }
-            _candidatePreview.value = candidate?.let {
+            if (request != taskDetailsRequest || ProcessWriteGate.generation != generation || ProcessWriteGate.restoring) return@launch
+            if (targetRef !in _taskDetails.value?.outputRefs.orEmpty()) return@launch
+            if (preview == null) {
+                ui.setError(AgentBotError.TASK_OUTPUT_UNAVAILABLE)
+                return@launch
+            }
+            _candidatePreview.value = preview
+        }
+    }
+
+    fun openCandidatePreview(stagedId: String) {
+        if (ProcessWriteGate.restoring || _pendingCandidates.value.none { it.stagedId == stagedId }) return
+        val restoreGeneration = ProcessWriteGate.generation
+        val boundGeneration = scopeGeneration
+        closeCandidatePreview()
+        candidatePreviewJob = viewModelScope.launch {
+            val preview = withContext(Dispatchers.IO) {
+                val candidate = resultApplier.readCandidate(stagedId) ?: return@withContext null
                 AgentBotUiState.CandidatePreview(
                     stagedId = stagedId,
-                    targetRef = it.targetRef,
-                    content = it.content.take(CANDIDATE_PREVIEW_MAX_CHARS),
-                    verificationState = it.verificationState,
-                    taskRevision = it.taskRevision,
-                    truncated = it.content.length > CANDIDATE_PREVIEW_MAX_CHARS,
+                    targetRef = candidate.targetRef,
+                    content = candidate.content.take(CANDIDATE_PREVIEW_MAX_CHARS),
+                    verificationState = candidate.verificationState,
+                    taskRevision = candidate.taskRevision,
+                    truncated = candidate.content.length > CANDIDATE_PREVIEW_MAX_CHARS,
+                    generatedFileTitle = candidate.generatedFile?.title,
+                    generatedMedia = resultApplier.readCandidateMedia(candidate),
                 )
+            }
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != restoreGeneration ||
+                scopeGeneration != boundGeneration || _pendingCandidates.value.none { it.stagedId == stagedId }
+            ) return@launch
+            if (preview == null) {
+                ui.setError(AgentBotError.CANDIDATE_UNAVAILABLE)
+            } else {
+                _candidatePreview.value = preview
             }
         }
     }
 
     fun closeCandidatePreview() {
+        candidatePreviewJob?.cancel()
+        candidatePreviewJob = null
         _candidatePreview.value = null
     }
 
@@ -4415,6 +5323,7 @@ class AgentBotViewModel(
             pendingSteerCount = pendingSteerCount,
             createdAt = createdAt,
             updatedAt = updatedAt,
+            revision = revision,
         )
     }
 
@@ -4452,6 +5361,10 @@ class AgentBotViewModel(
     )
 
     companion object {
+        private val CHAT_SKILL_SOURCE_ROLES = setOf(
+            io.zer0.ai.core.MessageRole.USER.name,
+            io.zer0.ai.core.MessageRole.ASSISTANT.name,
+        )
         private const val ROUTINE_APPROVE_OPTION_ID = "approve_routine"
         private const val SUGGESTION_DEBOUNCE_MS = 250L
         private const val MAX_SUGGESTION_TURNS = 8

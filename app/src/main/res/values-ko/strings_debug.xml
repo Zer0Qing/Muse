@@ -50,7 +50,7 @@
     <string name="debug_export_failed_no_crash_logs">내보내기 실패: 충돌 로그 없음</string>
     <string name="debug_share_crash_zip_chooser">충돌 로그 ZIP 공유</string>
     <string name="debug_share_failed_no_uri">공유 실패: 파일 URI를 가져올 수 없습니다.</string>
-    <string name="debug_share_crash_log_chooser">충돌 로그 공유</string>
+    <string name="debug_share_crash_log_chooser">충돌 요약 공유</string>
 
     <!-- Local analytics panel (AnalyticsSheet) -->
     <string name="debug_analytics_title">지역 분석</string>

@@ -2,11 +2,19 @@ package io.zer0.muse.automation
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
 import io.zer0.muse.automation.core.AutomationManager
+import io.zer0.muse.automation.core.ScreenInfo
 import io.zer0.muse.automation.tools.AutomationTools
+import io.zer0.muse.automation.tools.AutomationWorkflowResumeTest.TestWorkflowResultCipher
+import io.zer0.muse.automation.tools.DeviceWorkflowRecovery
+import io.zer0.muse.automation.tools.DeviceWorkflowResolution
 import io.zer0.muse.tools.ToolRegistry
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -23,6 +31,85 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class AutomationMasterSwitchTest {
+    @Test
+    fun workflowToolRequiresASeparatePhoneDecisionForEachUnknownAttempt() = runBlocking {
+        val directory = java.nio.file.Files.createTempDirectory("workflow-approval-tool").toFile()
+        try {
+            val journal = io.zer0.muse.tools.WorkflowJournal(directory, TestWorkflowResultCipher())
+            val recovery = DeviceWorkflowRecovery(journal)
+            val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>())
+            val manager = mockk<AutomationManager>()
+            val started = mutableListOf<String>()
+            val completed = mutableListOf<String>()
+            coEvery { manager.inputText("fixture") } coAnswers {
+                assertTrue(started.isNotEmpty())
+                false
+            }
+            coEvery { manager.home() } returns true
+            AutomationTools(manager, workflowJournal = journal, workflowRecovery = recovery).register(registry)
+            val host = io.zer0.muse.tools.ToolExecutionContext(
+                "main", "space", "assistant", "session",
+                onDeviceWorkflowStarted = { started += it },
+                onDeviceWorkflowCompleted = { completed += it },
+            )
+            val steps = """[{"action":"input_text","text":"fixture"},{"action":"home"}]"""
+            val first = registry.execute("automation_workflow", mapOf("steps" to steps), host)
+            assertTrue(first.isError)
+            val runId = requireNotNull(first.details["runId"] as? String)
+            val resume = mapOf("run_id" to runId, "retry_unknown" to "true")
+            assertTrue(registry.execute("automation_workflow", resume, host).isError)
+            assertTrue(registry.execute("automation_workflow", resume, host.copy(sessionId = "foreign")).isError)
+            coVerify(exactly = 1) { manager.inputText("fixture") }
+            assertTrue(completed.isEmpty())
+
+            val pause = recovery.observePending().first().single()
+            assertTrue(recovery.settle(pause, DeviceWorkflowResolution.RETRY))
+            assertTrue(registry.execute("automation_workflow", resume, host).isError)
+            assertTrue(registry.execute("automation_workflow", resume, host).isError)
+            coVerify(exactly = 2) { manager.inputText("fixture") }
+            assertFalse(recovery.settle(pause, DeviceWorkflowResolution.SKIP))
+
+            val freshPause = recovery.observePending().first().single()
+            assertTrue(recovery.settle(freshPause, DeviceWorkflowResolution.SKIP))
+            assertFalse(registry.execute("automation_workflow", resume, host).isError)
+            assertEquals(listOf(runId), started.distinct())
+            assertEquals(listOf(runId), completed)
+            coVerify(exactly = 2) { manager.inputText("fixture") }
+            coVerify(exactly = 1) { manager.home() }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+    @Test
+    fun optInOcrReturnsMatchingTextWithoutCoordinatesWhenTheTreeHasNoLabels() = runBlocking {
+        val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>())
+        val manager = mockk<AutomationManager>()
+        coEvery { manager.readScreen() } returns ScreenInfo(source = "accessibility")
+        coEvery { manager.screenshot() } returns byteArrayOf(1)
+        AutomationTools(manager, recognizeScreenText = { "Item A\nItem A\nItem B" }).register(registry)
+
+        val result = registry.executeFromJson("screen_read", """{"allow_ocr":true,"query":"Item A"}""")
+
+        assertTrue(result.contains("本地 OCR"))
+        assertTrue(result.contains("Item A"))
+        assertFalse(result.contains("Item B"))
+        assertFalse(result.contains("observation_id"))
+        coVerify(exactly = 1) { manager.screenshot() }
+    }
+
+    @Test
+    fun protectedWindowCannotBeReadThroughOcr() = runBlocking {
+        val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>())
+        val manager = mockk<AutomationManager>()
+        coEvery { manager.readScreen() } returns ScreenInfo(packageName = "com.android.permissioncontroller")
+        AutomationTools(manager, recognizeScreenText = { error("Protected windows must not reach OCR") }).register(registry)
+
+        val result = registry.executeFromJson("screen_read", """{"allow_ocr":true}""")
+
+        assertTrue(result.contains("请用户处理"))
+        coVerify(exactly = 0) { manager.screenshot() }
+    }
+
 
     private fun registry(enabled: Boolean): ToolRegistry {
         val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>())

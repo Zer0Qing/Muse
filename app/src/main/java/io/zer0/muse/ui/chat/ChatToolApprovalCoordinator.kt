@@ -3,12 +3,20 @@ import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.automation.core.AutonomousAccessibilityApproval
 import io.zer0.muse.automation.core.AutonomousAccessibilityRuntimeSnapshot
+import io.zer0.muse.data.plugin.market.ApprovedPluginInstall
+import io.zer0.muse.data.plugin.market.PluginMarketToolGateway
 import io.zer0.muse.tools.DenySource
+import io.zer0.muse.tools.PluginMarketToolsRegistrar.Companion.TOOL_MARKET_INSTALL
 import io.zer0.muse.tools.ToolApprovalState
 import io.zer0.muse.tools.ToolPermissionResolver
 import io.zer0.muse.ui.common.feedback.MuseToast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -31,12 +39,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 )
 internal class ChatToolApprovalCoordinator(
     private val host: ChatToolApprovalHostBridge,
+    private val pluginMarket: () -> PluginMarketToolGateway? = { null },
 ) {
 
     /** 从 ChatViewModel 随迁的常量(原审批链直接引用)。 */
     companion object {
         /** 审批超时。界面倒计时必须从这里派生, 不得另存一份数字。 */
         const val TOOL_APPROVAL_TIMEOUT_MS = 30_000L
+        const val PLUGIN_INSTALL_APPROVAL_TIMEOUT_MS = 120_000L
 
         /**
          * 失焦 / 退后台期间的累计冻结上限。
@@ -94,7 +104,12 @@ internal class ChatToolApprovalCoordinator(
             "ToolApproval",
             "resolved | tool=$toolName | state=$resolved",
         )
-        val autonomous = applyAutonomousAccessibilityGate(sessionId, toolName, resolved)
+        val isPluginInstall = toolName == TOOL_MARKET_INSTALL
+        val autonomous = if (isPluginInstall && resolved !is ToolApprovalState.Denied) {
+            ToolApprovalState.Pending
+        } else {
+            applyAutonomousAccessibilityGate(sessionId, toolName, resolved)
+        }
         // 状态机闭环:显式列出所有终态分支,确保 ToolApprovalState.Answered 有处理路径
         when (autonomous) {
             is ToolApprovalState.Pending -> { /* 待审批,继续走下方用户审批流程 */ }
@@ -106,6 +121,23 @@ internal class ChatToolApprovalCoordinator(
             is ToolApprovalState.Denied,
             -> return autonomous
         }
+
+        val market = if (isPluginInstall) {
+            pluginMarket() ?: return ToolApprovalState.Denied(
+                host.appContext.getString(R.string.plugin_market_approval_unavailable),
+                source = DenySource.SYSTEM,
+            )
+        } else null
+        val installPlan = market?.let { service ->
+            val id = (args["plugin_id"] as? String)?.trim().orEmpty()
+            service.prepareInstall(id).getOrElse { error ->
+                return ToolApprovalState.Denied(
+                    error.message ?: host.appContext.getString(R.string.plugin_market_approval_prepare_failed),
+                    source = DenySource.SYSTEM,
+                )
+            }
+        }
+        var publishedApproval: ApprovedPluginInstall? = null
 
         // 需要用户审批:添加到待审批列表并等待结果
         val deferred = kotlinx.coroutines.CompletableDeferred<ToolApprovalState>()
@@ -119,6 +151,7 @@ internal class ChatToolApprovalCoordinator(
                 // 预览只有前 200 字符,完整参数一并交给卡片,让它能告诉用户还差多少、
                 // 并在展开后展示全量。判定用的也是这份 args,两者同源。
                 argumentsFull = args,
+                pluginInstallPreview = installPlan?.preview,
             )
         host.pendingToolApprovalRecords[toolCallId] = pending
         // v2.0.1: 后台时提醒"等待批准"（前台静默，见 notifyChatPendingApproval 内部判断）
@@ -144,7 +177,7 @@ internal class ChatToolApprovalCoordinator(
             // 不让协程与会话轮次永久挂住。折叠阅读属用户主动行为,不受此上限约束。
             val outcome =
                 awaitApprovalOutcome(
-                    timeoutMs = TOOL_APPROVAL_TIMEOUT_MS,
+                    timeoutMs = if (isPluginInstall) PLUGIN_INSTALL_APPROVAL_TIMEOUT_MS else TOOL_APPROVAL_TIMEOUT_MS,
                     pauseBudgetMs = APPROVAL_UNFOCUSED_PAUSE_MAX_MS,
                     pauseSignals = {
                         val folded = host.approvalTimeoutPaused
@@ -163,7 +196,20 @@ internal class ChatToolApprovalCoordinator(
                     awaitOutcome = { sliceMs -> withTimeoutOrNull(sliceMs) { deferred.await() } },
                 )
             when (outcome) {
-                is ApprovalWaitOutcome.Resolved -> outcome.state
+                is ApprovalWaitOutcome.Resolved -> {
+                    val approval = outcome.state
+                    if (approval is ToolApprovalState.Approved && market != null && installPlan != null) {
+                        val authorized = ApprovedPluginInstall(sessionId, installPlan)
+                        host.coroutineScope.launch(Dispatchers.IO) {
+                            delay((installPlan.expiresAtEpochMs - System.currentTimeMillis()).coerceAtLeast(0))
+                            authorized.discard(market)
+                        }
+                        publishedApproval = authorized
+                        approval.copy(pluginInstall = authorized)
+                    } else {
+                        approval
+                    }
+                }
                 ApprovalWaitOutcome.Abandoned -> {
                     // 审批已从等待注册表注销(会话被删 / 生成被停 / 同一 toolCallId 重新登记),
                     // 不会再有结论回来 —— 立刻收尾,不留悬挂协程。
@@ -188,6 +234,9 @@ internal class ChatToolApprovalCoordinator(
             host.toolApprovalResults.remove(toolCallId)
             host.toolApprovalSessions.remove(toolCallId)
             host.pendingToolApprovalRecords.remove(toolCallId)
+            if (market != null && installPlan != null && publishedApproval == null) {
+                withContext(Dispatchers.IO + NonCancellable) { market.discardInstall(installPlan) }
+            }
         }
     }
 

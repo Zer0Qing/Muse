@@ -2,6 +2,7 @@ package io.zer0.muse.ui.settings
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,13 +32,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.backup.AutoBackupRestorePreview
 import io.zer0.muse.backup.BackupImportMode
 import io.zer0.muse.backup.BackupService
 import io.zer0.muse.backup.CloudBackupConfig
@@ -60,6 +61,7 @@ import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Date
@@ -555,33 +557,53 @@ internal fun BackupSection(
         }
     }
 
-    // F-27: 从自动备份恢复的确认对话框
     autoRestoreTarget?.let { target ->
+        var preview by remember(target) { mutableStateOf<AutoBackupRestorePreview?>(null) }
+        var previewFailed by remember(target) { mutableStateOf(false) }
+        LaunchedEffect(target) {
+            resultOf { backupService.previewAutoBackup(target.backupPath) }
+                .onSuccess { preview = it }
+                .onError { _, error ->
+                    Logger.w("BackupSection", "读取本机快照预览失败", error)
+                    previewFailed = true
+                }
+        }
+        val selectedSnapshot = preview
         MuseDialog(
             onDismissRequest = { if (!autoRestoring) autoRestoreTarget = null },
-            title = stringResource(R.string.settings_backup_restore_auto_confirm_title),
+            title = stringResource(R.string.settings_backup_preview_title),
             content = {
-                Text(stringResource(R.string.settings_backup_restore_auto_confirm))
+                Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
+                    when {
+                        selectedSnapshot != null -> AutoBackupPreviewContents(selectedSnapshot, target.createdAt)
+                        previewFailed -> Text(stringResource(R.string.backup_import_error_unreadable))
+                        else -> Text(stringResource(R.string.settings_backup_preview_reading))
+                    }
+                }
             },
             confirmText = stringResource(R.string.settings_backup_restore_auto_confirm_action),
+            confirmEnabled = selectedSnapshot != null && !autoRestoring,
+            destructive = true,
             onConfirm = {
-                autoRestoring = true
-                localBackupDialogVisible = true
-                scope.launch {
-                    val ok = runCatching { backupService.restoreFromAutoBackup(target.backupPath) }
-                        .onSuccess { (s, m) ->
-                            MuseToast.show(context.getString(R.string.settings_backup_restore_auto_done, s, m))
-                        }
-                        .onFailure { e ->
-                            Logger.w("BackupSection", "自动备份恢复失败: ${e.message}", e)
-                            MuseToast.show(context.getString(R.string.settings_backup_restore_auto_failed))
-                        }
-                        .isSuccess
-                    autoRestoring = false
-                    localBackupDialogVisible = false
+                if (selectedSnapshot != null && !autoRestoring) {
                     autoRestoreTarget = null
-                    if (ok) {
-                        MuseToast.show(context.getString(R.string.settings_backup_restore_auto_restart_hint))
+                    autoRestoring = true
+                    localBackupDialogVisible = true
+                    scope.launch {
+                        try {
+                            resultOf { backupService.restoreFromAutoBackup(selectedSnapshot) }
+                                .onSuccess { (sessions, messages) ->
+                                    MuseToast.show(context.getString(R.string.settings_backup_restore_auto_done, sessions, messages))
+                                    MuseToast.show(context.getString(R.string.settings_backup_restore_auto_restart_hint))
+                                }
+                                .onError { _, error ->
+                                    Logger.w("BackupSection", "自动备份恢复失败", error)
+                                    MuseToast.show(context.getString(R.string.settings_backup_restore_auto_failed))
+                                }
+                        } finally {
+                            autoRestoring = false
+                            localBackupDialogVisible = false
+                        }
                     }
                 }
             },
@@ -608,103 +630,37 @@ internal fun BackupSection(
         )
     }
 
-    // U-4: 本地导入确认 —— 先让用户选「叠加合并」还是「覆盖恢复」，再按所选语义执行。
     pendingImportUri?.let { uri ->
-        // B-8: 导入加密备份时可手动输入备份密码(忘记/更换云备份密码后仍可解密旧备份)
-        var importPassword by remember { mutableStateOf("") }
-        var importMode by remember { mutableStateOf(BackupImportMode.OVERWRITE) }
-        val isMerge = importMode == BackupImportMode.MERGE
-        MuseDialog(
-            onDismissRequest = { pendingImportUri = null },
-            title = stringResource(R.string.settings_backup_import),
-            content = {
-                Column {
-                    Text(stringResource(R.string.settings_backup_import_mode_title))
-                    Spacer(Modifier.height(MusePaddings.contentGap))
-                    // 两种语义后果不同，用单选把差异直接摆在选择项上，而不是只写在说明里。
-                    CardGroup {
-                        switchItem(
-                            key = "import_mode_merge",
-                            title = stringResource(R.string.settings_backup_import_mode_merge),
-                            subtitle = stringResource(R.string.settings_backup_import_mode_merge_desc),
-                            checked = isMerge,
-                            onCheckedChange = { importMode = BackupImportMode.MERGE },
-                        )
-                        switchItem(
-                            key = "import_mode_overwrite",
-                            title = stringResource(R.string.settings_backup_import_mode_overwrite),
-                            subtitle = stringResource(R.string.settings_backup_import_mode_overwrite_desc),
-                            checked = !isMerge,
-                            onCheckedChange = { importMode = BackupImportMode.OVERWRITE },
-                        )
-                    }
-                    Spacer(Modifier.height(MusePaddings.contentGap))
-                    Text(
-                        if (isMerge) {
-                            stringResource(R.string.settings_backup_merge_confirm)
-                        } else {
-                            stringResource(R.string.settings_backup_overwrite_confirm)
-                        },
-                    )
-                    Spacer(Modifier.height(MusePaddings.contentGap))
-                    Text(
-                        stringResource(
-                            if (isMerge) {
-                                R.string.settings_backup_mcp_merge_notice
-                            } else {
-                                R.string.settings_backup_mcp_restore_notice
-                            },
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    MuseTextField(
-                        value = importPassword,
-                        onValueChange = { importPassword = it },
-                        placeholder = { Text(stringResource(R.string.settings_backup_import_password_hint)) },
-                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                    )
-                }
-            },
-            confirmText = if (isMerge) {
-                stringResource(R.string.settings_backup_merge_confirm_action)
-            } else {
-                stringResource(R.string.settings_backup_overwrite_confirm_action)
-            },
-            onConfirm = {
-                val pwd = importPassword.trim().takeIf { it.isNotEmpty() }
-                val chosenMode = importMode
-                pendingImportUri = null
-                importPassword = ""
-                scope.launch {
-                    importing = true
-                    localBackupDialogVisible = true
-                    resultOf {
-                        val (s, m) = backupService.import(context, uri, pwd, chosenMode)
-                        val messageRes = if (chosenMode == BackupImportMode.MERGE) {
-                            R.string.settings_backup_merge_success
-                        } else {
-                            R.string.settings_backup_import_success
-                        }
-                        MuseToast.show(context.getString(messageRes, s, m))
-                        // 摘要放在 toast 之后：toast 只报"导了多少对话"，
-                        // 知识库/定时任务/便签是不是真的空，要看这份快照。
-                        importSummary = backupService.lastImportSummary
-                    }.onError { _, t ->
-                        // 失败必须留在屏幕上：之前只弹一个 3.5s 的 toast，用户抬头就没了，
-                        // 看起来像「导入按钮没反应」。
-                        importErrorMessage = friendlyImportError(
-                            raw = t?.message,
-                            context = context,
-                        )
-                    }
-                    importing = false
-                    localBackupDialogVisible = false
-                }
-            },
-            dismissText = stringResource(R.string.common_cancel),
+        BackupRestorePreviewDialog(
+            uri = uri,
+            backupService = backupService,
             onDismiss = { pendingImportUri = null },
+            onRestore = { prepared, chosenMode ->
+                pendingImportUri = null
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        importing = true
+                        localBackupDialogVisible = true
+                        resultOf { backupService.importPrepared(context, prepared, chosenMode) }
+                            .onSuccess { (sessions, messages) ->
+                                val messageRes = if (chosenMode == BackupImportMode.MERGE) {
+                                    R.string.settings_backup_merge_success
+                                } else {
+                                    R.string.settings_backup_import_success
+                                }
+                                MuseToast.show(context.getString(messageRes, sessions, messages))
+                                importSummary = backupService.lastImportSummary
+                            }
+                            .onError { _, error ->
+                                importErrorMessage = friendlyImportError(error?.message, context)
+                            }
+                    } finally {
+                        prepared.close()
+                        importing = false
+                        localBackupDialogVisible = false
+                    }
+                }
+            },
         )
     }
 

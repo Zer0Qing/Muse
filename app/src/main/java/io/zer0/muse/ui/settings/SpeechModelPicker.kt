@@ -27,7 +27,8 @@ import androidx.compose.ui.unit.dp
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.muse.R
 import io.zer0.muse.asr.AsrConfig
-import io.zer0.muse.asr.AsrProviderType
+import io.zer0.muse.data.SpeechModelPurpose
+import io.zer0.muse.data.SpeechProviderResolver
 import io.zer0.muse.data.MediaConfig
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
@@ -58,8 +59,9 @@ internal object SpeechModelPicker {
         providers.firstOrNull { it.id == providerId } ?: providers.firstOrNull { it.enabled }
 
     /** 候选模型：供应商的模型列表，顺序保持不变。 */
-    fun options(provider: ProviderConfig?): List<SpeechModelOption> =
-        provider?.models.orEmpty().map { SpeechModelOption(id = it.id, name = it.name) }
+    fun options(provider: ProviderConfig?, purpose: SpeechModelPurpose? = null): List<SpeechModelOption> =
+        provider?.models.orEmpty().filter { purpose == null || SpeechProviderResolver.matchesPurpose(it, purpose) }
+            .map { SpeechModelOption(id = it.id, name = it.name) }
 
     /**
      * 当前选中态。
@@ -87,7 +89,7 @@ internal object SpeechModelPicker {
      * DashScope 实时识别走内置端点、供应商地址不参与，因此该引擎下即便开关开着也按手动处理
      * （与 [io.zer0.muse.data.SpeechProviderResolver.resolveAsr] 的判定保持一致）。
      */
-    fun asrFollowActive(config: AsrConfig): Boolean = config.followProvider && config.provider != AsrProviderType.DASHSCOPE
+    fun asrFollowActive(config: AsrConfig): Boolean = config.followProvider && SpeechProviderResolver.canFollowAsr(config.provider)
 
     /** 选中 ASR 模型后要落库的配置：跟随供应商写 [AsrConfig.modelId]，否则写 [AsrConfig.model]。 */
     fun applyToAsr(config: AsrConfig, modelId: String): AsrConfig = if (asrFollowActive(config)) {
@@ -137,11 +139,12 @@ internal fun SpeechModelSection(
     title: String,
     currentModelId: String,
     provider: ProviderConfig?,
+    purpose: SpeechModelPurpose,
     emptyLabel: String,
     onPick: (String) -> Unit,
     onOpenProviders: (() -> Unit)? = null,
 ) {
-    val options = remember(provider) { SpeechModelPicker.options(provider) }
+    val options = remember(provider, purpose) { SpeechModelPicker.options(provider, purpose) }
     val selection = remember(currentModelId, options) { SpeechModelPicker.selection(currentModelId, options) }
     var pickerOpen by remember { mutableStateOf(false) }
     var customOpen by remember { mutableStateOf(false) }

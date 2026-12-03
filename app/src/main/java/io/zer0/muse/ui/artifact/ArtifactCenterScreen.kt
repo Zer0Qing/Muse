@@ -189,6 +189,8 @@ fun ArtifactCenterScreen(
     repository: ArtifactRepository = koinInject(),
     mediaManager: MediaGenerationManager = koinInject(),
     mediaStorage: MediaAssetStorage = koinInject(),
+    onOpenChecklistSource: ((String, String) -> Unit)? = null,
+    onUseChecklistDraft: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -364,6 +366,18 @@ fun ArtifactCenterScreen(
     ArtifactOpenHost(
         artifact = openedArtifact,
         onDismiss = { openedArtifact = null },
+        onOpenChecklistSource = onOpenChecklistSource?.let { open ->
+            { sessionId, messageId ->
+                openedArtifact = null
+                open(sessionId, messageId)
+            }
+        },
+        onUseChecklistDraft = onUseChecklistDraft?.let { use ->
+            { markdown ->
+                openedArtifact = null
+                use(markdown)
+            }
+        },
         onOpenSession = { sid ->
             openedArtifact = null
             onOpenSession(sid)

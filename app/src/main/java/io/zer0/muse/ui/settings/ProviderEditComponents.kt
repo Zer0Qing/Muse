@@ -52,6 +52,8 @@ import io.zer0.ai.core.OAuthConfig
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderType
 import io.zer0.muse.R
+import io.zer0.muse.data.provider.ProviderProbeFailure
+import io.zer0.muse.data.provider.ProviderProbeResult
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
@@ -72,6 +74,20 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.statusColors
+
+internal fun ProviderProbeFailure.messageRes(): Int = when (this) {
+    ProviderProbeFailure.AUTH -> R.string.onboarding_connect_error_unauthorized
+    ProviderProbeFailure.PERMISSION -> R.string.onboarding_connect_error_forbidden
+    ProviderProbeFailure.QUOTA -> R.string.settings_provider_probe_quota
+    ProviderProbeFailure.RATE_LIMIT -> R.string.onboarding_connect_error_rate_limit
+    ProviderProbeFailure.MODEL -> R.string.settings_provider_probe_model
+    ProviderProbeFailure.ENDPOINT -> R.string.onboarding_connect_error_not_found
+    ProviderProbeFailure.TIMEOUT -> R.string.onboarding_connect_error_timeout
+    ProviderProbeFailure.NETWORK -> R.string.settings_provider_test_error_unknown_host
+    ProviderProbeFailure.SERVER -> R.string.error_api_server_error
+    ProviderProbeFailure.EMPTY_MODELS -> R.string.settings_provider_no_models_returned
+    ProviderProbeFailure.OTHER -> R.string.settings_provider_probe_failed
+}
 
 @Composable
 internal fun AddModelDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
@@ -168,8 +184,8 @@ internal fun ConfigTab(
     onFetchErrorDismiss: () -> Unit,
     onFetchRetry: () -> Unit = {},
     isTestingConnection: Boolean,
-    testConnectionResult: String?,
-    testConnectionError: String?,
+    connectionResult: ProviderProbeResult?,
+    onSaveSuggestedConnection: (ProviderProbeResult.Alternative) -> Unit,
     canTestConnection: Boolean,
     onTestConnection: () -> Unit,
     onTestResultDismiss: () -> Unit,
@@ -337,11 +353,19 @@ internal fun ConfigTab(
             }
         }
 
-        // 测试结果反馈条：独立占满整行宽度，确保长错误原因完整可读。
-        if (testConnectionResult != null || testConnectionError != null) {
+        if (connectionResult != null) {
             item(key = "provider_test_feedback") {
-                val isSuccess = testConnectionResult != null
-                val message = testConnectionResult ?: testConnectionError.orEmpty()
+                val isSuccess = connectionResult !is ProviderProbeResult.Failed
+                val message = when (connectionResult) {
+                    is ProviderProbeResult.Replied -> stringResource(R.string.settings_provider_test_success_chat_ok, connectionResult.modelId)
+                    is ProviderProbeResult.Listed -> stringResource(R.string.settings_provider_test_success_count, connectionResult.count)
+                    is ProviderProbeResult.Failed -> stringResource(connectionResult.reason.messageRes())
+                    is ProviderProbeResult.Alternative -> stringResource(
+                        R.string.settings_provider_probe_alternative,
+                        connectionResult.config.baseUrl,
+                        connectionResult.protocol.label,
+                    )
+                }
                 val statusColors = MaterialTheme.statusColors
                 val tint = if (isSuccess) statusColors.success else statusColors.error
                 val bg = if (isSuccess) statusColors.successContainer else statusColors.errorContainer
@@ -350,32 +374,43 @@ internal fun ConfigTab(
                     color = bg,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(MusePaddings.cardInner),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                    Column(
+                        modifier = Modifier.padding(MusePaddings.cardInner),
+                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                     ) {
-                        Icon(
-                            imageVector = if (isSuccess) MuseIcons.check else MuseIcons.x,
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier.size(MuseIconSizes.iconSmall),
-                        )
-                        Text(
-                            text = message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        MuseTactileButton(
-                            icon = MuseIcons.x,
-                            onClick = onTestResultDismiss,
-                            contentDescription = stringResource(R.string.common_close),
-                            tint = tint,
-                            compact = true,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                        ) {
+                            Icon(
+                                imageVector = if (isSuccess) MuseIcons.check else MuseIcons.x,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.size(MuseIconSizes.iconSmall),
+                            )
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            MuseTactileButton(
+                                icon = MuseIcons.x,
+                                onClick = onTestResultDismiss,
+                                contentDescription = stringResource(R.string.common_close),
+                                tint = tint,
+                                compact = true,
+                            )
+                        }
+                        if (connectionResult is ProviderProbeResult.Alternative) {
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.settings_provider_probe_save_alternative),
+                                onClick = { onSaveSuggestedConnection(connectionResult) },
+                                fillWidth = false,
+                                size = MuseButtonSize.Compact,
+                            )
+                        }
                     }
                 }
             }

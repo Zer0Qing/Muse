@@ -3,9 +3,7 @@
 package io.zer0.muse.ui.groupchat
 
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -68,7 +66,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.backdrops.layerBackdrop
 import io.github.fletchmckee.liquid.liquefiable
@@ -105,7 +102,6 @@ import io.zer0.muse.ui.theme.assistantBubble
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.ui.theme.titleMediumStrong
 import io.zer0.muse.util.ShareIntentHelper
-import io.zer0.muse.util.launchSafely
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -214,40 +210,12 @@ fun GroupChatDetailScreen(
     }
     val bubbleSkin by bubbleSkinStore.selectedSkinFlow.collectAsStateWithLifecycle(initialValue = null)
 
-    // 图片选择器:选中的图片加入待发送列表
-    val imageLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent(),
-    ) { uri: Uri? ->
-        uri ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            try {
-                runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-                val dataUri = withContext(Dispatchers.IO) {
-                    val bytes = readImageBytes(context, uri)
-                    val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOptions)
-                    if (boundsOptions.outWidth <= 0 || boundsOptions.outHeight <= 0) {
-                        throw IllegalStateException("无法解析图片尺寸")
-                    }
-                    val maxDim = maxOf(boundsOptions.outWidth, boundsOptions.outHeight)
-                    var sampleSize = 1
-                    while (maxDim / sampleSize > 1024) sampleSize *= 2
-                    val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
-                        ?: throw IllegalStateException("无法解码图片")
-                    try {
-                        encodeBitmapToBase64(bitmap)
-                    } finally {
-                        bitmap.recycle()
-                    }
-                }
-                viewModel.addPendingImage("data:image/jpeg;base64,$dataUri")
-            } catch (t: Throwable) {
-                if (t is kotlinx.coroutines.CancellationException) throw t
-                Logger.w("GroupChatDetail", "图片读取失败: ${t.message}", t)
-            }
-        }
-    }
+    val currentVisualRecipient = { viewModel.visualAttachmentRecipient(chatId) }
+    val pickVisualMedia = io.zer0.muse.ui.chat.rememberVisualAttachmentPicker(
+        maxItems = io.zer0.muse.ui.chat.ImageGenCoordinator.MAX_PENDING_IMAGES,
+        currentRecipient = currentVisualRecipient,
+        onSelected = { request, uris -> viewModel.addSelectedImages(request.recipient, uris) },
+    )
 
     // v1.0.30: 文件附件选择器 — 保存文件为 base64 附件
     val documentLauncher = rememberLauncherForActivityResult(
@@ -291,71 +259,28 @@ fun GroupChatDetailScreen(
 
     // v1.112 (C2): Prompt 模板选择 sheet 状态
     var showPromptTemplateSheet by remember { mutableStateOf(false) }
+    var selectedTemplate by remember(chatId) { mutableStateOf<io.zer0.muse.data.prompttemplate.PromptTemplate?>(null) }
     val settings: io.zer0.muse.data.SettingsRepository = org.koin.compose.koinInject()
     val promptTemplates by settings.promptTemplatesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    // v1.0.72: 加号菜单媒体区 — 相册/相机权限 + 拍照 + 相册缩略图点击
-    val galleryPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        android.Manifest.permission.READ_MEDIA_IMAGES
-    } else {
-        android.Manifest.permission.READ_EXTERNAL_STORAGE
-    }
-    var hasGalleryPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, galleryPermission) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED,
-        )
-    }
-    val galleryPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted -> hasGalleryPermission = granted }
-
-    // 拍照:系统相机(TakePicture 不需要 CAMERA 权限,FileProvider 保存)
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-
-    // 相册缩略图/拍照结果 → 压缩 base64 → 加入待发送
-    fun loadUriToPending(uri: Uri) {
-        scope.launch {
-            try {
-                val dataUri = withContext(Dispatchers.IO) {
-                    val bytes = readImageBytes(context, uri)
-                    val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOptions)
-                    if (boundsOptions.outWidth <= 0 || boundsOptions.outHeight <= 0) {
-                        throw IllegalStateException("无法解析图片尺寸")
-                    }
-                    val maxDim = maxOf(boundsOptions.outWidth, boundsOptions.outHeight)
-                    var sampleSize = 1
-                    while (maxDim / sampleSize > 1024) sampleSize *= 2
-                    val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
-                        ?: throw IllegalStateException("无法解码图片")
-                    try {
-                        encodeBitmapToBase64(bitmap)
-                    } finally {
-                        bitmap.recycle()
-                    }
-                }
-                viewModel.addPendingImage("data:image/jpeg;base64,$dataUri")
-            } catch (t: Throwable) {
-                if (t is kotlinx.coroutines.CancellationException) throw t
-                Logger.w("GroupChatDetail", "图片读取失败: ${t.message}", t)
-            }
-        }
-    }
+    var pendingCameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var pendingCameraRecipient by rememberSaveable { mutableStateOf<String?>(null) }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture(),
     ) { success ->
         val uri = pendingCameraUri
-        if (success && uri != null) {
-            loadUriToPending(uri)
-        }
+        val recipient = pendingCameraRecipient
         pendingCameraUri = null
+        pendingCameraRecipient = null
+        if (success && uri != null && recipient != null) {
+            viewModel.addSelectedImages(recipient, listOf(uri))
+        }
     }
 
     // 拍照入口:创建 FileProvider uri 并调系统相机
     fun startCameraCapture() {
+        val recipient = currentVisualRecipient() ?: return
         runCatching {
             val file = java.io.File.createTempFile("muse_group_capture_", ".jpg", context.cacheDir)
             val uri = androidx.core.content.FileProvider.getUriForFile(
@@ -364,8 +289,11 @@ fun GroupChatDetailScreen(
                 file,
             )
             pendingCameraUri = uri
+            pendingCameraRecipient = recipient
             takePictureLauncher.launch(uri)
         }.onFailure { error ->
+            pendingCameraUri = null
+            pendingCameraRecipient = null
             io.zer0.common.Logger.w("GroupChatDetail", "启动拍照失败: ${error.message}", error)
             io.zer0.muse.ui.common.feedback.MuseToast.show(context.getString(R.string.chat_camera_unavailable_hint))
         }
@@ -1060,9 +988,7 @@ fun GroupChatDetailScreen(
             // 加号菜单(工具面板)
             if (showToolSheet) {
                 GroupChatToolSheet(
-                    onPickImage = {
-                        imageLauncher.launchSafely("image/*", context)
-                    },
+                    onPickImage = { pickVisualMedia(false, false) },
                     onPickDocument = {
                         runCatching {
                             documentLauncher.launch(arrayOf("text/*", "application/pdf"))
@@ -1077,12 +1003,6 @@ fun GroupChatDetailScreen(
                         viewModel.updateInput("$current$prefix@")
                     },
                     onPickPromptTemplate = { showPromptTemplateSheet = true },
-                    // v1.0.72: 媒体区参数
-                    hasGalleryPermission = hasGalleryPermission,
-                    onRequestGalleryPermission = {
-                        galleryPermissionLauncher.launchSafely(galleryPermission, context)
-                    },
-                    onPickGalleryImage = { uri -> loadUriToPending(uri) },
                     onCaptureImage = { startCameraCapture() },
                     onDismiss = { showToolSheet = false },
                 )
@@ -1125,9 +1045,7 @@ fun GroupChatDetailScreen(
                         items(items = promptTemplates, key = { it.id }) { template ->
                             Surface(
                                 onClick = {
-                                    val current = state.inputText
-                                    val newText = if (current.isBlank()) template.content else "$current\n\n${template.content}"
-                                    viewModel.updateInput(newText)
+                                    selectedTemplate = template
                                     showPromptTemplateSheet = false
                                 },
                                 color = MaterialTheme.colorScheme.surface,
@@ -1162,6 +1080,22 @@ fun GroupChatDetailScreen(
                         variant = IosCapsuleButtonVariant.Text,
                     )
                 }
+            }
+
+            selectedTemplate?.let { template ->
+                io.zer0.muse.ui.chat.PromptTemplateDraftDialog(
+                    template = template,
+                    currentInput = state.inputText,
+                    onApply = { content, replaceInput ->
+                        selectedTemplate = null
+                        if (!viewModel.applyPromptTemplateDraft(chatId, content, replaceInput)) {
+                            io.zer0.muse.ui.common.feedback.MuseToast.show(
+                                context.getString(R.string.prompt_template_draft_changed),
+                            )
+                        }
+                    },
+                    onDismiss = { selectedTemplate = null },
+                )
             }
 
             // v1.97: 编辑群聊对话框(改名 / 改成员)

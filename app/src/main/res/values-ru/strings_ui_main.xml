@@ -632,7 +632,7 @@
     <string name="muse_plugins_global_switch_desc">Когда выключен, ни один плагин не выполняется. Установки и настройки сохраняются.</string>
     <string name="muse_plugins_runtime_label">Среда выполнения: %1$s</string>
     <string name="muse_plugins_install_confirm_code">Точка входа: %1$d байт · доп. файлов: %2$d · SHA-256 входа: %3$s</string>
-    <string name="muse_plugins_install_confirm_summary">Версия %1$s · Автор %2$s · Внешний код будет выполняться в ограниченной JS-песочнице</string>
+    <string name="muse_plugins_install_confirm_summary">Версия %1$s · Автор %2$s</string>
     <string name="muse_plugins_install_confirm_title">Подтверждение установки: %1$s</string>
     <string name="muse_plugins_install_confirm_tools">Предоставляет инструменты: %1$s</string>
     <string name="muse_plugins_install_save_draft">Только сохранить отключённый черновик</string>
@@ -722,4 +722,18 @@
     <string name="assistant_detail_pinned_remove_cd">Открепить</string>
     <string name="runtime_ready_continue_prompt">Среда выполнения готова. Продолжите задачу.</string>
     <string name="offline_resources_entry_title">Среда выполнения</string>
+    <string name="muse_plugins_operation_failed">Действие не завершено: %1$s</string>
+    <string name="plugin_market_submit">Отправить плагин</string>
+    <string name="plugin_market_submit_hint">Отправьте пакет на проверку в GitHub</string>
+    <string name="plugin_market_submit_failed">Не удалось открыть форму</string>
+    <string name="mcp_market_title">Каталог MCP</string>
+    <string name="mcp_market_search_label">Имя сервера</string>
+    <string name="mcp_market_search">Найти</string>
+    <string name="mcp_market_added">Добавлен</string>
+    <string name="mcp_market_load_failed">Не удалось загрузить каталог. Повторите попытку.</string>
+    <string name="mcp_market_empty">На этой странице нет совместимых серверов.</string>
+    <string name="mcp_market_next">Показать ещё</string>
+    <string name="mcp_market_add_hint">Сервер подключится после включения.</string>
+    <string name="mcp_market_add">Добавить сервер</string>
+    <string name="mcp_market_add_failed">Не удалось добавить сервер. Проверьте, не добавлен ли он уже.</string>
 </resources>

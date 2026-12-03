@@ -17,6 +17,7 @@ import io.zer0.ai.core.inferFromMessage
 import io.zer0.ai.image.ImageService
 import io.zer0.common.AppDispatchers
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
 import io.zer0.memory.summary.SessionSummaryManager
 import io.zer0.memory.ticker.MemoryTicker
@@ -79,10 +80,15 @@ import io.zer0.muse.transformer.TransformContext
 import io.zer0.muse.transformer.TransformerPipeline
 import io.zer0.muse.transformer.splitThinkTagsForStreaming
 import io.zer0.muse.ui.common.ManualCompressionPhase
+import io.zer0.muse.ui.assist.AssistDraftInput
+import io.zer0.muse.ui.assist.AssistInbox
+import io.zer0.muse.ui.assist.AssistTaskDraft
+import io.zer0.muse.ui.assist.AssistTaskInsertResult
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.memory.SessionMemoryCache
 import io.zer0.muse.ui.speech.PlaybackState
 import io.zer0.muse.ui.speech.TtsManager
+import io.zer0.muse.ui.speech.VoiceConversationOrigin
 import io.zer0.muse.ui.speech.VoiceConversationState
 import io.zer0.muse.ui.taskcard.AgentPlan
 import io.zer0.muse.ui.theme.MuseDateFormats
@@ -1286,6 +1292,7 @@ data class PendingToolApproval(
      * LLM 自身无法访问用户本地相册,故本字段是图生图参考图的主要来源。
      */
     val referenceImageOverride: String? = null,
+    val pluginInstallPreview: io.zer0.muse.data.plugin.PluginSecurityGate.InstallPreview? = null,
 )
 
 /**
@@ -1978,6 +1985,7 @@ class ChatViewModel(
             sessionRepository = sessionRepository,
             voiceMessageStore = voiceMessageStore,
             voicePlaybackController = voicePlaybackController,
+            onVoiceDraftChanged = { text -> persistDraftDebounced(text) },
         )
 
     // v1.x: 输入/草稿/待发送队列/输入历史 Controller
@@ -2462,7 +2470,11 @@ class ChatViewModel(
             this@ChatViewModel.recheckApprovalForResume(chatId, pending)
     }
 
-    private val toolApprovalCoordinator = io.zer0.muse.ui.chat.ChatToolApprovalCoordinator(host = toolApprovalHostBridge)
+    private val toolApprovalCoordinator = io.zer0.muse.ui.chat.ChatToolApprovalCoordinator(host = toolApprovalHostBridge) {
+        org.koin.java.KoinJavaComponent.getOrNull<io.zer0.muse.data.plugin.market.PluginMarketToolGateway>(
+            io.zer0.muse.data.plugin.market.PluginMarketToolGateway::class.java,
+        )
+    }
 
     private val toolResumeCoordinator = io.zer0.muse.ui.chat.ChatToolResumeCoordinator(host = toolApprovalHostBridge)
 
@@ -3132,8 +3144,10 @@ class ChatViewModel(
      * 从原消费者循环体内抽出,由外层永不死亡的 while 循环逐条调用。
      * 逻辑与原实现完全一致:会话切换跳过 + appendMessage 自动重试 + launchStream。
      */
-    fun updateInput(text: String) {
-        inputController.updateInput(text)
+    fun updateInput(text: String) = updateInput(text, imageBase64 = null)
+
+    private fun updateInput(text: String, imageBase64: String?) {
+        inputController.updateInput(text, imageBase64)
         persistDraftDebounced(text)
     }
 
@@ -3153,22 +3167,30 @@ class ChatViewModel(
      * 下次进这个会话就看到"已经发出去的话又躺在输入框里"，再点一次就是重复发送。
      */
     private fun clearInputDraft(sessionId: String) {
-        draftPersistJob?.cancel()
+        val previous = draftPersistJob
+        previous?.cancel()
         draftPersistJob = viewModelScope.launch(Dispatchers.IO) {
+            previous?.join()
             runCatching { sessionRepository.saveInputDraft(sessionId, "") }
                 .onFailure { Logger.w("ChatVM", "清空输入草稿失败: ${it.message}") }
         }
     }
 
-    private fun persistDraftDebounced(text: String) {
+    private fun persistDraftDebounced(text: String, immediate: Boolean = false) {
+        if (ProcessWriteGate.restoring) return
+        val restoreGeneration = ProcessWriteGate.generation
         val st = _state.value
         if (st.isAgentMode) return
         val sessionId = st.currentSessionId ?: return
-        draftPersistJob?.cancel()
+        val draft = ChatInputDraft.capture(text, st.pendingDocuments)
+        val previous = draftPersistJob
+        previous?.cancel()
         draftPersistJob = viewModelScope.launch(Dispatchers.IO) {
+            previous?.join()
             // 清空必须立刻落盘：晚 500ms 内被杀进程，旧草稿就会复活。
-            if (text.isNotEmpty()) delay(DRAFT_PERSIST_DEBOUNCE_MS)
-            runCatching { sessionRepository.saveInputDraft(sessionId, text) }
+            if (!immediate && text.isNotEmpty()) delay(DRAFT_PERSIST_DEBOUNCE_MS)
+            if (ProcessWriteGate.restoring || restoreGeneration != ProcessWriteGate.generation) return@launch
+            runCatching { sessionRepository.saveInputDraft(sessionId, draft.encode()) }
                 .onFailure { Logger.w("ChatVM", "保存输入草稿失败: ${it.message}") }
         }
     }
@@ -3178,7 +3200,10 @@ class ChatViewModel(
      *
      * 入队后清空输入框与待发图片;队列满([MAX_PENDING_SEND_QUEUE])时静默忽略。
      */
-    fun enqueuePendingSend() = inputController.enqueuePendingSend()
+    fun enqueuePendingSend() {
+        composerDraftGeneration += 1
+        inputController.enqueuePendingSend()
+    }
 
     /** v1.205 B2: 移除队列中第 [index] 条。 */
     fun removePendingSend(index: Int) = inputController.removePendingSend(index)
@@ -4058,6 +4083,53 @@ class ChatViewModel(
     fun createNewSession(onReady: (() -> Unit)? = null, assistantIdOverride: String? = null, folderId: String? = null) =
         sessionController.createNewSession(onReady, assistantIdOverride, folderId)
 
+    fun createChatDraft(text: String, onReady: () -> Unit) {
+        createChatDraft(ChatInputDraft(text), onReady = onReady)
+    }
+
+    internal fun createChatDraft(input: ChatInputDraft, initialImages: List<String> = emptyList(), onReady: () -> Unit) {
+        sessionController.createNewSession(
+            onReady = onReady,
+            initialDraft = input,
+            initialImages = initialImages,
+            pendingDraftWrite = draftPersistJob,
+        )
+    }
+
+    internal fun createAssistChatDraft(input: AssistDraftInput, onReady: () -> Unit) =
+        createChatDraft(ChatInputDraft(input.text), listOfNotNull(input.imageBase64), onReady)
+
+    internal fun currentAssistTask(): AssistTaskDraft? {
+        val current = _state.value
+        if (current.isAgentMode) return null
+        val recipient = composerRecipient() ?: return null
+        val task = current.sessions.firstOrNull {
+            it.id == current.currentSessionId && it.deletedAt == null && !it.archived &&
+                !it.isAgentSession && !it.isMiniPhone && !it.externalA2aSession
+        } ?: return null
+        return AssistTaskDraft(task.id, task.title, recipient)
+    }
+
+    internal fun insertScreenContentInTask(draft: AssistInbox.Draft, input: AssistDraftInput): AssistTaskInsertResult {
+        val task = currentAssistTask() ?: return AssistTaskInsertResult.TASK_UNAVAILABLE
+        if (!draft.matchesTask(task)) return AssistTaskInsertResult.TASK_UNAVAILABLE
+        if (input.imageBase64 != null && _state.value.pendingImages.size >= ImageGenCoordinator.MAX_PENDING_IMAGES) {
+            return AssistTaskInsertResult.IMAGE_LIMIT
+        }
+        if (!AssistInbox.consumeForTask(draft, task)) return AssistTaskInsertResult.TASK_UNAVAILABLE
+        val inserted = applyChatDraft(
+            input.text,
+            task.sessionId,
+            isAgentMode = false,
+            replaceInput = null,
+            imageBase64 = input.imageBase64,
+        )
+        return if (inserted) AssistTaskInsertResult.INSERTED else AssistTaskInsertResult.TASK_UNAVAILABLE
+    }
+
+    internal suspend fun importSharedChatDraft(text: String, uris: List<Uri>): SharedChatDraft =
+        documentCoordinator.importSharedDraft(text, uris, appContext)
+
     /**
      * v1.97 gap8: 将文本发送到新会话。
      *
@@ -4102,6 +4174,11 @@ class ChatViewModel(
 
     suspend fun isAgentSession(sessionId: String): Boolean =
         runCatching { sessionRepository.getSessionById(sessionId)?.isAgentSession == true }.getOrDefault(false)
+
+    internal suspend fun localWorkflowNotificationSession(sessionId: String): SessionEntity? =
+        resultOf { sessionRepository.getSessionById(sessionId) }
+            .onError { _, error -> Logger.w("ChatVM", "无法读取自动化的来源会话", error) }
+            .getOrNull()?.takeIf { it.deletedAt == null && !it.externalA2aSession }
 
     data class AgentDecisionTarget(val sessionId: String, val taskId: String)
 
@@ -4382,7 +4459,16 @@ class ChatViewModel(
         }
     }
 
-    fun send() = generationController.send()
+    fun send() {
+        composerDraftGeneration += 1
+        generationController.send()
+    }
+
+    internal fun sendVoiceTurn(origin: VoiceConversationOrigin, text: String): String? =
+        generationController.enqueueVoiceTurn(origin.sessionId, origin.assistantId, text)
+
+    internal fun stopVoiceTurn(origin: VoiceConversationOrigin, replyId: String) =
+        generationController.stopVoiceTurn(origin.sessionId, replyId)
 
     /** v1.28: send 的内部实现(发消息 + 启动流式)。 */
 
@@ -4455,24 +4541,44 @@ class ChatViewModel(
         return true
     }
 
-    /**
-     * Phase 8.6: 添加待发送图片(从 URI 读取,转 base64)。
-     * @param uri 图片 URI(相册/相机/SAF)
-     * @param context 用于 ContentResolver
-     * @param asOcr 是否走 OCR 识别(若为 true,识别结果追加到输入框;否则作为视觉输入)
-     *
-     * v1.105: 委托至 [ImageGenCoordinator.pickImage]。
-     */
-    fun pickImage(uri: Uri, context: Context, asOcr: Boolean) {
-        imageGenCoordinator.pickImage(uri, context, asOcr, ::reportError, ::addError)
+    private val composerOwner = Uuid.random().toString()
+    private var composerDraftGeneration = 0L
+
+    internal fun composerRecipient(): String? {
+        val state = _state.value
+        if (state.isSwitchingSession || ProcessWriteGate.restoring) return null
+        return "$composerOwner/${switchGuard.currentToken()}/$composerDraftGeneration/${ProcessWriteGate.generation}/" +
+            "${state.isAgentMode}/${displayedSessionId(state).orEmpty()}/${state.currentAssistant?.id.orEmpty()}"
     }
 
-    /**
-     * v1.135: 选取视频并提取关键帧加入待发送图片。
-     * 当前降级为图片发送,视觉模型可通过关键帧理解视频内容。
-     */
-    fun pickVideo(uri: Uri, context: Context) {
-        imageGenCoordinator.pickVideo(uri, context, ::reportError)
+    internal fun visualAttachmentRecipient(): String? = composerRecipient()?.takeUnless { _state.value.isStreaming }
+
+    internal fun applySystemVoiceDraft(expectedRecipient: String?, spoken: String) {
+        val text = spoken.trim()
+        if (expectedRecipient == null || text.isEmpty()) return
+        _state.update { state ->
+            if (composerRecipient() != expectedRecipient) state
+            else state.copy(
+                input = io.zer0.muse.ui.speech.SpeechInput.appendSegment(state.input, text),
+                inputHistoryIndex = null,
+            )
+        }
+        if (composerRecipient() == expectedRecipient) persistDraftDebounced(_state.value.input)
+    }
+
+    fun pickImage(uri: Uri, context: Context, asOcr: Boolean) {
+        val recipient = visualAttachmentRecipient() ?: return
+        pickVisualAttachments(VisualAttachmentRequest(recipient, asOcr), listOf(uri), context)
+    }
+
+    internal fun pickVisualAttachments(request: VisualAttachmentRequest, uris: List<Uri>, context: Context) {
+        imageGenCoordinator.pickVisualAttachments(
+            uris = uris,
+            context = context.applicationContext,
+            asOcr = request.asOcr,
+            recipientStillCurrent = { request.belongsTo(visualAttachmentRecipient()) },
+            reportError = ::reportError,
+        )
     }
 
     /** Phase 8.6: 移除指定索引的待发送图片。v1.105: 委托至 [ImageGenCoordinator]。 */
@@ -4515,8 +4621,14 @@ class ChatViewModel(
     fun removePendingDocument(index: Int) {
         val docs = _state.value.pendingDocuments.toMutableList()
         if (index in docs.indices) {
-            docs.removeAt(index)
-            _state.update { it.copy(pendingDocuments = docs) }
+            val removed = docs.removeAt(index)
+            _state.update { state ->
+                state.copy(
+                    pendingDocuments = docs,
+                    hasDraft = state.hasDraft && ChatInputDraft.capture(state.input, docs).hasContent,
+                )
+            }
+            if (removed.persistWithDraft) persistDraftDebounced(_state.value.input, immediate = true)
         }
     }
 
@@ -5002,6 +5114,15 @@ class ChatViewModel(
      */
     private suspend fun recheckApprovalForResume(chatId: String, pending: PendingToolCallStore.PendingToolCall): ToolApprovalState? {
         val args = parseToolArgs(pending.arguments)
+        if (pending.toolName == io.zer0.muse.tools.PluginMarketToolsRegistrar.TOOL_MARKET_INSTALL) {
+            return requestToolApprovalForSession(
+                sessionId = chatId,
+                toolName = pending.toolName,
+                toolCallId = pending.toolCallId,
+                argsPreview = pending.arguments.take(MAX_TOOL_APPROVAL_ARGS_CHARS),
+                args = args,
+            )
+        }
         // P0-6: 风险取 ToolPermissionResolver.riskLevelFor(显式表 + 前缀推断的单一真源,
         // P0-3),不取注册台账值 —— 注册值与显式表脱节时(如 TRUSTED 模式下 HIGH 工具注册为
         // NORMAL)仍会走 Auto,恢复重审形同虚设。
@@ -5841,6 +5962,29 @@ class ChatViewModel(
     /** v1.43: 关闭产物卡片查看弹窗。 */
     fun dismissArtifactViewer() = mediaController.dismissArtifactViewer()
 
+    internal fun saveReplyChecklist(messageId: String) {
+        val sessionId = displayedSessionId() ?: return
+        viewModelScope.launch {
+            resultOf {
+                val source = sessionRepository.getMessageById(messageId)
+                if (source == null || source.sessionId != sessionId || !source.role.equals(MessageRole.ASSISTANT.name, ignoreCase = true)) {
+                    return@resultOf null
+                }
+                val reply = io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(source.content)
+                artifactRepository.createChecklist(sessionId, messageId, appContext.getString(R.string.artifact_type_checklist), reply)
+            }.onSuccess { artifact ->
+                if (artifact == null) {
+                    MuseToast.show(appContext.getString(R.string.artifact_checklist_empty_reply))
+                } else if (displayedSessionId() == sessionId) {
+                    selectArtifact(artifact)
+                }
+            }.onError { _, error ->
+                Logger.w("ChatVM", "Could not create checklist: " + error?.javaClass?.simpleName)
+                MuseToast.show(appContext.getString(R.string.artifact_checklist_save_error))
+            }
+        }
+    }
+
     /** v1.43: 观察某条消息关联的产物卡片列表。 */
     fun observeArtifactsByMessage(messageId: String): kotlinx.coroutines.flow.Flow<List<io.zer0.muse.data.artifact.ArtifactEntity>> =
         mediaController.observeArtifactsByMessage(messageId)
@@ -5949,23 +6093,15 @@ class ChatViewModel(
     // ── v1.91: 流式 ASR(v1.105 委托至 ChatAudioCoordinator)─────────────
 
     /** v1.91: 开始流式录音识别。v1.105: 委托至 [ChatAudioCoordinator]。 */
-    fun startStreamingAsr(): Boolean = audioCoordinator.startStreamingAsr()
+    fun startStreamingAsr(): Boolean {
+        val recipient = composerRecipient() ?: return false
+        return audioCoordinator.startStreamingAsr { composerRecipient() == recipient }
+    }
 
     /** v1.91: 停止流式录音,等待最后结果。v1.105: 委托至 [ChatAudioCoordinator]。 */
     fun stopStreamingAsr() {
-        audioCoordinator.stopStreamingAsr()
-    }
-
-    /**
-     * v2.6.29: 语音输入「说完就发」。
-     *
-     * 识别文本落定后自动触发一次发送；文本为空则不发送（静音/过短），
-     * 避免把空消息发出去。
-     */
-    fun stopStreamingAsrAndSend() {
-        audioCoordinator.stopStreamingAsrAndSend {
-            if (state.value.input.isNotBlank()) send()
-        }
+        if (composerRecipient() == null) audioCoordinator.disposeAsr()
+        else audioCoordinator.stopStreamingAsr()
     }
 
     /** v1.91: 取消流式录音(恢复原始输入框文本)。v1.105: 委托至 [ChatAudioCoordinator]。 */
@@ -6132,17 +6268,20 @@ class ChatViewModel(
         _state.update { it.copy(input = newInput) }
     }
 
-    /** v1.58: 插入 Prompt 模板内容到输入框(若输入框已有内容则追加)。 */
-    fun insertPromptTemplate(template: io.zer0.muse.data.prompttemplate.PromptTemplate) {
-        val currentInput = _state.value.input
-        val newInput =
-            if (currentInput.isBlank()) {
-                template.content
-            } else {
-                "$currentInput\n\n${template.content}"
-            }
-        // v1.80 (M-CVM5): 原子更新
-        _state.update { it.copy(input = newInput) }
+    internal fun applyChatDraft(
+        content: String,
+        sessionId: String?,
+        isAgentMode: Boolean,
+        replaceInput: String?,
+        imageBase64: String? = null,
+    ): Boolean {
+        val current = _state.value
+        if (current.isAgentMode != isAgentMode || displayedSessionId(current) != sessionId) return false
+        if (replaceInput != null && current.input != replaceInput) return false
+        if (content.isBlank()) return false
+        val input = if (replaceInput != null || current.input.isBlank()) content else "${current.input}\n\n$content"
+        updateInput(input, imageBase64)
+        return true
     }
 
     /** Phase 8.5: 解析 Assistant.quickMessageIdsJson / lorebookIdsJson / modeInjectionIdsJson。 */

@@ -5,7 +5,11 @@ import android.content.SharedPreferences
 import io.zer0.ai.ProviderConfigStore
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
+import io.zer0.ai.core.ProviderSpecificConfig
+import io.zer0.ai.registry.ModelRegistry
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
+import io.zer0.muse.data.provider.canCheckTextReply
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,8 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 /**
  * Agent 分角色模型路由。
  *
- * 允许高级用户为「前台秒回对话 / 后台深度执行 / 视觉与虚拟屏操控」分别指定模型；
- * 任一槽位留空时自动跟随当前主模型，保证默认零配置可用。
+ * 为前台对话、后台执行与设备视觉分别选择模型。留空时由各调用方解析默认设置。
  */
 class AgentModelRouter(context: Context) {
 
@@ -37,6 +40,14 @@ class AgentModelRouter(context: Context) {
         val vision: Binding = Binding(),
     )
 
+    internal enum class RouteIssue { PROVIDER_MISSING, PROVIDER_DISABLED, CREDENTIALS_MISSING, MODEL_MISSING, AMBIGUOUS_MODEL, CAPABILITY }
+
+    internal sealed interface Route {
+        data object Inherited : Route
+        data class Selected(val provider: ProviderConfig, val model: Model) : Route
+        data class Unavailable(val issue: RouteIssue) : Route
+    }
+
     private val prefs: SharedPreferences = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
     private val _snapshot = MutableStateFlow(readSnapshot())
     val snapshot: StateFlow<Snapshot> = _snapshot.asStateFlow()
@@ -58,7 +69,7 @@ class AgentModelRouter(context: Context) {
 
     /**
      * 解析指定角色实际使用的 (ProviderConfig?, Model?)。
-     * 未配置或目标模型已不存在时返回 null to null，由调用方平滑回退到默认主模型。
+     * 无可用绑定时由调用方决定是否可以回退。
      */
     suspend fun resolve(role: Role, configStore: ProviderConfigStore): Pair<ProviderConfig?, Model?> {
         val binding = when (role) {
@@ -67,17 +78,11 @@ class AgentModelRouter(context: Context) {
             Role.VISION -> _snapshot.value.vision
         }
         if (!binding.isConfigured) return null to null
-        val providers = runCatching { configStore.getAllProviders() }
-            .onFailure { Logger.w("AgentModelRouter", "读取供应商列表失败: ${it.message}") }
-            .getOrDefault(emptyList())
-        val matchedProvider = providers.firstOrNull { provider ->
-            binding.providerId.isBlank() || provider.id == binding.providerId
-        } ?: providers.firstOrNull { provider ->
-            provider.models.any { it.id == binding.modelId }
-        } ?: return null to null
-        val matchedModel = matchedProvider.models.firstOrNull { it.id == binding.modelId }
-            ?: return null to null
-        return matchedProvider to matchedModel
+        val providers = resultOf { configStore.getAllProviders() }
+            .onError { _, error -> Logger.w("AgentModelRouter", "读取供应商列表失败", error) }
+            .getOrNull().orEmpty()
+        val route = inspect(role, binding, providers) as? Route.Selected ?: return null to null
+        return route.provider to route.model
     }
 
     private fun readSnapshot(): Snapshot = Snapshot(
@@ -101,5 +106,71 @@ class AgentModelRouter(context: Context) {
 
     companion object {
         private const val PREF_NAME = "muse_agent_model_router"
+
+        internal fun visionBinding(deviceOverride: Binding, providerId: String?, modelId: String?): Binding = when {
+            deviceOverride.isConfigured -> deviceOverride
+            providerId.isNullOrBlank() || modelId.isNullOrBlank() -> Binding()
+            else -> Binding(providerId, modelId)
+        }
+
+        internal fun deviceVisionBinding(
+            routes: Snapshot,
+            providers: List<ProviderConfig>,
+            activeProviderId: String?,
+            selectedModelId: String?,
+        ): Binding {
+            if (routes.vision.isConfigured) return routes.vision
+            val foreground = inspect(Role.FOREGROUND, routes.foreground, providers) as? Route.Selected
+            if (foreground != null) return Binding(foreground.provider.id, foreground.model.id)
+            val provider = providers.firstOrNull { it.enabled && it.id == activeProviderId }
+                ?: providers.firstOrNull { it.enabled }
+                ?: return Binding()
+            val model = provider.models.firstOrNull { it.id == selectedModelId }
+                ?: provider.models.firstOrNull()
+                ?: return Binding()
+            return Binding(provider.id, model.id)
+        }
+
+        internal fun inspect(role: Role, binding: Binding, providers: List<ProviderConfig>): Route {
+            if (!binding.isConfigured) return Route.Inherited
+            val provider = if (binding.providerId.isNotBlank()) {
+                providers.firstOrNull { it.id == binding.providerId }
+                    ?: return Route.Unavailable(RouteIssue.PROVIDER_MISSING)
+            } else {
+                // Older preferences only stored the model id. An ambiguous id cannot identify a supplier.
+                val matches = providers.filter { provider -> provider.enabled && provider.models.any { it.id == binding.modelId } }
+                if (matches.size > 1) return Route.Unavailable(RouteIssue.AMBIGUOUS_MODEL)
+                matches.firstOrNull() ?: return Route.Unavailable(RouteIssue.MODEL_MISSING)
+            }
+            if (!provider.enabled) return Route.Unavailable(RouteIssue.PROVIDER_DISABLED)
+            val model = provider.models.firstOrNull { it.id == binding.modelId }
+                ?: return Route.Unavailable(RouteIssue.MODEL_MISSING)
+            if (!hasCredentials(provider)) return Route.Unavailable(RouteIssue.CREDENTIALS_MISSING)
+            val enhanced = ModelRegistry.enhanceModel(model)
+            if (!matchesRole(role, enhanced)) return Route.Unavailable(RouteIssue.CAPABILITY)
+            return Route.Selected(provider, enhanced)
+        }
+
+        internal fun choices(role: Role, providers: List<ProviderConfig>): List<Route.Selected> = providers
+            .filter { it.enabled && hasCredentials(it) }
+            .flatMap { provider ->
+                provider.models.mapNotNull { raw ->
+                    val model = ModelRegistry.enhanceModel(raw)
+                    Route.Selected(provider, model).takeIf { matchesRole(role, model) }
+                }
+            }
+
+        private fun matchesRole(role: Role, model: Model): Boolean = when (role) {
+            Role.FOREGROUND, Role.BACKGROUND -> model.canCheckTextReply()
+            Role.VISION -> model.id.isNotBlank() && model.supportsVisionInput() &&
+                model.outputModalities.any { it.equals("text", ignoreCase = true) }
+        }
+
+        private fun hasCredentials(provider: ProviderConfig): Boolean {
+            if (provider.apiKey.isNotBlank() || provider.allowMissingApiKey) return true
+            val vertex = provider.resolvedSpecific() as? ProviderSpecificConfig.Gemini ?: return false
+            return vertex.useVertexAI && vertex.useServiceAccount && vertex.projectId.isNotBlank() &&
+                vertex.serviceAccountEmail.isNotBlank() && vertex.privateKey.isNotBlank()
+        }
     }
 }

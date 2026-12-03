@@ -1,4 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="workspace_mount_remove_failed">„%1$s“ konnte nicht entfernt werden und bleibt in der Liste</string>
+    <string name="muse_plugins_operation_failed">Aktion nicht abgeschlossen: %1$s</string>
+    <string name="plugin_market_submit">Plugin einreichen</string>
+    <string name="plugin_market_submit_hint">Paket auf GitHub zur Prüfung einreichen</string>
+    <string name="plugin_market_submit_failed">Formular konnte nicht geöffnet werden</string>
+    <string name="mcp_market_title">MCP-Marktplatz</string>
+    <string name="mcp_market_search_label">Servername</string>
+    <string name="mcp_market_search">Suchen</string>
+    <string name="mcp_market_added">Hinzugefügt</string>
+    <string name="mcp_market_load_failed">Der Katalog konnte nicht geladen werden. Versuche es erneut.</string>
+    <string name="mcp_market_empty">Keine kompatiblen Server auf dieser Seite.</string>
+    <string name="mcp_market_next">Mehr laden</string>
+    <string name="mcp_market_add_hint">Der Server bleibt aus, bis du ihn aktivierst.</string>
+    <string name="mcp_market_add">Server hinzufügen</string>
+    <string name="mcp_market_add_failed">Server konnte nicht hinzugefügt werden. Prüfe, ob er bereits vorhanden ist.</string>
 </resources>

@@ -135,39 +135,35 @@ internal object QqMsgIdCache {
 
     internal fun maxRepliesFor(target: String): Int = if (isGroupTarget(target)) GROUP_MAX_REPLIES else C2C_MAX_REPLIES
 
-    private data class Entry(val msgId: String, val at: Long)
+    private data class Entry(val msgId: String, val at: Long, val sequence: AtomicInteger = AtomicInteger(0))
 
     data class ReplyContext(val messageId: String, val sequence: Int)
 
-    private val entries = java.util.concurrent.ConcurrentHashMap<String, Entry>()
-    private val seqs = java.util.concurrent.ConcurrentHashMap<String, AtomicInteger>()
+    private val entries = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Entry>()
 
-    fun put(target: String, msgId: String) {
+    fun put(target: String, msgId: String, scope: String = "") {
         if (target.isBlank() || msgId.isBlank()) return
-        entries[target] = Entry(msgId, System.currentTimeMillis())
-        seqs.remove(target)
+        entries.compute(scope to target) { _, previous ->
+            previous?.takeIf { it.msgId == msgId } ?: Entry(msgId, System.currentTimeMillis())
+        }
     }
 
     /** 窗口内有效的被动回复 msg_id;过期返回 null。窗口按群聊/单聊分别计算。 */
-    fun get(target: String): String? {
-        val entry = entries[target] ?: return null
-        if (System.currentTimeMillis() - entry.at > windowFor(target)) return null
-        return entry.msgId
-    }
-
-    /** 取下一个回复序号(同一 msg_id 的多次回复递增)。 */
-    fun nextSeq(target: String): Int = seqs.getOrPut(target) { AtomicInteger(0) }.incrementAndGet()
+    fun get(target: String, scope: String = ""): String? = currentEntry(scope, target)?.msgId
 
     /**
      * 自动回复有事件身份时绑定该事件并固定重试序号;needs 最近缓存时传 null。
      *
      * 空串按 null 处理:它既不是有效事件身份,也不该截断缓存回退路径。
      */
-    fun replyContext(target: String, sourceEventId: String?, sequenceOverride: Int? = null): ReplyContext? {
+    fun replyContext(target: String, sourceEventId: String?, sequenceOverride: Int? = null, scope: String = ""): ReplyContext? {
         val eventId = sourceEventId?.takeIf { it.isNotBlank() }
         if (eventId != null) {
             return ReplyContext(eventId, sequence = sequenceOverride?.coerceAtLeast(1) ?: 1)
         }
-        return get(target)?.let { ReplyContext(it, nextSeq(target)) }
+        return currentEntry(scope, target)?.let { ReplyContext(it.msgId, it.sequence.incrementAndGet()) }
     }
+
+    private fun currentEntry(scope: String, target: String): Entry? =
+        entries[scope to target]?.takeIf { System.currentTimeMillis() - it.at <= windowFor(target) }
 }

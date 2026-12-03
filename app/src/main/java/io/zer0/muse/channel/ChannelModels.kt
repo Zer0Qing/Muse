@@ -80,6 +80,7 @@ data class ChannelConfig(
     /** 校验后识别到的机器人展示名（例如 @my_bot），用于 mention 识别与界面展示。 */
     val botDisplayName: String = "",
     val createdAt: Long = System.currentTimeMillis(),
+    val replyRouteId: String = "",
 ) {
     /** v2.0.1: 钉钉 API Base — 留空回退官方默认;去除尾斜杠避免拼接问题。 */
     val dingtalkApiBase: String
@@ -146,10 +147,18 @@ data class ChannelConfig(
 /** v2.0.1: 钉钉 API 默认 Base URL。 */
 internal const val DINGTALK_DEFAULT_API_BASE = "https://api.dingtalk.com/v1.0"
 
+internal fun channelReplyScope(channelId: String, routeId: String): String =
+    if (routeId.isEmpty()) channelId else "$channelId:$routeId"
+
+internal val ChannelConfig.replyScope: String
+    get() = channelReplyScope(id, replyRouteId)
+
 /** v1.0.92: 渠道发送结果。 */
 data class ChannelSendResult(
     val ok: Boolean,
     val detail: String,
+    val replyRouteChanged: Boolean = false,
+    val deliveryUncertain: Boolean = false,
 )
 
 /** 结构化凭据校验结果，供配置页与三步向导展示真实机器人信息。 */

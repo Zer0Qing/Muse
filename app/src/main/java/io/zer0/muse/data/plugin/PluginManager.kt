@@ -13,6 +13,7 @@ import io.zer0.muse.tools.script.ToolDeclaration
 import io.zer0.muse.ui.theme.BubbleSkinValidator
 import io.zer0.muse.ui.theme.InstalledSkin
 import io.zer0.muse.ui.theme.PluginSkinSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -147,6 +148,7 @@ class PluginManager(
 
     /** R-SVC-07: registry 读改写互斥,避免并发安装/卸载写坏 JSON。 */
     private val registryMutex = Mutex()
+    private val publisherInstallMutex = Mutex()
 
     /** P2-26: 按插件 id 的提交互斥 — 同插件并发安装/卸载串行化,消除 staging 交错覆盖。 */
     private val installLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
@@ -158,7 +160,7 @@ class PluginManager(
      * 读取并审查外部插件包，返回不含源码的安全决策和安装预览。
      */
     suspend fun reviewFromUri(uri: Uri): Result<PluginSecurityGate.Decision> =
-        withTempPluginFile(uri, "muse-plugin") { file -> reviewFromFile(file) }
+        withTempPluginFile(uri, "muse-plugin") { file -> reviewFromFile(file, allowToolPkg = true) }
 
     /**
      * 将预览绑定的无签名包保存为禁用草稿。
@@ -168,12 +170,16 @@ class PluginManager(
      */
     suspend fun installDraftFromUri(uri: Uri, expectedPreview: PluginSecurityGate.InstallPreview): Result<InstalledPlugin> =
         withTempPluginFile(uri, "muse-plugin") { file ->
-            installDraftFromFile(file, expectedPreview)
+            installDraftFromFile(file, expectedPreview, allowToolPkg = true)
         }
 
-    suspend fun installDraftFromFile(file: File, expectedPreview: PluginSecurityGate.InstallPreview): Result<InstalledPlugin> =
+    suspend fun installDraftFromFile(
+        file: File,
+        expectedPreview: PluginSecurityGate.InstallPreview,
+        allowToolPkg: Boolean = false,
+    ): Result<InstalledPlugin> =
         withContext(Dispatchers.IO) {
-            val loaded = loadPackage(file)
+            val loaded = loadPackage(file, allowToolPkg)
                 .getOrElse { error -> return@withContext Result.failure(error) }
             val decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
             if (!decision.allowed) {
@@ -194,8 +200,8 @@ class PluginManager(
         }
 
     /** 读取文件并返回纯逻辑安全门的决策，供确认 UI 和单测使用。 */
-    suspend fun reviewFromFile(file: File): Result<PluginSecurityGate.Decision> = withContext(Dispatchers.IO) {
-        val loaded = loadPackage(file)
+    suspend fun reviewFromFile(file: File, allowToolPkg: Boolean = false): Result<PluginSecurityGate.Decision> = withContext(Dispatchers.IO) {
+        val loaded = loadPackage(file, allowToolPkg)
             .getOrElse { error -> return@withContext Result.failure(error) }
         Result.success(PluginSecurityGate.review(loaded, trustedPublisherKeys()))
     }
@@ -229,42 +235,54 @@ class PluginManager(
         expectedPreview: PluginSecurityGate.InstallPreview,
         trustPublisher: Boolean = false,
     ): Result<InstalledPlugin> = withContext(Dispatchers.IO) {
-        val loaded = loadPackage(file)
-            .getOrElse { error -> return@withContext Result.failure(error) }
-        var decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
-        if (!decision.allowed) {
-            return@withContext Result.failure(
-                IllegalStateException(decision.reason ?: "插件安全审查未通过"),
-            )
-        }
-        if (!PluginSecurityGate.hasSameContentIdentity(expectedPreview, decision.preview)) {
-            return@withContext Result.failure(
-                IllegalStateException("插件内容在确认后发生变化，请重新预览"),
-            )
-        }
-        if (decision.requiresPublisherTrust) {
-            if (!trustPublisher) {
-                return@withContext Result.failure(
-                    IllegalStateException("发行者尚未受信，请明确选择信任发行者后再安装"),
+        publisherInstallMutex.withLock {
+            var newlyTrusted: String? = null
+            var committed = false
+            try {
+                val loaded = loadPackage(file)
+                    .getOrElse { error -> return@withContext Result.failure(error) }
+                var decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
+                if (!decision.allowed) {
+                    return@withContext Result.failure(
+                        IllegalStateException(decision.reason ?: "插件安全审查未通过"),
+                    )
+                }
+                if (!PluginSecurityGate.hasSameContentIdentity(expectedPreview, decision.preview)) {
+                    return@withContext Result.failure(
+                        IllegalStateException("插件内容在确认后发生变化，请重新预览"),
+                    )
+                }
+                if (decision.requiresPublisherTrust) {
+                    if (!trustPublisher) {
+                        return@withContext Result.failure(
+                            IllegalStateException("发行者尚未受信，请明确选择信任发行者后再安装"),
+                        )
+                    }
+                    val signature = loaded.manifest.signature
+                        ?: return@withContext Result.failure(IllegalStateException("插件缺少发行者签名"))
+                    val alreadyTrusted = trustStore.find(signature.publisherId) != null
+                    trustStore.trust(signature.publisherId, signature.publicKey)
+                        .getOrElse { error -> return@withContext Result.failure(error) }
+                    if (!alreadyTrusted) newlyTrusted = signature.publisherId
+                    // 信任根写入成功后，用同一份包重新计算决策；不能仅凭 UI 的 preview 状态放行。
+                    decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
+                }
+                if (!decision.isInstallable) {
+                    return@withContext Result.failure(
+                        IllegalStateException(decision.reason ?: "插件必须具有受本机信任根信任的有效签名"),
+                    )
+                }
+                val installed = commitInstall(
+                    loaded,
+                    installationConfirmed = true,
+                    signature = decision.signature,
                 )
+                committed = installed.isSuccess
+                installed
+            } finally {
+                if (!committed) newlyTrusted?.let { publisher -> trustStore.revoke(publisher) }
             }
-            val signature = loaded.manifest.signature
-                ?: return@withContext Result.failure(IllegalStateException("插件缺少发行者签名"))
-            trustStore.trust(signature.publisherId, signature.publicKey)
-                .getOrElse { error -> return@withContext Result.failure(error) }
-            // 信任根写入成功后，用同一份包重新计算决策；不能仅凭 UI 的 preview 状态放行。
-            decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
         }
-        if (!decision.isInstallable) {
-            return@withContext Result.failure(
-                IllegalStateException(decision.reason ?: "插件必须具有受本机信任根信任的有效签名"),
-            )
-        }
-        commitInstall(
-            loaded,
-            installationConfirmed = true,
-            signature = decision.signature,
-        )
     }
 
     /**
@@ -488,9 +506,9 @@ class PluginManager(
             }
         }
 
-    private fun loadPackage(file: File): Result<PluginPackageLoader.LoadedPluginPackage> {
+    private fun loadPackage(file: File, allowToolPkg: Boolean = false): Result<PluginPackageLoader.LoadedPluginPackage> {
         val bytes = readPluginPackage(file).getOrElse { error -> return Result.failure(error) }
-        return when (val loaded = PluginPackageLoader.loadFromZip(bytes)) {
+        return when (val loaded = PluginPackageLoader.loadFromZip(bytes, allowToolPkg)) {
             is PluginPackageLoader.Result.Err -> Result.failure(IllegalStateException(loaded.reason))
             is PluginPackageLoader.Result.Ok -> Result.success(loaded.package_)
         }
@@ -568,9 +586,11 @@ class PluginManager(
             Logger.w(TAG, "插件安装被拒绝: ${manifest.id} ($conflict)")
             return Result.failure(IllegalStateException(conflict))
         }
+        val affectedIds = skillIdsOwnedBy(previous) + manifest.tools.map { skillId(manifest.id, it.name) }
+        val previousSkills = runCatching { affectedIds.mapNotNull { skillRepository.getById(it) } }
+            .getOrElse { return Result.failure(it) }
         val targetDir = File(pluginsDir, manifest.id)
         val stagingDir = File(pluginsDir, ".staging_${manifest.id}_${System.nanoTime()}")
-        val previousCached = cached
         var backupDir: File? = null
         // 替换前先把当前生效版本留一份历史副本：升级后用户仍能回退到它。
         // 保留失败只记日志，绝不阻断安装（历史副本是便利能力，不是安装前置条件）。
@@ -633,18 +653,26 @@ class PluginManager(
             registeredSkillIds = collectRegisteredSkillIds(previous, manifest),
         )
         try {
+            syncSkills(previous, installed)
             registryMutex.withLock {
+                val previousCached = cached
                 cached = cached.filterNot { it.id == installed.id } + installed
                 try {
                     persistRegistryOrThrow()
                 } catch (error: Exception) {
                     cached = previousCached
-                    rollbackActivatedPlugin(targetDir, backupDir)
                     throw error
                 }
             }
         } catch (error: Exception) {
-            Logger.e(TAG, "插件注册表提交失败，已恢复旧版本: ${manifest.id}", error)
+            withContext(kotlinx.coroutines.NonCancellable) {
+                runCatching {
+                    affectedIds.forEach { deleteSkillIfOwned(installed.id, it) }
+                    previousSkills.forEach { skillRepository.upsert(it) }
+                    rollbackActivatedPlugin(targetDir, backupDir)
+                }.onFailure { rollbackError -> error.addSuppressed(rollbackError) }
+            }
+            Logger.e(TAG, "插件安装失败，已尝试恢复旧工具与版本: ${manifest.id}", error)
             return Result.failure(error)
         }
         backupDir?.deleteRecursively()
@@ -664,7 +692,6 @@ class PluginManager(
             Logger.w(TAG, "保留已安装版本失败(不影响安装): ${installed.id}@${installed.version}", error)
         }
         // P0: 更新时删除新 manifest 已移除的旧 skill，再注册当前声明的 skill。
-        syncSkills(previous, installed)
         markRegistryChanged()
         Logger.i(
             TAG,
@@ -674,57 +701,73 @@ class PluginManager(
         return Result.success(installed)
     }
 
-    suspend fun uninstall(id: String) {
-        withContext(Dispatchers.IO) {
-            val plugin = findPlugin(id) ?: return@withContext
-            // P2-26: 与安装同锁,避免安装/卸载交错
-            installLocks.getOrPut(id) { Mutex() }.withLock {
-                // P2-27: 先写注册表、后删目录 —
-                //  原顺序「删目录→写注册表」在注册表写失败时出现"目录已删但注册表仍列出"的撕裂态。
-                //  新顺序:注册表更新失败则整体不变(无撕裂);目录删除失败仅遗留孤儿文件(日志提示)。
-                val previousEntry = cached
-                registryMutex.withLock {
-                    cached = cached.filterNot { it.id == id }
-                    val persisted = runCatching { persistRegistryOrThrow() }
-                    if (persisted.isFailure) {
-                        cached = previousEntry
-                        Logger.e(TAG, "插件注册表移除失败,卸载中止(状态未变): $id", persisted.exceptionOrNull())
-                        return@withLock
-                    }
+    suspend fun uninstall(id: String): Result<Unit> = mutateInstalledPlugin(id) { plugin ->
+        writeRegistry { plugins -> plugins.filterNot { it.id == id } }
+        try {
+            var cleanupFailure: Exception? = null
+            for (skillId in skillIdsOwnedBy(plugin)) {
+                try {
+                    if (ownedSkill(id, skillId) != null) skillRepository.delete(skillId)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Logger.w(TAG, "插件工具清理失败: $skillId", error)
+                    cleanupFailure = error
                 }
-                val deleteResult = resultOf { File(pluginsDir, id).deleteRecursively() }
-                    .onError { msg, t -> Logger.e(TAG, "插件目录删除失败: $id ($msg)", t) }
-                if (deleteResult.isError || deleteResult.getOrNull() == false) {
-                    // 注册表已移除,目录删除失败只遗留孤儿文件,不影响卸载语义
-                    Logger.w(TAG, "插件目录删除失败但注册表已移除(遗留孤儿文件,可手动清理): $id")
-                }
-                // P0: 删除范围为注册表记录的全部 skill + 当前 manifest 推导的 skill（含旧格式），
-                // 不再只依赖当前 manifest，避免历史版本残留。
-                skillIdsOwnedBy(plugin).forEach { skillId -> deleteSkillIfOwned(id, skillId) }
-                // 卸载即失去回滚目标：历史副本不保留（避免卸载后仍能恢复出用户以为已删除的代码）。
-                versionStore.deleteAll(id)
-                markRegistryChanged()
-                Logger.i(TAG, "插件已卸载: $id")
+            }
+            val removedFiles = File(pluginsDir, id).deleteRecursively()
+            val removedVersions = versionStore.deleteAll(id)
+            if (!removedFiles || !removedVersions || cleanupFailure != null) {
+                throw IllegalStateException("插件已移除，部分本地数据未能清理", cleanupFailure)
+            }
+        } finally {
+            markRegistryChanged()
+        }
+    }
+
+    suspend fun setEnabled(id: String, enabled: Boolean): Result<Unit> = mutateInstalledPlugin(id) { plugin ->
+        check(!enabled || plugin.installationConfirmed) { "请先确认安装，再启用插件" }
+        writeRegistry { plugins -> plugins.map { if (it.id == id) it.copy(enabled = enabled) else it } }
+        try {
+            skillIdsOwnedBy(plugin).forEach { skillId ->
+                if (ownedSkill(id, skillId) != null) skillRepository.setEnabled(skillId, enabled)
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            throw IllegalStateException("插件开关已保存，工具状态未能全部同步", error)
+        } finally {
+            markRegistryChanged()
+        }
+    }
+
+    private suspend fun mutateInstalledPlugin(
+        id: String,
+        mutate: suspend (InstalledPlugin) -> Unit,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        installLocks.getOrPut(id) { Mutex() }.withLock {
+            val plugin = findPlugin(id) ?: return@withLock Result.failure(IllegalStateException("插件未安装"))
+            try {
+                mutate(plugin)
+                Result.success(Unit)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Logger.w(TAG, "插件管理操作失败: $id", error)
+                Result.failure(error)
             }
         }
     }
 
-    suspend fun setEnabled(id: String, enabled: Boolean) {
-        withContext(Dispatchers.IO) {
-            val plugin = findPlugin(id) ?: return@withContext
-            if (enabled && !plugin.installationConfirmed) {
-                // 外部代码必须先经过明确的安装确认；保留旧 Unit API，但拒绝静默启用。
-                Logger.w(TAG, "拒绝启用未经确认的外部插件: $id")
-                return@withContext
+    private suspend fun writeRegistry(transform: (List<InstalledPlugin>) -> List<InstalledPlugin>) {
+        registryMutex.withLock {
+            val updated = transform(cached)
+            try {
+                persistRegistryOrThrow(updated)
+            } catch (error: Exception) {
+                throw IllegalStateException("无法保存插件状态，请检查可用存储空间后重试", error)
             }
-            registryMutex.withLock {
-                cached = cached.map { if (it.id == id) it.copy(enabled = enabled) else it }
-                persistRegistry()
-            }
-            skillIdsOwnedBy(plugin).forEach { skillId ->
-                runCatching { skillRepository.setEnabled(skillId, enabled) }
-            }
-            markRegistryChanged()
+            cached = updated
         }
     }
 
@@ -747,8 +790,9 @@ class PluginManager(
         val revoked = trustStore.revoke(publisherId)
         if (!revoked) return null
         cached.filter { it.publisherId == publisherId && it.enabled }.forEach { plugin ->
-            setEnabled(plugin.id, false)
-            Logger.w(TAG, "发行者 $publisherId 信任已撤销,自动禁用插件 ${plugin.id}")
+            setEnabled(plugin.id, false).onSuccess {
+                Logger.w(TAG, "发行者 $publisherId 信任已撤销,自动禁用插件 ${plugin.id}")
+            }
         }
         return publisherId
     }
@@ -988,8 +1032,7 @@ class PluginManager(
                 enabled = plugin.enabled,
                 category = "plugin",
             )
-            runCatching { skillRepository.upsert(entity) }
-                .onFailure { e -> Logger.w(TAG, "插件工具注册失败: ${entity.id}", e) }
+            skillRepository.upsert(entity)
         }
     }
 
@@ -1029,14 +1072,12 @@ class PluginManager(
      */
     private suspend fun deleteSkillIfOwned(pluginId: String, skillId: String) {
         runCatching {
-            val existing = skillRepository.getById(skillId) ?: return@runCatching
-            if (!existing.implementationKotlin.startsWith("plugin:$pluginId:")) {
-                Logger.w(TAG, "跳过非本插件 skill 清理: $skillId")
-                return@runCatching
-            }
-            skillRepository.delete(skillId)
+            if (ownedSkill(pluginId, skillId) != null) skillRepository.delete(skillId)
         }.onFailure { error -> Logger.w(TAG, "插件 skill 清理失败: $skillId", error) }
     }
+
+    private suspend fun ownedSkill(pluginId: String, skillId: String): SkillEntity? =
+        skillRepository.getById(skillId)?.takeIf { it.implementationKotlin.startsWith("plugin:$pluginId:") }
 
     /**
      * 计算本次安装后注册表应记录的 skill id 集合（累积历史，供卸载兜底清理）。
@@ -1120,17 +1161,12 @@ class PluginManager(
         }
     }
 
-    private fun persistRegistryOrThrow() {
-        val json = AppJson.encodeToString(PluginRegistry.serializer(), PluginRegistry(cached))
+    private fun persistRegistryOrThrow(plugins: List<InstalledPlugin> = cached) {
+        val json = AppJson.encodeToString(PluginRegistry.serializer(), PluginRegistry(plugins))
         // 注册表属于可恢复状态：写入、flush、fsync、同目录原子替换，避免进程被杀留下半个 JSON。
         AtomicFileStore.writeText(registryFile, json)
         // 替换后回读验证，失败时让调用方执行目录/内存回滚。
         AppJson.decodeFromString<PluginRegistry>(registryFile.readText())
-    }
-
-    private fun persistRegistry() {
-        runCatching { persistRegistryOrThrow() }
-            .onFailure { e -> Logger.w(TAG, "插件注册表写入失败", e) }
     }
 
     @Suppress("TooGenericExceptionCaught")

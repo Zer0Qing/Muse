@@ -11,6 +11,8 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.computenode.RemoteComputeNodeDao
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.notification.MuseNotificationTarget
+import io.zer0.muse.workspace.WorkspaceOutput
+import io.zer0.muse.workspace.WorkspaceSessionBindingStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -42,6 +44,7 @@ class ComputeNodeEventBridge(
 ) {
 
     private var job: Job? = null
+    private val workspaceBindings by lazy { WorkspaceSessionBindingStore(context.applicationContext) }
 
     /** 启动事件监听；幂等，重复调用不会起第二个协程。 */
     fun start(scope: CoroutineScope) {
@@ -125,17 +128,27 @@ class ComputeNodeEventBridge(
         item: OutboxEvent,
     ) {
         val owner = resolveOutboxOwner(nodeId, item) ?: return
-        val binding = bindings.singleOrNull {
-            it.botId == owner.botId && it.canonicalAgentSessionId == owner.originSessionId
-        } ?: return
-        val summary = formatOutboxSummary(nodeName, listOf(item))
-        val eventKey = item.eventId.ifBlank { stableBatchKey(listOf(item)) }
-        val result = publishOutboxItem(nodeId, binding, eventKey, summary) ?: return
-        if (result.created && result.committed > 0) {
-            runCatching { notifier(binding, summary) }
-                .onFailure { Logger.w(TAG, "发送离机出箱通知失败: ${it.message}", it) }
+        val deliver: suspend () -> Boolean = delivery@{
+            val binding = bindings.singleOrNull {
+                it.botId == owner.botId && it.canonicalAgentSessionId == owner.originSessionId
+            } ?: return@delivery false
+            val summary = formatOutboxSummary(nodeName, listOf(item))
+            val eventKey = item.eventId.ifBlank { stableBatchKey(listOf(item)) }
+            val result = publishOutboxItem(nodeId, binding, eventKey, summary) ?: return@delivery false
+            if (result.created && result.committed > 0) {
+                io.zer0.common.resultOf { notifier(binding, summary) }
+                    .onError { _, cause -> Logger.w(TAG, "发送离机出箱通知失败", cause) }
+            }
+            result.committed > 0
         }
-        if (result.committed <= 0) return
+        val acknowledged = if (owner.workspaceToken == null) deliver() else when (
+            val result = workspaceBindings.withUnrestrictedOutput(owner.originSessionId, owner.workspaceToken, deliver)
+        ) {
+            is WorkspaceOutput.Delivered -> result.value
+            WorkspaceOutput.Revoked -> true
+            WorkspaceOutput.Unavailable -> false
+        }
+        if (!acknowledged) return
         val ackId = item.eventId.takeIf(String::isNotBlank) ?: return
         acknowledgeOutboxItem(nodeId, ackId, item)
     }
@@ -236,7 +249,7 @@ class ComputeNodeEventBridge(
     }
 }
 
-data class OutboxOwner(val botId: String, val originSessionId: String)
+data class OutboxOwner(val botId: String, val originSessionId: String, val workspaceToken: String? = null)
 
 class ComputeNodeOutboxOwnerResolver(
     private val watcherDao: AgentWatcherDao,
@@ -256,7 +269,7 @@ class ComputeNodeOutboxOwnerResolver(
                 }
             }
             "exec" -> repository.findRemoteExecOwner(nodeId, event.runId)?.let {
-                OutboxOwner(it.botId, it.originSessionId)
+                OutboxOwner(it.botId, it.originSessionId, it.workspaceToken)
             }
             else -> null
         }

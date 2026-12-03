@@ -211,26 +211,27 @@ class SystemToolsRegistrar(
             ),
         ) { args -> impl.execGetSensorsList(args) }
 
-        toolRegistry.register(
+        toolRegistry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "get_brightness",
-                description = "获取当前屏幕亮度。",
+                description = "获取系统保存的亮度值和自动/手动模式。",
                 parameters = emptyMap(),
                 required = emptySet(),
                 category = "built-in",
                 riskLevel = ToolRiskLevel.SAFE,
             ),
-        ) { impl.execGetBrightness(emptyMap()) }
+        ) { impl.execGetBrightness() }
 
-        toolRegistry.register(
+        toolRegistry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "set_brightness",
-                // A-03: 实现已支持 auto 分支;required 去掉 value(自动模式不需要)
-                description = "设置屏幕亮度。需要系统设置写入权限。auto=true 启用自动亮度(此时忽略 value);否则传 value(0-255)设置手动亮度。",
+                description = "设置系统亮度，需要在 Android 设置中允许 Muse 修改系统设置。" +
+                    "auto=true 启用自动亮度；只传 auto=false 切至手动；传 value 设置指定的手动亮度。",
                 parameters = mapOf(
-                    "value" to "可选(自动模式忽略),手动亮度 0-255",
-                    "auto" to "传 true 启用自动亮度(此时 value 忽略)",
+                    "value" to "手动亮度 0–255，启用自动亮度时忽略",
+                    "auto" to "true 为自动，false 为手动",
                 ),
+                parameterTypes = mapOf("value" to "integer", "auto" to "boolean"),
                 required = emptySet(),
                 category = "built-in",
                 // P0-3: 与 ToolPermissionResolver 显式表一致(HIGH)— 不可逆系统状态变更
@@ -238,7 +239,7 @@ class SystemToolsRegistrar(
             ),
         ) { args -> impl.execSetBrightness(args) }
 
-        toolRegistry.register(
+        toolRegistry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "get_volume",
                 description = "获取指定音频流音量。",
@@ -249,14 +250,16 @@ class SystemToolsRegistrar(
             ),
         ) { args -> impl.execGetVolume(args) }
 
-        toolRegistry.register(
+        toolRegistry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "set_volume",
-                description = "设置指定音频流音量。",
+                description = "设置指定音频流音量。要求百分比时同时传 percent=true。",
                 parameters = mapOf(
-                    "value" to "音量 0-100",
-                    "stream" to "music/ring/alarm/notification/call/system",
+                    "value" to "设备音量档位。percent=true 时为 0–100 的百分比",
+                    "stream" to "music/ring/alarm/notification/call/system，默认 music",
+                    "percent" to "是否按百分比解释 value，默认 false",
                 ),
+                parameterTypes = mapOf("value" to "integer", "percent" to "boolean"),
                 required = setOf("value"),
                 category = "built-in",
                 // P0-3: 与 ToolPermissionResolver 显式表一致(HIGH)— 不可逆系统状态变更

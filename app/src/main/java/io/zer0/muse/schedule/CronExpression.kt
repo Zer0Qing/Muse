@@ -33,6 +33,7 @@ class CronExpression internal constructor(
     private val dayOfMonthModifier: DayModifier = DayModifier.None,
     /** v1.134 P3: day-of-week 字段的高级修饰符。 */
     private val dayOfWeekModifier: DayOfWeekModifier = DayOfWeekModifier.None,
+    private val dailyMinutes: Set<Int>? = null,
 ) {
     /**
      * 计算给定时间戳 [timestamp] 之后(不含)下一次匹配的时间戳(分钟对齐)。
@@ -73,6 +74,7 @@ class CronExpression internal constructor(
 
             if (minute in minutes &&
                 hour in hours &&
+                (dailyMinutes == null || hour * 60 + minute in dailyMinutes) &&
                 month in months &&
                 dayMatch
             ) {
@@ -207,7 +209,19 @@ class CronExpression internal constructor(
          * 异常消息使用英文(纯解析器无 Context 依赖),调用方捕获后用 context.getString 本地化。
          */
         fun parse(expr: String): CronExpression {
-            val fields = expr.trim().split(Regex("\\s+"))
+            val trimmed = expr.trim()
+            if (trimmed.startsWith(DailyScheduleTimes.PREFIX)) {
+                val times = DailyScheduleTimes.parse(trimmed)
+                return CronExpression(
+                    minutes = times.map { it.minute }.toSet(),
+                    hours = times.map { it.hour }.toSet(),
+                    daysOfMonth = (1..31).toSet(),
+                    months = (1..12).toSet(),
+                    daysOfWeek = (0..6).toSet(),
+                    dailyMinutes = times.map { it.hour * 60 + it.minute }.toSet(),
+                )
+            }
+            val fields = trimmed.split(Regex("\\s+"))
             if (fields.size != 5) {
                 throw IllegalArgumentException("cron expression must have 5 fields: $expr")
             }

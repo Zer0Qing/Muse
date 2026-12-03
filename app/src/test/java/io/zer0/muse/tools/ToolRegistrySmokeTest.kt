@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -43,6 +44,23 @@ class ToolRegistrySmokeTest {
     fun setup() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         registry = ToolRegistry(context)
+    }
+
+    @Test
+    fun `native page suggestions are produced only for phone chat execution`() = runBlocking {
+        CoreToolsRegistrar(ApplicationProvider.getApplicationContext(), registry)
+        val name = NativeChatDestination.TOOL_NAME
+        val args = """{"target":"diagnostics"}"""
+        val interactive = ToolExecutionContext(
+            scope = "chat",
+            spaceId = "",
+            sessionId = "session-1",
+            allowsNativeNavigation = true,
+        )
+        assertEquals("[打开运行诊断](muse://open/diagnostics)", registry.executeFromJson(name, args, interactive))
+        assertTrue(registry.executeFromJson(name, args, interactive.copy(allowsNativeNavigation = false)).startsWith("Error:"))
+        assertTrue(registry.executeFromJson(name, args, interactive.copy(isSubagentContext = true)).startsWith("Error:"))
+        assertTrue(registry.executeFromJson(name, """{"target":"diagnostics","id":"external"}""", interactive).startsWith("Error:"))
     }
 
     /**
@@ -308,7 +326,7 @@ class ToolRegistrySmokeTest {
             // 否则 BUILT_IN_TOOL_IDS 与分组表并集不再相等。
             // read_user_file 依赖 SAF + UI 回调；remember_preference 依赖 DataStore。
             "read_user_file", "remember_preference",
-            "todo_write", "show_card", "render_data", "notify", "current_status", "subagent_task",
+            "todo_write", "show_card", "render_data", "notify", "current_status", "subagent_task", NativeChatDestination.TOOL_NAME,
             "update_card_data",
             // JS 沙盒(WebView)
             "execute_javascript",
@@ -324,6 +342,8 @@ class ToolRegistrySmokeTest {
             // 工作区文件(依赖文件系统)
             "workspace_list", "workspace_read", "workspace_write", "workspace_edit", "workspace_delete",
             "workspace_mkdir", "workspace_move",
+            // 文档与图表生成：写 PDF/DOCX/XLSX/SVG，依赖文件系统与工作区目录授权。
+            "workspace_generate_file",
             // 定时任务(依赖 DB)
             "scheduled_task_create", "scheduled_task_list", "scheduled_task_update",
             "scheduled_task_delete", "scheduled_task_execute", "scheduled_task_get_history",

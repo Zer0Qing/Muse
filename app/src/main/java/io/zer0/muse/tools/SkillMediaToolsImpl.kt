@@ -136,10 +136,10 @@ class SkillMediaToolsImpl(
             ?: return context.getString(R.string.skill_missing_param_prompt)
         val size = args["size"]?.takeIf { it.isNotBlank() } ?: "1024x1024"
         // v1.136: Skill 可显式指定 model,未指定时由 ImageService 按 ProviderSpecificConfig / Catalog 兜底
-        val (drawProviderConfig, configModelId) = imageDrawConfigProvider()
-        val model = args["model"]?.takeIf { it.isNotBlank() } ?: configModelId ?: ""
         val referenceImage = args["reference_image"]?.takeIf { it.isNotBlank() }
         return resultOf {
+            val (drawProviderConfig, configModelId) = imageDrawConfigProvider()
+            val model = args["model"]?.takeIf { it.isNotBlank() } ?: configModelId.orEmpty()
             val urls = service.generate(
                 prompt = prompt,
                 params = io.zer0.ai.image.ImageGenParams(

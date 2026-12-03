@@ -235,6 +235,13 @@ class ScheduledTaskMissedCatchUpTest {
             this.task = task
         }
 
+        override suspend fun clearBatteryBaselines(id: String) {
+            executions.replaceAll { if (it.taskId == id) it.copy(batteryBaseline = null) else it }
+        }
+
+        override suspend fun hasFinalizedExecution(id: String, lastRunAt: Long): Boolean =
+            executions.any { it.taskId == id && it.executedAt >= lastRunAt && it.status in setOf("success", "failed", "skipped") }
+
         override suspend fun delete(id: String) {
             task = task.copy(enabled = false)
         }
@@ -269,7 +276,11 @@ class ScheduledTaskMissedCatchUpTest {
             task = task.copy(enabled = false)
         }
 
-        override suspend fun triggerNextTasks(ids: List<String>, now: Long) = Unit
+        override suspend fun triggerNextTasks(ids: List<String>, now: Long, requireEnabled: Boolean): Int {
+            if (task.id !in ids || (requireEnabled && !task.enabled) || task.nextRunAt == Long.MAX_VALUE) return 0
+            task = task.copy(nextRunAt = now, updatedAt = now)
+            return 1
+        }
 
         override suspend fun updateRetryCount(id: String, retryCount: Int) {
             task = task.copy(retryCount = retryCount)

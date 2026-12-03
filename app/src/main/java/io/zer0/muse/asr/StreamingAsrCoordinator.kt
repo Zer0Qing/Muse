@@ -1,26 +1,21 @@
 package io.zer0.muse.asr
 
 import android.content.Context
+import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.asr.local.LocalModelStoreBridge
 import io.zer0.muse.ui.speech.SpeechInput
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
-/**
- * 与具体对话页面解耦的流式 ASR 会话协调器（单聊与 Agent 共用）。
- *
- * 统一托管本地离线引擎（SenseVoice）与云端流式识别（DashScope / Step / Whisper / Realtime / Agnes）：
- * - 按当前 [AsrConfig] 懒创建并在配置变化时重建 [ASRController]；
- * - 维护单调递增的 [asrGeneration] 令牌，阻止已释放/已取消控制器的迟到回调污染输入框；
- * - 松手自动发送时等待 `Stopping → Idle/Error`（上限 20s，覆盖本地 ONNX 首次加载与推理耗时）。
- */
+/** A capture owns its recognizer and draft until it settles or is canceled. */
 class StreamingAsrCoordinator(
     private val context: Context,
     private val coroutineScope: CoroutineScope,
@@ -37,181 +32,227 @@ class StreamingAsrCoordinator(
     private val _state = MutableStateFlow(ASRState())
     val state: StateFlow<ASRState> = _state.asStateFlow()
 
-    private var asrController: ASRController? = null
-    private var asrControllerConfig: AsrConfig? = null
-    private var asrStateJob: Job? = null
-    private var asrGeneration: Long = 0L
-    private var asrBaseText = ""
-    private var lastAsrTranscript = ""
+    private class Capture(
+        val controller: ASRController,
+        val isCurrent: () -> Boolean,
+        val onTranscript: (String) -> Unit,
+        val rollback: (() -> Unit)?,
+    ) {
+        var observeJob: Job? = null
+        var deadline: Job? = null
+        var onSettled: (() -> Unit)? = null
+        var wasRecording = false
+        var stopping = false
+        var delivered = ""
+    }
+
+    private var active: Capture? = null
 
     private fun publishState(newState: ASRState) {
         _state.value = newState
         onStateChange(newState)
     }
 
-    /**
-     * 判断当前是否应走应用内流式/本地录音路径（而非系统 RecognizerIntent）。
-     *
-     * 包含本地 SenseVoice 与全部云端流式识别引擎；仅 `SYSTEM` 与离线文件转录 `DASHSCOPE_FILE` 返回 false。
-     */
-    fun shouldUseApiRecording(): Boolean {
-        val p = configProvider().provider
-        return p != AsrProviderType.SYSTEM && p != AsrProviderType.DASHSCOPE_FILE
-    }
+    fun shouldUseApiRecording(): Boolean = configProvider().provider.usesMuseRecorder()
 
-    private fun getOrCreateController(): ASRController? {
-        val cfg = configProvider()
-        val supportsStreaming = cfg.provider != AsrProviderType.SYSTEM &&
-            cfg.provider != AsrProviderType.DASHSCOPE_FILE
-        val configured = isAsrInputAvailable(
-            provider = cfg.provider,
-            apiKey = cfg.apiKey,
-            localModelReady = localModelReadyProvider(),
-            systemRecognizerAvailable = systemRecognizerAvailableProvider(),
+    private fun AsrProviderType.usesMuseRecorder(): Boolean =
+        this != AsrProviderType.SYSTEM && this != AsrProviderType.DASHSCOPE_FILE
+
+    fun startStreamingAsr(isCurrent: () -> Boolean = { true }): Boolean =
+        startDraftCapture(inputProvider, updateInput, isCurrent)
+
+    internal fun startDraftCapture(
+        readDraft: () -> String,
+        writeDraft: ((String) -> String) -> Unit,
+        isCurrent: () -> Boolean = { true },
+    ): Boolean {
+        val draft = DraftAmendment(readDraft())
+        return startCapture(
+            isCurrent = isCurrent,
+            onTranscript = { text -> writeDraft { draft.apply(it, text) } },
+            rollback = { if (isCurrent()) writeDraft(draft::rollback) },
         )
-        if (!supportsStreaming || !configured) {
-            if (asrController != null || asrStateJob != null) {
-                asrGeneration++
-                asrStateJob?.cancel()
-                asrStateJob = null
-                asrController?.dispose()
-                asrController = null
-                asrControllerConfig = null
-                publishState(ASRState())
-            }
-            if (!configured && supportsStreaming) {
-                val message = if (cfg.provider == AsrProviderType.LOCAL_SENSEVOICE) {
-                    context.getString(R.string.asr_local_error_model_missing)
-                } else {
-                    context.getString(R.string.asr_missing_api_key_error)
-                }
-                publishState(
-                    ASRState(
-                        status = ASRStatus.Error,
-                        isAvailable = false,
-                        errorMessage = message,
-                    ),
-                )
-            }
-            return null
-        }
-        val existing = asrController
-        if (existing != null && asrControllerConfig == cfg) return existing
-        asrGeneration++
-        asrStateJob?.cancel()
-        existing?.dispose()
-        val controller = controllerFactory(cfg, context) ?: return null
-        asrController = controller
-        asrControllerConfig = cfg
-        asrStateJob = coroutineScope.launch {
-            controller.state.collect { controllerState ->
-                if (controller === asrController) {
-                    publishState(controllerState)
-                }
-            }
-        }
-        return controller
     }
 
-    /** 开始流式/本地录音，将实时识别文本增量拼接进输入框。 */
-    fun startStreamingAsr(): Boolean {
-        val controller = getOrCreateController() ?: return false
-        if (controller.state.value.isRecording) return false
-        asrBaseText = inputProvider()
-        lastAsrTranscript = ""
-        val generation = ++asrGeneration
-        controller.start { transcript ->
-            if (generation != asrGeneration || controller !== asrController) return@start
-            updateInput { current ->
-                val base = if (lastAsrTranscript.isNotEmpty() && current.endsWith(lastAsrTranscript)) {
-                    current.removeSuffix(lastAsrTranscript).trimEnd()
-                } else {
-                    current
-                }
-                val spacer = if (base.isBlank() || transcript.isBlank()) "" else " "
-                lastAsrTranscript = transcript
-                base + spacer + transcript
+    fun startVoiceConversationListening(onTranscript: (String) -> Unit): Boolean =
+        startCapture(isCurrent = { true }, onTranscript = onTranscript)
+
+    private fun startCapture(
+        isCurrent: () -> Boolean,
+        onTranscript: (String) -> Unit,
+        rollback: (() -> Unit)? = null,
+    ): Boolean {
+        if (active != null || !isCurrent()) return false
+        val config = configProvider()
+        if (!config.provider.usesMuseRecorder()) return false
+        if (!isAsrInputAvailable(
+                provider = config.provider,
+                apiKey = config.apiKey,
+                localModelReady = localModelReadyProvider(),
+                systemRecognizerAvailable = systemRecognizerAvailableProvider(),
+            )
+        ) {
+            val reason = if (config.provider == AsrProviderType.LOCAL_SENSEVOICE) {
+                R.string.asr_local_error_model_missing
+            } else {
+                R.string.asr_missing_api_key_error
             }
+            publishState(ASRState(status = ASRStatus.Error, isAvailable = false, errorMessage = context.getString(reason)))
+            return false
         }
+
+        val controller = resultOf { controllerFactory(config, context) }.onError { _, error ->
+            Logger.w("StreamingAsr", "Could not create the speech recognizer: ${error?.javaClass?.simpleName}")
+        }.getOrNull()
+        if (controller == null) {
+            publishState(ASRState(status = ASRStatus.Error, errorMessage = context.getString(R.string.chat_voice_not_ready)))
+            return false
+        }
+
+        val capture = Capture(controller, isCurrent, onTranscript, rollback)
+        active = capture
+        val started = resultOf { controller.start() }.onError { _, error ->
+            Logger.w("StreamingAsr", "Could not start speech recognition: ${error?.javaClass?.simpleName}")
+        }.getOrNull() != null
+        if (!started) {
+            finish(capture, ASRState(status = ASRStatus.Error, errorMessage = context.getString(R.string.chat_voice_not_ready)))
+            return false
+        }
+
+        val initial = controller.state.value
+        if (initial.status == ASRStatus.Idle && initial.transcript.isBlank()) {
+            publishState(initial.copy(status = ASRStatus.Connecting))
+        } else {
+            receive(capture, initial)
+        }
+        if (active !== capture) return initial.status != ASRStatus.Error
+        // Process state snapshots on the host dispatcher. The terminal snapshot includes the final transcript.
+        capture.observeJob = coroutineScope.launch(start = CoroutineStart.LAZY) {
+            controller.state.collect { receive(capture, it) }
+        }
+        capture.observeJob?.start()
+        if (active === capture && state.value.status == ASRStatus.Connecting) armDeadline(capture)
         return true
     }
 
-    /** 语音对话模式专用：不写输入框，识别文本直接通过回调交给调用方。 */
-    fun startVoiceConversationListening(onTranscript: (String) -> Unit) {
-        val controller = getOrCreateController() ?: return
-        if (controller.state.value.isRecording) return
-        lastAsrTranscript = ""
-        val generation = ++asrGeneration
-        controller.start { transcript ->
-            if (generation != asrGeneration || controller !== asrController) return@start
-            onTranscript(transcript)
+    private fun receive(capture: Capture, snapshot: ASRState) {
+        if (active !== capture) return
+        if (!capture.isCurrent()) {
+            finish(capture, ASRState())
+            return
+        }
+        val terminal = !snapshot.isRecording &&
+            (capture.wasRecording || capture.stopping || snapshot.status == ASRStatus.Error || snapshot.transcript.isNotBlank())
+        if (snapshot.transcript.isNotBlank() && snapshot.transcript != capture.delivered) {
+            capture.delivered = snapshot.transcript
+            capture.onTranscript(snapshot.transcript)
+        }
+        if (active !== capture) return
+        if (terminal) {
+            finish(capture, snapshot)
+            return
+        }
+        if (snapshot.status == ASRStatus.Idle) return
+        capture.wasRecording = capture.wasRecording || snapshot.isRecording
+        if (!capture.stopping && snapshot.status == ASRStatus.Stopping) {
+            capture.stopping = true
+            armDeadline(capture)
+        } else if (!capture.stopping && snapshot.status != ASRStatus.Connecting) {
+            capture.deadline?.cancel()
+            capture.deadline = null
+        }
+        publishState(snapshot)
+    }
+
+    fun stopVoiceConversationListening() = stopStreamingAsr()
+
+    fun cancelVoiceConversationListening() = dispose()
+
+    fun stopStreamingAsr(onSettled: (() -> Unit)? = null) {
+        val capture = active ?: return
+        if (capture.onSettled == null) capture.onSettled = onSettled
+        if (capture.stopping) return
+        capture.stopping = true
+        val current = capture.controller.state.value
+        if (!current.isRecording) {
+            receive(capture, current)
+            return
+        }
+        val stopped = resultOf { capture.controller.stop() }.onError { _, error ->
+            Logger.w("StreamingAsr", "Could not stop speech recognition: ${error?.javaClass?.simpleName}")
+        }.getOrNull() != null
+        if (active !== capture) return
+        if (!stopped) {
+            finish(capture, errorState(capture, R.string.chat_voice_not_ready))
+        } else {
+            receive(capture, capture.controller.state.value)
+            if (active === capture) armDeadline(capture)
         }
     }
 
-    fun stopVoiceConversationListening() {
-        asrController?.stop()
-    }
-
-    fun cancelVoiceConversationListening() {
-        dispose()
-    }
-
-    /** 停止录音，待最终文本落定（含本地 ONNX 推理完成）后触发 [onAutoSend]。 */
-    fun stopStreamingAsrAndSend(onAutoSend: () -> Unit) {
-        val controller = asrController ?: return
-        if (!controller.state.value.isRecording) return
-        val generation = asrGeneration
-        controller.stop()
-        coroutineScope.launch {
-            withTimeoutOrNull(AUTO_SEND_WAIT_MS) {
-                controller.state.first {
-                    it.status == ASRStatus.Idle || it.status == ASRStatus.Error
-                }
-            }
-            if (generation != asrGeneration) return@launch
-            if (controller.state.value.status == ASRStatus.Error) return@launch
-            onAutoSend()
-        }
-    }
-
-    fun stopStreamingAsr() {
-        asrController?.stop()
-    }
-
-    /** 取消录音并恢复录音前的输入框文本，立即释放控制器防止迟到回调回写。 */
     fun cancelStreamingAsr() {
-        asrGeneration++
-        asrStateJob?.cancel()
-        asrStateJob = null
-        asrController?.dispose()
-        asrController = null
-        asrControllerConfig = null
-        updateInput { current ->
-            val restored = if (lastAsrTranscript.isNotEmpty() && current.endsWith(lastAsrTranscript)) {
-                current.removeSuffix(lastAsrTranscript).trimEnd()
-            } else {
-                current
-            }
-            lastAsrTranscript = ""
-            restored.ifBlank { asrBaseText }
-        }
+        val capture = active
+        release(capture)
+        capture?.rollback?.invoke()
         publishState(ASRState())
     }
 
-    /** 页面退出、退后台或 ViewModel 销毁时释放麦克风与识别引擎。 */
     fun dispose() {
-        asrGeneration++
-        asrStateJob?.cancel()
-        asrStateJob = null
-        asrController?.dispose()
-        asrController = null
-        asrControllerConfig = null
-        lastAsrTranscript = ""
+        release(active)
         publishState(ASRState())
+    }
+
+    private fun armDeadline(capture: Capture) {
+        capture.deadline?.cancel()
+        capture.deadline = coroutineScope.launch {
+            delay(DRAFT_SETTLE_WAIT_MS)
+            if (active !== capture) return@launch
+            receive(capture, capture.controller.state.value)
+            if (active === capture && (capture.stopping || state.value.status == ASRStatus.Connecting)) {
+                finish(capture, errorState(capture, R.string.asr_capture_timeout))
+            }
+        }
+    }
+
+    private fun errorState(capture: Capture, message: Int) = capture.controller.state.value.copy(
+        status = ASRStatus.Error,
+        errorMessage = context.getString(message),
+        amplitudes = emptyList(),
+    )
+
+    private fun finish(capture: Capture, state: ASRState) {
+        if (active !== capture) return
+        release(capture)
+        publishState(state)
+        if (capture.isCurrent()) capture.onSettled?.invoke()
+    }
+
+    private fun release(capture: Capture?) {
+        active = null
+        capture ?: return
+        capture.observeJob?.cancel()
+        capture.deadline?.cancel()
+        resultOf { capture.controller.dispose() }.onError { _, error ->
+            Logger.w("StreamingAsr", "Could not dispose speech recognition: ${error?.javaClass?.simpleName}")
+        }
+    }
+
+    private class DraftAmendment(private val initial: String) {
+        private var base = initial
+        private var written: String? = null
+
+        fun apply(current: String, transcript: String): String {
+            if (written != null && current != written) return current
+            if (written == null) base = current
+            val next = SpeechInput.appendSegment(base, transcript)
+            written = next
+            return next
+        }
+
+        fun rollback(current: String): String = if (current == written) base else current
     }
 
     companion object {
-        /** 松手后等待识别结论的上限，覆盖本地模型首次加载与推理耗时。 */
-        const val AUTO_SEND_WAIT_MS = 20_000L
+        const val DRAFT_SETTLE_WAIT_MS = 20_000L
     }
 }

@@ -259,6 +259,7 @@ class Wave2SchemaMigrationTest {
                 MuseDbMigrations.MIGRATION_139_140,
                 MuseDbMigrations.MIGRATION_140_141,
                 MuseDbMigrations.MIGRATION_141_142,
+                MuseDbMigrations.MIGRATION_142_143,
             )
             .allowMainThreadQueries()
             .build()

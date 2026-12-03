@@ -11,7 +11,6 @@
 
 package io.zer0.muse.ui.groupchat
 
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
@@ -114,8 +113,6 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.util.launchSafely
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 
@@ -1155,9 +1152,7 @@ internal fun AgentActivityChip(activity: AgentActivity) {
 }
 
 /**
- * 群聊加号菜单 — v1.0.72: 媒体区(相机实时预览 + 相册缩略图) + 横滚 tab。
- *
- * 功能:相机拍照 / 相册最近图片 / 图片 / 附件 / 知识库 / Prompt模板
+ * 群聊工具菜单。相机和选图走各自的系统入口。
  */
 @Composable
 internal fun GroupChatToolSheet(
@@ -1165,10 +1160,6 @@ internal fun GroupChatToolSheet(
     onPickDocument: () -> Unit,
     onInsertKnowledge: () -> Unit,
     onPickPromptTemplate: () -> Unit,
-    // v1.0.72: 媒体区(相机 + 相册)
-    hasGalleryPermission: Boolean = false,
-    onRequestGalleryPermission: () -> Unit = {},
-    onPickGalleryImage: (Uri) -> Unit = {},
     onCaptureImage: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -1184,16 +1175,6 @@ internal fun GroupChatToolSheet(
         ActivityResultContracts.RequestPermission(),
     ) { granted -> cameraGranted = granted }
 
-    // 相册最近图片
-    var recentImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    LaunchedEffect(hasGalleryPermission) {
-        if (hasGalleryPermission) {
-            recentImages = withContext(Dispatchers.IO) {
-                queryRecentGalleryImages(context, 6)
-            }
-        }
-    }
-
     MuseBottomSheet(
         onDismissRequest = onDismiss,
         // UI-FIX(贴边): 原来左右不留白，说明文字与媒体区直接顶到屏幕边。
@@ -1205,13 +1186,12 @@ internal fun GroupChatToolSheet(
             color = MaterialTheme.colorScheme.outline,
         )
         Spacer(Modifier.height(12.dp))
-        // v1.0.72: 媒体区 — 相机实时预览 + 相册缩略图(与单聊加号菜单统一)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 // ST-10 (A11Y-03): 固定 128dp → heightIn(min = 128.dp),字号放大 1.3x 时
                 // 内部 128dp 方块可按字高扩展,不被写死高度裁切
-                .heightIn(min = 128.dp)
+                .heightIn(min = io.zer0.muse.ui.chat.AttachmentPickerTileSize)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = MusePaddings.tightGap),
             verticalAlignment = Alignment.CenterVertically,
@@ -1220,37 +1200,25 @@ internal fun GroupChatToolSheet(
             // 相机实时预览(第一格)
             if (cameraGranted) {
                 CameraLivePreviewBox(
-                    modifier = Modifier.size(128.dp).clip(MuseShapes.extraLarge),
+                    modifier = Modifier.size(io.zer0.muse.ui.chat.AttachmentPickerTileSize).clip(MuseShapes.extraLarge),
                     onTap = onCaptureImage,
                 )
             } else {
                 GroupMediaCard(
                     icon = MuseIcons.camera,
                     label = stringResource(R.string.chat_tool_camera),
-                    modifier = Modifier.size(128.dp),
+                    modifier = Modifier.size(io.zer0.muse.ui.chat.AttachmentPickerTileSize),
                 ) {
                     cameraPermissionLauncher.launchSafely(cameraPermission, context)
                 }
             }
-            // 相册最近图片缩略图
-            if (hasGalleryPermission) {
-                recentImages.forEach { uri ->
-                    AsyncImage(
-                        model = uri,
-                        contentDescription = stringResource(R.string.chat_gallery_image_cd),
-                        modifier = Modifier
-                            .size(128.dp)
-                            .clip(MuseShapes.extraLarge)
-                            .clickable { onPickGalleryImage(uri) },
-                        contentScale = ContentScale.Crop,
-                    )
-                }
-            } else {
-                GroupMediaCard(
-                    icon = MuseIcons.image,
-                    label = stringResource(R.string.chat_authorize_gallery),
-                    modifier = Modifier.size(128.dp),
-                ) { onRequestGalleryPermission() }
+            GroupMediaCard(
+                icon = MuseIcons.image,
+                label = stringResource(R.string.chat_tool_photo),
+                modifier = Modifier.size(io.zer0.muse.ui.chat.AttachmentPickerTileSize),
+            ) {
+                onPickImage()
+                onDismiss()
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -1263,10 +1231,6 @@ internal fun GroupChatToolSheet(
                 .padding(bottom = 32.dp),
             horizontalArrangement = Arrangement.spacedBy(MusePaddings.screen),
         ) {
-            GroupToolTab(MuseIcons.image, stringResource(R.string.groupchat_image)) {
-                onPickImage()
-                onDismiss()
-            }
             GroupToolTab(MuseIcons.paperclip, stringResource(R.string.chat_tool_attachment)) {
                 onPickDocument()
                 onDismiss()

@@ -29,8 +29,15 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         } else {
             MuseNotificationTarget.Home
         }
-        MuseNotificationManager(context).notifyReminder(title, message, id.hashCode(), target)
-        ReminderStore(context).remove(id)
+        val delivered = MuseNotificationManager(context).notifyReminder(title, message, id.hashCode(), target)
+        val store = ReminderStore(context)
+        val recorded = store.markDelivery(id, delivered)
+        if (delivered || !recorded) {
+            // 投递成功才移除；条目已被用户删掉时 remove 返回 false，也不必再造一条。
+            store.remove(id)
+        } else {
+            Logger.w(TAG, "提醒未投递成功，保留在应用内待处理: id=$id")
+        }
     }
 
     companion object {

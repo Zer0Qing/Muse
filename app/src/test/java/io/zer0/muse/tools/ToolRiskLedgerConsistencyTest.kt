@@ -87,7 +87,7 @@ class ToolRiskLedgerConsistencyTest {
             "TranslateToolsRegistrar" to { _, r -> TranslateToolsRegistrar(r) },
             "TtsToolsRegistrar" to { c, r -> TtsToolsRegistrar(c, r) },
             "WorkspaceToolsRegistrar" to { _, r ->
-                WorkspaceToolsRegistrar(r, mockk(relaxed = true))
+                WorkspaceToolsRegistrar(r, mockk(relaxed = true), mockk(relaxed = true))
             },
             "FileToolsRegistrar" to { c, r -> FileToolsRegistrar(r, c, c.filesDir) },
             "ShellSandboxToolRegistrar" to { c, r -> ShellSandboxToolRegistrar(r, c.filesDir) },

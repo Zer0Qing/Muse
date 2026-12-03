@@ -185,6 +185,13 @@
     <string name="prompt_template_manager_category">Category</string>
     <string name="prompt_template_manager_content">Content</string>
     <string name="prompt_template_manage_entry">Manage Templates</string>
+    <string name="prompt_template_draft_preview">Preview</string>
+    <string name="prompt_template_draft_insert">Insert into draft</string>
+    <string name="prompt_template_draft_append">Append to draft</string>
+    <string name="prompt_template_draft_replace">Replace draft</string>
+    <string name="prompt_template_draft_replace_confirm">This replaces the text in the message box.</string>
+    <string name="prompt_template_draft_changed">The chat or draft changed. Choose the template again.</string>
+    <string name="prompt_template_draft_field_hint">Use {?Topic} to mark a field to fill in.</string>
     <string name="settings_sub_data_backup">Data &amp; Backup</string>
     <string name="settings_about_version_full">Version %1$s (%2$d)</string>
     <string name="settings_about_app_info">App Info</string>
@@ -670,11 +677,11 @@
     <string name="settings_screen_diagnostics">Diagnostics</string>
     <string name="settings_diagnostics_loading">Collecting…</string>
     <string name="settings_diagnostics_actions">Export</string>
-    <string name="settings_diagnostics_export_hint">The export contains only sizes, counts and states — no messages, paths or credentials</string>
+    <string name="settings_diagnostics_export_hint">Diagnostics include app version, runtime status, and performance metrics.</string>
     <string name="settings_diagnostics_copy_json">Copy diagnostics JSON</string>
     <string name="settings_diagnostics_copied">Copied to clipboard</string>
     <string name="settings_diagnostics_refreshing">Refreshing…</string>
-    <string name="settings_diagnostics_export_file">Save to cache file</string>
+    <string name="settings_diagnostics_export_file">Share diagnostics JSON</string>
     <string name="settings_diagnostics_exported">Written to diagnostics.json in app cache</string>
     <string name="settings_diagnostics_export_failed">Export failed</string>
     <string name="settings_diagnostics_refresh">Re-collect</string>

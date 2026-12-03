@@ -43,9 +43,9 @@
     <!-- v2.0+: SafeModeScreen new copy  -->
     <string name="safe_mode_warning_title">Последний запуск завершился сбоем</string>
     <string name="safe_mode_continue_normal">Продолжить нормальный запуск</string>
-    <string name="safe_mode_view_full_log">Посмотреть полный журнал сбоев</string>
+    <string name="safe_mode_view_full_log">Поделиться сводкой сбоя</string>
     <string name="safe_mode_clear_data_restart">Очистите все данные и перезапустите</string>
-    <string name="safe_mode_copy_crash_info">Копировать информацию о сбое</string>
+    <string name="safe_mode_copy_crash_info">Копировать сводку сбоя</string>
     <string name="safe_mode_crash_time_label">Время аварии</string>
     <string name="safe_mode_stack_trace_label">Трассировка стека</string>
     <string name="safe_mode_no_crash_log">Журнал сбоев не записан</string>
@@ -91,12 +91,12 @@
     <string name="workspace_location_failed">Не удалось переместить: %1$s</string>
     <string name="workspace_location_restart">Перезапустить</string>
     <string name="safe_mode_restore_plugins">Восстановить все плагины и перезапустить</string>
-    <string name="safe_mode_view_full_log_desc">Просмотреть или отправить полный журнал для диагностики проблемы</string>
+    <string name="safe_mode_view_full_log_desc">Содержит типы исключений и строки стека</string>
     <string name="safe_mode_clear_data_restart_desc">Удаляет чаты, настройки и локальные файлы; используйте только если Muse не запускается обычным способом</string>
     <string name="safe_mode_clear_data_confirm_title">Удалить все данные?</string>
     <string name="safe_mode_clear_data_confirm_desc">Будут удалены чаты, настройки, аватары и локальные файлы. Отменить это нельзя. Используйте только если Muse по-прежнему не запускается обычным способом.</string>
     <string name="safe_mode_clear_data_confirm_action">Удалить все данные</string>
-    <string name="safe_mode_copy_crash_info_desc">Скопировать время и стек вызовов для отправки в отчёте об ошибке</string>
+    <string name="safe_mode_copy_crash_info_desc">Для вставки в отчёт об ошибке</string>
     <string name="safe_mode_data_recovery_desc_short">Узнайте, какие данные сохранятся и как восстановить резервную копию</string>
     <string name="notif_auto_backup_success_title">Автоматическое резервное копирование выполнено</string>
     <string name="notif_auto_backup_success_text">Ваши данные сохранены в облаке</string>
@@ -135,7 +135,7 @@
         <item>По секрету скажу</item>
     </string-array>
     <string name="schedule_err_tool_id_required">ID инструмента не может быть пустым</string>
-    <string name="schedule_err_tool_params_invalid">Параметры инструмента не являются допустимым JSON: %1$s</string>
+    <string name="schedule_err_tool_params_object">Введите параметры инструмента в виде объекта JSON, например {}.</string>
     <string name="schedule_run_failed_detail">Сбой выполнения: %1$s</string>
     <string name="schedule_run_success_detail">Выполнено успешно: %1$s</string>
     <string name="schedule_tool_advanced_hint">Подсказка: расширенные функции обычно проще описать с помощью ИИ</string>
@@ -170,7 +170,6 @@
     <string name="runtime_upgrade_title">Среда выполнения теперь отдельная</string>
     <string name="runtime_upgrade_desc">В этой версии среда Node вынесена из APK, поэтому приложение стало намного меньше. Установите её один раз перед использованием скриптов, MCP или терминала (около 76 МБ загрузки и 230 МБ после установки).</string>
     <string name="terminal_send_to_ai_cd">Отправить этот результат ИИ</string>
-    <string name="settings_provider_test_autofixed">Автоматически исправлено и сохранено: %1$s (%2$s).</string>
     <string name="memory_dream_title">Упорядочить память (Dream)</string>
     <string name="memory_dream_desc">Пересобирает разделы памяти; публикацию можно откатить</string>
     <string name="memory_dream_start">Начать</string>

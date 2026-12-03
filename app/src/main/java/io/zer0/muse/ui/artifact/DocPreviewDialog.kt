@@ -64,7 +64,12 @@ import java.io.File
  * 超过 [MAX_DOC_BYTES] 时提示大小上限，并保留外部应用打开入口。
  */
 @Composable
-fun DocPreviewDialog(fileName: String, loadBytes: suspend () -> ByteArray?, onDismiss: () -> Unit) {
+fun DocPreviewDialog(
+    fileName: String,
+    loadBytes: suspend () -> ByteArray?,
+    onDismiss: () -> Unit,
+    onSaveCopy: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -121,6 +126,13 @@ fun DocPreviewDialog(fileName: String, loadBytes: suspend () -> ByteArray?, onDi
                         modifier = Modifier.weight(1f),
                     )
                     val availableBytes = rawBytes
+                    if (onSaveCopy != null) {
+                        MuseTactileButton(
+                            icon = MuseIcons.download,
+                            onClick = onSaveCopy,
+                            contentDescription = stringResource(R.string.workspace_export),
+                        )
+                    }
                     if (availableBytes != null && availableBytes.isNotEmpty()) {
                         MuseTactileButton(
                             icon = MuseIcons.share,
@@ -275,4 +287,4 @@ private suspend fun openPdfExternal(context: Context, fileName: String, bytes: B
 }
 
 /** 文档预览大小上限（base64 注入路径的保守值）。 */
-private const val MAX_DOC_BYTES = 20 * 1024 * 1024
+internal const val MAX_DOC_BYTES = 20 * 1024 * 1024

@@ -5,6 +5,7 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /**
  * P1-7: 定时任务执行历史实体。
@@ -19,7 +20,7 @@ import kotlinx.serialization.Serializable
  */
 @Entity(
     tableName = "scheduled_task_executions",
-    indices = [Index(value = ["task_id"])],
+    indices = [Index(value = ["task_id"]), Index(value = ["notice_due_at"])],
 )
 @Serializable
 data class ScheduledTaskExecutionEntity(
@@ -29,4 +30,20 @@ data class ScheduledTaskExecutionEntity(
     @ColumnInfo(defaultValue = "success") val status: String = "success", // success / failed
     @ColumnInfo(name = "reply_summary", defaultValue = "") val replySummary: String = "",
     @ColumnInfo(name = "error_message", defaultValue = "") val errorMessage: String = "",
+    @Transient @ColumnInfo(name = "notice_title") val noticeTitle: String? = null,
+    @Transient @ColumnInfo(name = "notice_due_at", defaultValue = "0") val noticeDueAt: Long = 0,
+    @Transient @ColumnInfo(name = "notice_attempts", defaultValue = "0") val noticeAttempts: Int = 0,
+    @Transient @ColumnInfo(name = "battery_baseline") val batteryBaseline: Int? = null,
+    @ColumnInfo(name = "result_assistant_id", defaultValue = "''") val resultAssistantId: String = "",
+    @ColumnInfo(name = "result_session_id", defaultValue = "''") val resultSessionId: String = "",
 )
+
+internal enum class ScheduledTaskNoticeStatus { PENDING, RETRY, SENT }
+
+internal val ScheduledTaskExecutionEntity.scheduledNoticeStatus: ScheduledTaskNoticeStatus?
+    get() = when {
+        noticeTitle == null -> null
+        noticeDueAt == 0L -> ScheduledTaskNoticeStatus.SENT
+        noticeAttempts > 0 -> ScheduledTaskNoticeStatus.RETRY
+        else -> ScheduledTaskNoticeStatus.PENDING
+    }

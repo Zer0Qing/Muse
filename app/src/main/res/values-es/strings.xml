@@ -72,7 +72,19 @@
 <!-- 前端修复 (i18n-6): stop button a11y label on voice message bar -->
 <string name="voice_stop_recording">Detener grabación</string>
     <string name="voice_conversation_cd_idle">Toca para iniciar la conversación</string>
-    <string name="voice_conversation_cd_listening">Grabando, toca para terminar y enviar</string>
+    <string name="voice_conversation_open">Conversación por voz</string>
+    <string name="voice_conversation_recognition_local">La transcripción se realiza en este dispositivo</string>
+    <string name="voice_conversation_recognition_cloud">El audio se envía al servicio de reconocimiento en línea que hayas elegido</string>
+    <string name="voice_conversation_recognition_setup">Elige el reconocimiento local o en línea en los ajustes de voz</string>
+    <string name="voice_conversation_transcript">Transcripción</string>
+    <string name="voice_conversation_record_more">Seguir grabando</string>
+    <string name="voice_conversation_finishing">Finalizando transcripción…</string>
+    <string name="voice_conversation_send_failed">No se pudo enviar. Inténtalo de nuevo.</string>
+    <string name="voice_conversation_reply_failed">No se recibió respuesta. Consulta el chat.</string>
+    <string name="voice_conversation_playback_failed">No se pudo leer en voz alta. Consulta la respuesta en el chat.</string>
+    <string name="voice_conversation_idle_tap_hint">Revisa la transcripción antes de enviarla. Las respuestas se leen en voz alta.</string>
+    <string name="voice_conversation_listening_finish_hint">Toca al terminar para revisar la transcripción.</string>
+    <string name="voice_conversation_cd_listening">Grabando. Toca para terminar.</string>
     <string name="voice_conversation_cd_thinking">IA pensando, toca para interrumpir</string>
     <string name="voice_conversation_cd_speaking">Hablando, toca para interrumpir</string>
 

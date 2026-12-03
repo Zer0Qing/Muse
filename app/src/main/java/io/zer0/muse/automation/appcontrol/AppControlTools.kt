@@ -2,6 +2,7 @@ package io.zer0.muse.automation.appcontrol
 
 import android.content.Context
 import io.zer0.muse.R
+import io.zer0.muse.tools.ToolOutcome
 import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.tools.ToolRiskLevel
 
@@ -31,7 +32,7 @@ class AppControlTools(
 
     /** 感知与应用层动作：只需应用自身权限，不需要任何自动化授权。 */
     private fun registerInspectionTools(registry: ToolRegistry) {
-        registry.register(
+        registry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "app_list",
                 description = "列出本机可启动的应用（名称 + 包名）。当用户用中文名提到某个应用、" +
@@ -43,7 +44,11 @@ class AppControlTools(
                 riskLevel = ToolRiskLevel.NORMAL,
             ),
         ) { args ->
-            val apps = controller.listLaunchableApps()
+            val apps = controller.queryLaunchableApps().getOrNull()
+                ?: return@registerOutcome ToolOutcome.error(
+                    context.getString(R.string.tool_installed_apps_failed),
+                    mapOf("errorType" to "app_list_failed"),
+                )
             val query = args["query"]?.trim().orEmpty()
             val filtered = if (query.isBlank()) {
                 apps
@@ -53,10 +58,10 @@ class AppControlTools(
                         it.packageName.contains(query, ignoreCase = true)
                 }
             }
-            AppControlCore.renderAppList(filtered)
+            ToolOutcome.ok(AppControlCore.renderAppList(filtered), mapOf("count" to filtered.size))
         }
 
-        registry.register(
+        registry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "app_launch",
                 description = "启动一个应用（按包名或中文名）。启动成功后应调用 screen_read 确认界面已就绪。",
@@ -68,7 +73,7 @@ class AppControlTools(
             runAction(AppControlAction.LAUNCH, R.string.app_control_launch_action, args["app"])
         }
 
-        registry.register(
+        registry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "app_settings",
                 description = "打开某个应用的系统设置详情页（可查看/修改权限、通知、存储占用）。" +
@@ -84,7 +89,7 @@ class AppControlTools(
 
     /** 破坏性动作：需要 Shizuku/adb 或 Root，风险 HIGH（走审批）。 */
     private fun registerDestructiveTools(registry: ToolRegistry) {
-        registry.register(
+        registry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "app_force_stop",
                 description = "强行停止一个应用（等价于设置里的「强行停止」）。需要 Shizuku/adb 或 Root；" +
@@ -97,7 +102,7 @@ class AppControlTools(
             runAction(AppControlAction.FORCE_STOP, R.string.app_control_force_stop_action, args["app"])
         }
 
-        registry.register(
+        registry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "app_clear_data",
                 description = "清空一个应用的全部数据（不可撤销）。需要 Shizuku/adb 或 Root。执行前必须向用户确认。",
@@ -109,7 +114,7 @@ class AppControlTools(
             runAction(AppControlAction.CLEAR_DATA, R.string.app_control_clear_data_action, args["app"])
         }
 
-        registry.register(
+        registry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "app_uninstall",
                 description = "卸载一个应用。需要 Shizuku/adb 或 Root；系统应用会被拒绝。执行前必须向用户确认。",
@@ -123,50 +128,63 @@ class AppControlTools(
     }
 
     /** 统一的"执行 + 翻译"入口：入参为空的处理也只在这里写一次。 */
-    private suspend fun runAction(action: AppControlAction, actionLabelRes: Int, rawApp: String?): String {
+    private suspend fun runAction(action: AppControlAction, actionLabelRes: Int, rawApp: String?): ToolOutcome {
         val app = rawApp?.trim().orEmpty()
         return if (app.isEmpty()) {
-            context.getString(R.string.app_control_need_app_arg)
+            ToolOutcome.error(context.getString(R.string.app_control_need_app_arg), mapOf("errorType" to "invalid_arguments"))
         } else {
-            describe(context.getString(actionLabelRes), app, controller.perform(action, app))
+            val result = controller.perform(action, app)
+            val label = context.getString(actionLabelRes)
+            if (result is AppActionResult.Success && action !in AppControlCore.actionsNeedingElevation()) {
+                ToolOutcome.ok(
+                    context.getString(R.string.app_control_requested, label, readableTarget(app)),
+                    mapOf("state" to "request_sent"),
+                )
+            } else {
+                describe(label, app, result)
+            }
         }
     }
 
     /** 把 [AppActionResult] 翻成给模型看的一句话；做不到时说明缺哪一项能力。 */
-    private fun describe(action: String, target: String, result: AppActionResult): String = when (result) {
-        is AppActionResult.Success -> context.getString(
-            R.string.app_control_ok,
-            action,
-            readableTarget(target),
+    private fun describe(action: String, target: String, result: AppActionResult): ToolOutcome = when (result) {
+        is AppActionResult.Success -> ToolOutcome.ok(
             context.getString(
-                when (result.via) {
-                    ExecutionChannel.APP -> R.string.app_control_via_app
-                    ExecutionChannel.SHELL -> R.string.app_control_via_shell
-                    ExecutionChannel.ROOT -> R.string.app_control_via_root
-                },
+                R.string.app_control_ok,
+                action,
+                readableTarget(target),
+                context.getString(
+                    when (result.via) {
+                        ExecutionChannel.APP -> R.string.app_control_via_app
+                        ExecutionChannel.SHELL -> R.string.app_control_via_shell
+                        ExecutionChannel.ROOT -> R.string.app_control_via_root
+                    },
+                ),
             ),
+            mapOf("state" to "confirmed"),
         )
 
-        is AppActionResult.Unavailable -> context.getString(
-            R.string.app_control_unavailable,
-            action,
-            readableTarget(target),
-            context.getString(
-                when (result.reason) {
-                    UnavailableReason.INVALID_PACKAGE_NAME -> R.string.app_control_reason_invalid_name
-                    UnavailableReason.PACKAGE_NOT_FOUND -> R.string.app_control_reason_not_found
-                    UnavailableReason.NEED_SHELL_OR_ROOT -> R.string.app_control_reason_need_elevated
-                    UnavailableReason.BLOCKED_SYSTEM_APP -> R.string.app_control_reason_system_app
-                    UnavailableReason.BLOCKED_SELF -> R.string.app_control_reason_self
-                },
-            ),
-        )
+        is AppActionResult.Unavailable -> {
+            val reason = when (result.reason) {
+                UnavailableReason.INVALID_PACKAGE_NAME -> context.getString(R.string.app_control_reason_invalid_name)
+                UnavailableReason.PACKAGE_NOT_FOUND -> context.getString(R.string.app_control_reason_not_found)
+                UnavailableReason.NEED_SHELL_OR_ROOT -> context.getString(R.string.app_control_reason_need_elevated)
+                UnavailableReason.BLOCKED_SYSTEM_APP -> context.getString(R.string.app_control_reason_system_app)
+                UnavailableReason.BLOCKED_SELF -> context.getString(R.string.app_control_reason_self)
+                UnavailableReason.AMBIGUOUS_TARGET -> context.getString(
+                    R.string.app_control_reason_ambiguous,
+                    result.candidatePackages.joinToString(", "),
+                )
+            }
+            ToolOutcome.error(
+                context.getString(R.string.app_control_unavailable, action, readableTarget(target), reason),
+                mapOf("errorType" to result.reason.name.lowercase(), "candidatePackages" to result.candidatePackages),
+            )
+        }
 
-        is AppActionResult.Failed -> context.getString(
-            R.string.app_control_failed,
-            action,
-            readableTarget(target),
-            result.message,
+        is AppActionResult.Failed -> ToolOutcome.error(
+            context.getString(R.string.app_control_failed, action, readableTarget(target), result.message),
+            mapOf("errorType" to "app_action_unconfirmed"),
         )
     }
 

@@ -196,6 +196,26 @@ class ChatGenerationManager(
         }
     }
 
+    /**
+     * 取消指定会话并等待真实 Job 退出。
+     * 活跃标记由 Job 的 finally 清理，不能在这里提前移除，否则调用方会误判收尾完成。
+     */
+    suspend fun stopAndAwait(sessionId: String) {
+        val job = sessionManager.runtime(sessionId)?.generationJob
+        job?.cancel()
+        job?.join()
+        // 只清理仍未由 job finally 处理的显示状态；真实任务已经退出。
+        synchronized(lock) {
+            if (_activeGenerations.value.containsKey(sessionId)) {
+                _activeGenerations.value = _activeGenerations.value - sessionId
+            }
+            if (_activeGeneration.value?.sessionId == sessionId) {
+                _activeGeneration.value = _activeGenerations.value.values.maxByOrNull { it.lastUpdatedAt }
+            }
+        }
+        Logger.i("ChatGenMgr", "generation stopped and awaited: $sessionId")
+    }
+
     /** 刷新指定会话的心跳;为 null 时兼容旧调用,刷新最近任务。 */
     fun touch(sessionId: String? = null) {
         synchronized(lock) {

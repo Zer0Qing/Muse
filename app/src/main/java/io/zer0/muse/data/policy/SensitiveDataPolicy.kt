@@ -90,6 +90,13 @@ object SensitiveDataPolicy {
         return age >= retentionDays * 24L * 60 * 60 * 1000
     }
 
+    private val LINE_BREAKS = Regex("[\\r\\n]+")
+    private val CREDENTIAL_PATTERNS = listOf(
+        Regex("(?i)bearer\\s+[A-Za-z0-9._-]{16,}"),
+        Regex("(?i)(api[_-]?key|token|secret|password)\\s*[=:]\\s*[A-Za-z0-9._-]{12,}"),
+        Regex("sk-[A-Za-z0-9]{20,}"),
+    )
+
     /**
      * 预览：压成单行并截断。
      *
@@ -97,7 +104,7 @@ object SensitiveDataPolicy {
      * 这样模型不会因为看不到关键行而误判。
      */
     fun preview(text: String, maxChars: Int = PREVIEW_MAX_CHARS): String {
-        val singleLine = text.replace(Regex("[\\r\\n]+"), " ").trim()
+        val singleLine = text.replace(LINE_BREAKS, " ").trim()
         if (singleLine.length <= maxChars) return singleLine
         return singleLine.take(maxChars.coerceAtLeast(0)) + "…"
     }
@@ -107,12 +114,7 @@ object SensitiveDataPolicy {
      * 不做自动改写 —— 静默替换会让用户以为原文如此。
      */
     fun looksLikeCredential(text: String): Boolean {
-        val patterns = listOf(
-            Regex("(?i)bearer\\s+[A-Za-z0-9._-]{16,}"),
-            Regex("(?i)(api[_-]?key|token|secret|password)\\s*[=:]\\s*[A-Za-z0-9._-]{12,}"),
-            Regex("sk-[A-Za-z0-9]{20,}"),
-        )
-        return patterns.any { it.containsMatchIn(text) }
+        return CREDENTIAL_PATTERNS.any { it.containsMatchIn(text) }
     }
 }
 

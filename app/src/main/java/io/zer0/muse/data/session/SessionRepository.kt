@@ -8,6 +8,7 @@ import io.zer0.ai.core.UIMessage
 import io.zer0.common.AppJson
 import io.zer0.common.ErrorMessage
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.audit.AuditLogger
@@ -443,6 +444,39 @@ class SessionRepository(
     /** v1.0.54: 按助手查最近 Agent 会话。 */
     suspend fun getRecentAgentByAssistant(assistantId: String, limit: Int): List<SessionEntity> =
         sessionDao.getRecentAgentByAssistant(assistantId, limit)
+
+    internal fun observeAgentChatHistory(assistantId: String): Flow<List<AgentChatHistoryEntry>> =
+        sessionDao.observeAgentChatHistory(assistantId)
+
+    internal suspend fun readAgentChatHistory(
+        assistantId: String,
+        sessionId: String,
+        before: AgentChatHistoryCursor?,
+        pageSize: Int = 32,
+    ): AgentChatHistoryPage? = withContext(Dispatchers.IO) {
+        val generation = ProcessWriteGate.generation
+        if (ProcessWriteGate.restoring || !sessionDao.canReadAgentChatHistory(assistantId, sessionId)) {
+            return@withContext null
+        }
+        val limit = pageSize.coerceIn(1, 64)
+        val descending = if (before == null) {
+            messageDao.getRecentBySession(sessionId, limit + 1)
+        } else {
+            messageDao.getOlderAgentHistory(sessionId, before.sequence, before.createdAt, before.messageId, limit + 1)
+        }
+        val window = descending.take(limit)
+        val older = if (descending.size > limit) {
+            val last = window.last()
+            AgentChatHistoryCursor(last.commitSeq.takeIf { it > 0 } ?: last.seq, last.createdAt, last.id)
+        } else {
+            null
+        }
+        val messages = projectMessagesForRead(window.reversed())
+        if (!sessionDao.canReadAgentChatHistory(assistantId, sessionId) || ProcessWriteGate.restoring ||
+            ProcessWriteGate.generation != generation
+        ) return@withContext null
+        AgentChatHistoryPage(messages, older)
+    }
 
     /** 主动消息落点:该助手最近有用户发言、且未删除/未归档的会话。 */
     suspend fun getRecentActiveByAssistant(assistantId: String): SessionEntity? = sessionDao.getRecentActiveByAssistant(assistantId)
@@ -1196,6 +1230,17 @@ class SessionRepository(
             }
             MessageCommitResult.Committed
         }
+    }
+
+    /** A2A 等无头入口：用户消息与助手回复在同一事务内落盘，失败时两条都不留。 */
+    suspend fun appendMessagePair(sessionId: String, user: UIMessage, assistant: UIMessage): Boolean = withContext(Dispatchers.IO) {
+        val session = sessionDao.getById(sessionId) ?: return@withContext false
+        if (session.deletedAt != null) return@withContext false
+        database.withTransaction {
+            appendMessageInternal(sessionId, user)
+            appendMessageInternal(sessionId, assistant)
+        }
+        true
     }
 
     /**

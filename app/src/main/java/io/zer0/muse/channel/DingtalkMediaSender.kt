@@ -23,7 +23,7 @@ internal object DingtalkMediaSender {
         runCatching {
             val target = targetOverride?.takeIf { it.isNotBlank() } ?: config.targetId
             require(target.isNotBlank()) { "缺少发送目标" }
-            val webhook = DingtalkSessionCache.get(target)
+            val webhook = DingtalkSessionCache.get(config.replyScope, target)
                 ?: error("钉钉会话已过期，需要对方重新发消息")
             val info = DingtalkClient
                 .fetchAccessToken(config.appId, config.appSecret, config.dingtalkApiBase)

@@ -24,7 +24,8 @@ import java.security.MessageDigest
  */
 class MarketSigningFixtureTest {
 
-    private val fixtureRoot = File("build/market-signing/out")
+    private val publishedRoot = File("build/market-signing/out")
+    private val fixtureRoot = System.getenv("MUSE_MARKET_TEST_FIXTURES")?.let(::File) ?: publishedRoot
 
     @Serializable
     private data class CatalogKey(
@@ -105,8 +106,8 @@ class MarketSigningFixtureTest {
      */
     @Test
     fun publishedCatalogIsSignedByBuiltInOfficialRoot() {
-        val keysFile = File(fixtureRoot, "public-keys.json")
-        val catalogFile = File(fixtureRoot, "signed-catalog.json")
+        val keysFile = File(publishedRoot, "public-keys.json")
+        val catalogFile = File(publishedRoot, "signed-catalog.json")
         assumeTrue("未找到签名产物，跳过", keysFile.isFile && catalogFile.isFile)
 
         val keys = AppJson.decodeFromString<PublicKeys>(keysFile.readText())

@@ -105,15 +105,16 @@ object CrashReporterFactory {
         metadata: Map<String, String> = buildStandardMetadata(context),
     ): SubmitOutcome {
         if (crashLogs.isEmpty()) return SubmitOutcome.NothingToSend
+        val summaries = crashLogs.map(CrashShareSummary::fromTrace)
         val uploaded = runCatching {
-            ServerCrashReporter(REPORT_ENDPOINT, directClient(client)).send(crashLogs, metadata)
+            ServerCrashReporter(REPORT_ENDPOINT, directClient(client)).send(summaries, metadata)
         }.onFailure { Logger.w(TAG, "服务端上报异常: ${describeForLog(it)}") }.getOrDefault(false)
         return if (uploaded) {
             SubmitOutcome.Uploaded(crashLogs.size)
         } else {
             // 服务端不通 → 邮件兜底。收件人写死，用户只需要在邮件应用里点发送。
             val opened = runCatching {
-                EmailCrashReporter(context, REPORT_EMAIL).report(crashLogs.joinToString("\n\n---\n\n"), metadata)
+                EmailCrashReporter(context, REPORT_EMAIL).report(summaries.joinToString("\n\n---\n\n"), metadata)
             }.onFailure { Logger.w(TAG, "邮件兜底失败: ${it.message}") }.isSuccess
             if (opened) SubmitOutcome.MailFallback(crashLogs.size) else SubmitOutcome.Failed
         }

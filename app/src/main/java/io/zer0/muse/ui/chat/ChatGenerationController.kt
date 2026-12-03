@@ -268,15 +268,7 @@ internal class ChatGenerationController(
         // 附件的结构化元数据跟着消息一起存。正文里那行「附件已存入工作区」是给模型看的，
         // 它不适合当界面展示：既看不出有几个文件，也没法点开。
         // 这里只带元数据，不存 extractedText —— 正文已经拼进 content，再存一份会让消息表膨胀。
-        val attachments = docs.map { doc ->
-            io.zer0.ai.core.AttachmentRef(
-                name = doc.name,
-                mimeType = doc.mimeType.ifBlank { "application/octet-stream" },
-                size = doc.sizeBytes,
-                sourceType = "FILE",
-                workspacePath = doc.workspacePath,
-            )
-        }
+        val attachments = docs.map(PendingDocument::toAttachmentRef)
         // v1.136 T10: 合并待发送文档内容到消息文本(文档文本 + 用户输入)
         var text = buildSendText(rawText, docs.map { it.content })
         val canStart =
@@ -446,6 +438,24 @@ internal class ChatGenerationController(
         )
     }
 
+    fun enqueueVoiceTurn(sessionId: String, assistantId: String, text: String): String? {
+        val state = accessor.snapshot
+        if (effectiveGenerationSessionId(state) != sessionId || (state.currentAssistant?.id ?: "default") != assistantId) return null
+        val trimmed = text.trim()
+        if (!canStartGeneration(trimmed, emptyList(), state.isStreaming, deps.generationState.isCreatingAgentSession) || state.isDrawMode) {
+            return null
+        }
+        if (!passesSendGuards(trimmed)) return null
+        val replyId = enqueueSend(trimmed, emptyList(), sessionId, preserveComposer = true) ?: return null
+        io.zer0.muse.data.plugin.PluginActivationBridge.dispatchMessageGlobal(trimmed)
+        return replyId
+    }
+
+    fun stopVoiceTurn(sessionId: String, replyId: String) {
+        if (effectiveGenerationSessionId(accessor.snapshot) != sessionId) return
+        if (chatGenerationManager.activeGenerations.value[sessionId]?.assistantId == replyId) stop()
+    }
+
     /** v5: 乐观更新 — 用户消息立即显示,不等待 DB 写入;随后入队由消费循环串行处理。 */
     @Suppress("LongMethod")
     fun enqueueSend(
@@ -453,14 +463,15 @@ internal class ChatGenerationController(
         images: List<String>,
         sessionId: String,
         attachments: List<io.zer0.ai.core.AttachmentRef> = emptyList(),
-    ) {
+        preserveComposer: Boolean = false,
+    ): String? {
         if (restoreBlocksChatWrites("enqueueSend")) {
             deps.addError(
                 ChatErrorType.UNKNOWN,
                 deps.appContext.getString(R.string.err_chat_stream_broken),
                 false,
             )
-            return
+            return null
         }
         // v2.1: 记录用户活动到活跃度画像,并更新对话结束类型(驱动自适应主动消息调度)
         deps.activityProfile.recordActivity()
@@ -558,12 +569,12 @@ internal class ChatGenerationController(
         deps.stateStore.messages.value = deps.stateStore.messages.value + userMsg + assistantMsg
         accessor.update {
             it.copy(
-                input = "",
-                hasDraft = false,
-                pendingImages = emptyList(),
-                pendingDocuments = emptyList(),
-                replyingTo = null,
-                replyQuoteOverride = null,
+                input = if (preserveComposer) it.input else "",
+                hasDraft = preserveComposer && it.hasDraft,
+                pendingImages = if (preserveComposer) it.pendingImages else emptyList(),
+                pendingDocuments = if (preserveComposer) it.pendingDocuments else emptyList(),
+                replyingTo = it.replyingTo.takeIf { preserveComposer },
+                replyQuoteOverride = it.replyQuoteOverride.takeIf { preserveComposer },
                 // F-10: 发送即进入 CONNECTING(等待首 token)
                 streamState = it.streamState.copy(
                     phase = ChatStreamPhase.CONNECTING,
@@ -610,9 +621,10 @@ internal class ChatGenerationController(
                 it.copy(isStreaming = false, isWaitingFirstToken = false)
             }
             deps.addError(ChatErrorType.UNKNOWN, deps.appContext.getString(R.string.err_chat_queue_full), true)
-            return
+            return null
         }
         deps.messageController.rebuildConversationTree()
+        return assistantMsg.id.toString()
     }
 
     /** 队列消费失败时回滚某条请求的乐观更新(user/assistant 占位消息)。 */
@@ -675,6 +687,11 @@ internal class ChatGenerationController(
             }
             // P0 修复: 直接复用 enqueueSend 创建的 userMessage,保证 createdAt 顺序与 id 一致。
             deps.sessionRepository.appendMessage(currentSid, req.userMessage)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            // 主动停止和进程取消不是持久化失败，不能进入错误重试、更不能重复发送模型请求。
+            // outbox 保持原样，由下次进会话的恢复流程重新认领。
+            Logger.i("ChatVM", "appendMessage 被取消，保留 outbox: ${req.outboxId}")
+            throw cancelled
         } catch (e: Exception) {
             Logger.e("ChatVM", "appendMessage failed", e)
             if (req.retryCount < 1) {

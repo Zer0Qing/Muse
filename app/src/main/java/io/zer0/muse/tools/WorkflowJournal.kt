@@ -10,6 +10,7 @@ import kotlinx.serialization.Serializable
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.UUID
 
 /**
  * v1.0.53 Phase 2: 工作流断点恢复日志。
@@ -99,6 +100,7 @@ class WorkflowJournal(
         val status: String,
         val nodeKind: String,
         val ts: Long,
+        val checkpointId: String? = null,
     )
 
     /**
@@ -150,6 +152,7 @@ class WorkflowJournal(
                 status = status,
                 nodeKind = nodeKind,
                 ts = System.currentTimeMillis(),
+                checkpointId = UUID.randomUUID().toString(),
             )
             val bytes = (AppJson.encodeToString(Entry.serializer(), entry) + "\n").toByteArray(Charsets.UTF_8)
             synchronized(writeLocks[(runId.hashCode() and Int.MAX_VALUE) % writeLocks.size]) {
@@ -166,7 +169,11 @@ class WorkflowJournal(
      *
      * 文件不存在或全部损坏时返回空 Map。
      */
-    suspend fun load(runId: String): Map<Int, Entry> = withContext(Dispatchers.IO) {
+    suspend fun load(runId: String): Map<Int, Entry> = read(runId, strict = false)
+
+    internal suspend fun loadForDeviceResume(runId: String): Map<Int, Entry> = read(runId, strict = true)
+
+    private suspend fun read(runId: String, strict: Boolean): Map<Int, Entry> = withContext(Dispatchers.IO) {
         val file = pathOf(runId)
         if (!file.exists()) return@withContext emptyMap()
 
@@ -178,8 +185,9 @@ class WorkflowJournal(
                 val parsed = resultOf {
                     AppJson.decodeFromString(Entry.serializer(), line)
                 }.getOrNull()
-                if (parsed == null) {
-                    Logger.w(TAG, "跳过损坏的 JSONL 行: ${line.take(80)}")
+                if (parsed == null || parsed.nodeSeq < 0) {
+                    check(!strict) { "工作流断点有损坏记录" }
+                    Logger.w(TAG, "跳过损坏的工作流断点记录")
                     continue
                 }
                 val restored = if (parsed.nodeKind == NODE_KIND_SENSITIVE_TOOL && parsed.result.isNotEmpty()) {
@@ -216,17 +224,17 @@ class WorkflowJournal(
      * @param expectedKeys 调用方本次期望的 (nodeSeq → key) 映射,用于校验缓存是否仍匹配当前输入。
      *                     为空时不校验 key(仅按 status 判断),适合节点定义未变的简单 resume。
      */
-    suspend fun resume(runId: String, expectedKeys: Map<Int, String> = emptyMap()): ResumeResult = withContext(Dispatchers.IO) {
-        val loaded = load(runId)
-        if (loaded.isEmpty()) return@withContext ResumeResult(resumeFromSeq = 0, cached = emptyMap())
+    suspend fun resume(runId: String, expectedKeys: Map<Int, String> = emptyMap()): ResumeResult =
+        resumeFromEntries(load(runId), expectedKeys)
 
+    internal fun resumeFromEntries(loaded: Map<Int, Entry>, expectedKeys: Map<Int, String>): ResumeResult {
         val cached = mutableMapOf<Int, Entry>()
         var resumeFromSeq = 0
 
         for (seq in loaded.keys.sorted()) {
             // Never reuse downstream results after a missing/corrupt checkpoint; sequence must be contiguous.
             if (seq != resumeFromSeq) break
-            val entry = loaded[seq]!!
+            val entry = loaded.getValue(seq)
             // 条件1:status 非 done → 该 seq 起重跑
             if (entry.status != "done") break
             // 条件2:key 与期望不匹配(节点输入变化)→ 该 seq 起重跑
@@ -242,7 +250,7 @@ class WorkflowJournal(
             cached[seq] = cachedEntry
             resumeFromSeq = seq + 1
         }
-        ResumeResult(resumeFromSeq = resumeFromSeq, cached = cached)
+        return ResumeResult(resumeFromSeq = resumeFromSeq, cached = cached)
     }
 
     /**
@@ -271,6 +279,31 @@ class WorkflowJournal(
         val target = File(root, "$runId.jsonl").canonicalFile
         require(target.parentFile == root) { "workflow journal path escapes its directory" }
         return target
+    }
+
+    internal fun deviceRunFile(runId: String): File {
+        val root = requireNotNull(pathOf(runId).parentFile)
+        val target = File(root, "$runId.device.json").canonicalFile
+        check(target.parentFile == root) { "device workflow record escapes its directory" }
+        return target
+    }
+
+    internal fun deviceRunIds(): List<String> = journalDir.list()?.mapNotNull { name ->
+        name.takeIf { it.endsWith(".device.json") }?.removeSuffix(".device.json")
+            ?.takeIf(RUN_ID_REGEX::matches)
+    }.orEmpty()
+
+    internal suspend fun protectDevicePlan(plan: String): String {
+        val protectedPlan = requireNotNull(resultCipher) { "device workflow plan requires an encryption provider" }.encrypt(plan)
+        check(protectedPlan.isNotBlank() && protectedPlan != plan) { "device workflow plan was not encrypted" }
+        return protectedPlan
+    }
+
+    internal suspend fun readDevicePlan(protectedPlan: String): String? =
+        resultCipher?.decryptOrNull(protectedPlan)?.takeUnless { it == protectedPlan }
+
+    internal fun createDeviceRunLog(runId: String) {
+        FileOutputStream(pathOf(runId), true).use { it.fd.sync() }
     }
 
     /**

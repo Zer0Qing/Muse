@@ -181,7 +181,8 @@ internal class ChatMediaController(
             } else {
                 startListeningForVoiceConversation()
             }
-            VoiceConversationState.THINKING, VoiceConversationState.SPEAKING -> interruptVoiceConversation()
+            VoiceConversationState.REVIEW, VoiceConversationState.THINKING, VoiceConversationState.SPEAKING ->
+                interruptVoiceConversation()
         }
     }
 

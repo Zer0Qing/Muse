@@ -216,6 +216,13 @@
     <string name="prompt_template_manager_category">分类</string>
     <string name="prompt_template_manager_content">内容</string>
     <string name="prompt_template_manage_entry">管理模板</string>
+    <string name="prompt_template_draft_preview">预览</string>
+    <string name="prompt_template_draft_insert">填入草稿</string>
+    <string name="prompt_template_draft_append">追加到草稿</string>
+    <string name="prompt_template_draft_replace">替换草稿</string>
+    <string name="prompt_template_draft_replace_confirm">当前输入框里的文字将被替换。</string>
+    <string name="prompt_template_draft_changed">会话或草稿已变化，请重新选择模板</string>
+    <string name="prompt_template_draft_field_hint">用 {？主题} 标记使用时要填写的内容。</string>
     <string name="settings_sub_data_backup">数据与备份</string>
     <string name="settings_about_version_full">版本 %1$s (%2$d)</string>
     <string name="settings_about_app_info">应用信息</string>
@@ -675,11 +682,11 @@
     <string name="settings_screen_diagnostics">运行诊断</string>
     <string name="settings_diagnostics_loading">正在采集…</string>
     <string name="settings_diagnostics_actions">导出</string>
-    <string name="settings_diagnostics_export_hint">导出内容只有体积、计数与状态,不含消息、路径与凭据</string>
+    <string name="settings_diagnostics_export_hint">诊断包含应用版本、运行状态和性能统计。</string>
     <string name="settings_diagnostics_copy_json">复制诊断 JSON</string>
     <string name="settings_diagnostics_copied">已复制到剪贴板</string>
     <string name="settings_diagnostics_refreshing">正在刷新…</string>
-    <string name="settings_diagnostics_export_file">保存到缓存文件</string>
+    <string name="settings_diagnostics_export_file">分享诊断 JSON</string>
     <string name="settings_diagnostics_exported">已写入应用缓存 diagnostics.json</string>
     <string name="settings_diagnostics_export_failed">导出失败</string>
     <string name="settings_diagnostics_refresh">重新采集</string>

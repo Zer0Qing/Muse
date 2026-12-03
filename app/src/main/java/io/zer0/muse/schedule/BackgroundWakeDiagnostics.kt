@@ -362,24 +362,20 @@ object BackgroundWakeDiagnostics {
      * 用 `key=value` 行长格式而不是本地化文案:这份文本是要粘给开发者看的,
      * 状态名、停跑原因名与 [WakeState]/[WakeStopReason] 枚举同名,跨语言不会歧义。
      */
-    internal fun formatSnapshot(diagnostics: WakeDiagnostics): String {
+    internal fun formatSnapshot(diagnostics: WakeDiagnostics?): String {
         val builder = StringBuilder()
+        val entries = diagnostics?.entries.orEmpty()
         builder.appendLine("# Muse 后台唤醒快照")
-        builder.appendLine("exported_at=${formatTime(diagnostics.exportedAtMillis)}")
-        builder.appendLine("app=${diagnostics.appVersion}")
-        builder.appendLine("android=${diagnostics.androidVersion}")
-        builder.appendLine("device=${diagnostics.device}")
-        builder.appendLine("background_work_enabled=${diagnostics.backgroundWorkEnabled ?: "unknown"}")
-        builder.appendLine("battery_optimization_exempt=${diagnostics.batteryOptimizationExempt}")
-        diagnostics.error?.let { message ->
-            builder.appendLine("work_manager_error=$message")
-        }
-        builder.appendLine("work_count=${diagnostics.entries.size}")
-        diagnostics.entries.forEach { entry ->
+        builder.appendLine("exported_at=${formatTime(diagnostics?.exportedAtMillis)}")
+        builder.appendLine("background_work_enabled=${diagnostics?.backgroundWorkEnabled ?: "unknown"}")
+        builder.appendLine("battery_optimization_exempt=${diagnostics?.batteryOptimizationExempt ?: "unknown"}")
+        builder.appendLine("collection=${if (diagnostics != null && diagnostics.error == null) "ok" else "unavailable"}")
+        builder.appendLine("work_count=${entries.size}")
+        entries.forEach { entry ->
             // 没有下次运行时间时写 next_run=none:非排队/已终态的任务没有这个值,
             // 不能拿哨兵或 0 充数,否则读的人会以为那是真的时间戳。
             builder.appendLine(
-                "${entry.uniqueName} | kind=${entry.kind.name} | state=${entry.state.name} | " +
+                "kind=${entry.kind.name} | state=${entry.state.name} | " +
                     "next_run=${formatTime(entry.nextRunAtMillis)} | attempts=${entry.runAttemptCount} | " +
                     "constrained=${entry.constrained} | stop_reason=${entry.stopReason.name} | " +
                     "history=${entry.historyCount}",

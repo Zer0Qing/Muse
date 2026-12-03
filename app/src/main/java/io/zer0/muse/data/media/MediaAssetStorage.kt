@@ -24,6 +24,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import kotlin.coroutines.resume
 
 /** Locally persisted media file metadata produced by [MediaAssetStorage]. */
@@ -36,6 +37,28 @@ data class StoredMediaFile(
     val height: Int = 0,
     val durationMs: Long = 0L,
 )
+
+internal enum class ReviewedMediaFormat(val extension: String, val mimeType: String, val kind: String) {
+    PNG("png", "image/png", MediaGenTaskEntity.KIND_IMAGE),
+    JPEG("jpg", "image/jpeg", MediaGenTaskEntity.KIND_IMAGE),
+    WEBP("webp", "image/webp", MediaGenTaskEntity.KIND_IMAGE),
+    GIF("gif", "image/gif", MediaGenTaskEntity.KIND_IMAGE),
+    MP4("mp4", "video/mp4", MediaGenTaskEntity.KIND_VIDEO);
+
+    fun matches(bytes: ByteArray): Boolean = when (this) {
+        PNG -> hasBytesAt(bytes, 0, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        JPEG -> hasBytesAt(bytes, 0, 0xFF, 0xD8, 0xFF)
+        WEBP -> hasBytesAt(bytes, 0, 0x52, 0x49, 0x46, 0x46) && hasBytesAt(bytes, 8, 0x57, 0x45, 0x42, 0x50)
+        GIF -> hasBytesAt(bytes, 0, 0x47, 0x49, 0x46, 0x38) && bytes.getOrNull(5) == 0x61.toByte()
+        MP4 -> bytes.size >= 12 && hasBytesAt(bytes, 4, 0x66, 0x74, 0x79, 0x70)
+    }
+
+    companion object {
+        fun fromFileName(name: String): ReviewedMediaFormat? = entries.firstOrNull { it.extension == name.substringAfterLast('.').lowercase() }
+    }
+}
+
+internal data class ReviewedMediaBytes(val format: ReviewedMediaFormat, val bytes: ByteArray)
 
 private fun inferImageMime(bytes: ByteArray, hint: String): String {
     val detected = when {
@@ -141,6 +164,34 @@ class MediaAssetStorage(
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
         val mime = inferImageMime(bytes, file.name)
         return "data:$mime;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+
+    internal suspend fun readReviewedMedia(asset: MediaGenAssetEntity, maxBytes: Int): ReviewedMediaBytes? = withContext(Dispatchers.IO) {
+        try {
+            val format = ReviewedMediaFormat.entries.firstOrNull { it.mimeType == asset.mimeType && it.kind == asset.kind }
+                ?: return@withContext null
+            val file = File(asset.localPath).canonicalFile
+            val expectedDir = if (asset.kind == MediaGenTaskEntity.KIND_IMAGE) imagesDir.canonicalFile else videosDir.canonicalFile
+            if (!isInsideRoot(file) || file.parentFile != expectedDir || file.nameWithoutExtension != asset.id || !file.isFile) return@withContext null
+            val size = file.length()
+            if (size !in 1L..maxBytes.toLong()) return@withContext null
+            val bytes = file.inputStream().use { stream ->
+                val buffer = ByteArray(size.toInt())
+                var consumed = 0
+                while (consumed < buffer.size) {
+                    val read = stream.read(buffer, consumed, buffer.size - consumed)
+                    if (read <= 0) return@use null
+                    consumed += read
+                }
+                if (stream.read() != -1) return@use null
+                buffer
+            } ?: return@withContext null
+            if (!format.matches(bytes)) return@withContext null
+            ReviewedMediaBytes(format, bytes)
+        } catch (error: IOException) {
+            Logger.w(TAG, "Unable to read owned generated media: ${error.javaClass.simpleName}")
+            null
+        }
     }
 
     /** Save an image or video asset into the device system gallery via MediaStore. */

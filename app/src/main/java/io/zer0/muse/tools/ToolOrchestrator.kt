@@ -773,9 +773,13 @@ class ToolOrchestrator(
                                 sessionId = params.sessionId,
                                 round = round,
                                 toolName = tc.name,
-                                // F-12/B-28: 参数与结果摘要先脱敏 URL query,审计不记录 key 类敏感参数
-                                argumentsSummary = sanitizeUrlQuery(tc.arguments.take(200)),
-                                resultSummary = sanitizeUrlQuery(finalToolResult.take(200)),
+                                // 摘要截断前应用工具的持久化策略，避免保存部分私密输入或结果。
+                                argumentsSummary = sanitizeUrlQuery(
+                                    ToolDataPrivacy.safeArgumentsForPersistence(tc.name, tc.arguments).take(200),
+                                ),
+                                resultSummary = sanitizeUrlQuery(
+                                    ToolDataPrivacy.safeResultForPersistence(tc.name, finalToolResult).take(200),
+                                ),
                                 status = result.status.name,
                                 durationMs = result.durationMs,
                                 exposedToolIds = params.tools.joinToString(",") { it.name },
@@ -1680,7 +1684,10 @@ class ToolOrchestrator(
                                 }.getOrDefault(emptyMap())
                             BrowserAutomationTool.executeFromArgs(tc.name, argsMap, sessionBm)
                         } else {
-                            val baseContext = params.toolExecutionContext ?: if (tc.name == "show_card" || tc.name == "update_card_data") {
+                            val approvedPlugin = (approvalState as? ToolApprovalState.Approved)?.pluginInstall
+                            val baseContext = params.toolExecutionContext ?: if (
+                                tc.name == "show_card" || tc.name == "update_card_data" || approvedPlugin != null
+                            ) {
                                 ToolExecutionContext(scope = "chat", spaceId = "", sessionId = params.sessionId)
                             } else {
                                 null
@@ -1697,6 +1704,7 @@ class ToolOrchestrator(
                                 // 与 skill 分支写的是同一块 progressText，用户看到的是同一个入口。
                                 val callContext = baseContext.copy(
                                     messageId = effectiveMessageId,
+                                    approvedPluginInstall = approvedPlugin,
                                     onProgress = { msg ->
                                         taskCardCoordinator.updateTaskCardStep(taskCardId, idx) { s ->
                                             s.copy(progressText = msg)

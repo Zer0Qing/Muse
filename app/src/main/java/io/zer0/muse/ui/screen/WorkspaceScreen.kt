@@ -75,6 +75,10 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.titleSmallStrong
+import io.zer0.muse.doc.OfficePreviewFormat
+import io.zer0.muse.ui.workspace.WorkspaceAudioPreview
+import io.zer0.muse.ui.workspace.WorkspaceOfficePreview
+import io.zer0.muse.ui.workspace.rememberWorkspaceFileExport
 import io.zer0.muse.workspace.WorkspaceManager
 import io.zer0.muse.workspace.WorkspaceMount
 import kotlinx.coroutines.launch
@@ -158,7 +162,7 @@ fun WorkspaceScreen(
     // 挂载表与挂载管理弹窗
     var mounts by remember { mutableStateOf<List<WorkspaceMount>>(emptyList()) }
     var mountSheetOpen by remember { mutableStateOf(false) }
-    // 移除挂载的确认目标：移除只删授权登记，但用户容易与"删除文件"混淆，先讲清原件保留。
+    // 将授权管理与文件删除分开，确认前说明原件会保留。
     var removeMountTarget by remember { mutableStateOf<WorkspaceMount?>(null) }
 
     val dateFormat = remember { SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL, Locale.getDefault()) }
@@ -211,6 +215,8 @@ fun WorkspaceScreen(
         }
     }
 
+    val exportFile = rememberWorkspaceFileExport(workspaceManager)
+
     val importFilesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
@@ -262,26 +268,9 @@ fun WorkspaceScreen(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            val granted = runCatching {
-                context.contentResolver.takePersistableUriPermission(uri, flags)
-                true
-            }.getOrDefault(false)
             val label = mountLabelFromUri(uri)
-            val mount = WorkspaceMount(
-                id = nextMountId(label, workspaceManager.mounts().mapTo(mutableSetOf()) { it.id }),
-                label = label,
-                provider = io.zer0.muse.workspace.MountProvider.SAF,
-                treeUri = uri.toString(),
-                capabilities = if (granted) {
-                    WorkspaceMount.DEFAULT_CAPABILITIES
-                } else {
-                    WorkspaceMount.READ_ONLY_CAPABILITIES
-                },
-                createdAt = System.currentTimeMillis(),
-            )
-            when (val r = workspaceManager.upsertMount(mount)) {
+            val id = nextMountId(label, workspaceManager.mounts().mapTo(mutableSetOf()) { it.id })
+            when (val r = workspaceManager.registerSafDirectory(uri, id, label)) {
                 is io.zer0.muse.workspace.WorkspaceMountStore.MountStoreResult.Success -> {
                     mounts = r.mounts
                     MuseToast.show(context.getString(R.string.workspace_mount_added, label))
@@ -519,6 +508,7 @@ fun WorkspaceScreen(
                                         val guessed = io.zer0.muse.workspace.WorkspaceFileSniffer.guessKind(entry.name)
                                         when {
                                             entry.relativePath.endsWith(".pdf", ignoreCase = true) -> docPreviewEntry = entry
+                                            OfficePreviewFormat.from(entry.name, "") != null -> openMediaPreview(entry)
                                             guessed == io.zer0.muse.workspace.WorkspaceFileKind.IMAGE ||
                                                 guessed == io.zer0.muse.workspace.WorkspaceFileKind.AUDIO ||
                                                 guessed == io.zer0.muse.workspace.WorkspaceFileKind.VIDEO ||
@@ -675,12 +665,27 @@ fun WorkspaceScreen(
     mediaEntry?.let { entry ->
         val info = mediaInfo
         val uriString = info?.uri?.toString()
+        val office = OfficePreviewFormat.from(entry.name, info?.mimeType.orEmpty())
+        val saveCopy: () -> Unit = { exportFile?.invoke(entry.relativePath, entry.name) }
         val clearMedia = {
             mediaEntry = null
             mediaInfo = null
             mediaShareUri = null
         }
         when {
+            office != null -> {
+                WorkspaceOfficePreview(
+                    fileName = entry.name,
+                    path = entry.relativePath,
+                    format = office,
+                    openSource = { info },
+                    onDismiss = clearMedia,
+                    onSaveCopy = saveCopy,
+                )
+            }
+            info?.kind == io.zer0.muse.workspace.WorkspaceFileKind.AUDIO && info.uri != null -> {
+                WorkspaceAudioPreview(entry.name, info.uri, clearMedia, saveCopy)
+            }
             info?.kind == io.zer0.muse.workspace.WorkspaceFileKind.IMAGE && uriString != null -> {
                 FullScreenMediaViewer(
                     images = listOf(uriString),
@@ -788,6 +793,16 @@ fun WorkspaceScreen(
                             menuEntry = null
                         },
                     )
+                    if (!entry.isDirectory && exportFile != null) {
+                        MenuActionRow(
+                            icon = MuseIcons.download,
+                            label = stringResource(R.string.workspace_export),
+                            onClick = {
+                                menuEntry = null
+                                exportFile(entry.relativePath, entry.name)
+                            },
+                        )
+                    }
                     MenuActionRow(
                         icon = MuseIcons.trash,
                         label = stringResource(R.string.common_delete),
@@ -812,8 +827,6 @@ fun WorkspaceScreen(
             title = stringResource(R.string.workspace_mount_remove),
             content = {
                 Text(
-                    // 移除挂载只删授权登记，不动磁盘原件。文案必须讲清这一点，否则用户
-                    // 会把它与"删除文件"混为一谈而不敢操作，或误以为原目录已被清掉。
                     text = stringResource(R.string.workspace_mount_remove_confirm, mount.label),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -967,7 +980,13 @@ fun WorkspaceScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (mount.isReadOnly) {
+                            if (mount.capabilities.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.workspace_mount_permission_lost),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else if (mount.isReadOnly) {
                                 Text(
                                     text = stringResource(R.string.workspace_mount_read_only),
                                     style = MaterialTheme.typography.labelSmall,

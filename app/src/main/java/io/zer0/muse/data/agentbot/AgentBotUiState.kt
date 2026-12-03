@@ -78,6 +78,10 @@ enum class AgentBotError {
     ATTACHMENT_LIMIT,
 
     HISTORY_LOAD_FAILED,
+    TASK_HISTORY_READ_FAILED,
+    TASK_OUTPUT_UNAVAILABLE,
+    CANDIDATE_UNAVAILABLE,
+    SELECTED_SKILL_UNAVAILABLE,
 }
 
 /**
@@ -123,7 +127,7 @@ class AgentBotUiState {
 
     data class ForegroundMcpApproval(
         val requestId: String,
-        val serverId: String,
+        val serverId: String?,
         val toolName: String,
         val purpose: String,
         val argumentsJson: String,
@@ -154,6 +158,7 @@ class AgentBotUiState {
         val reasoningDurationMs: Long? = null,
         val mood: String = "",
         val citationUrls: List<String> = emptyList(),
+        val modelId: String? = null,
     )
 
     enum class Role { USER, BOT }
@@ -230,6 +235,7 @@ class AgentBotUiState {
         val pendingSteerCount: Int = 0,
         val createdAt: Long = 0L,
         val updatedAt: Long = 0L,
+        val revision: Int = 0,
     )
 
     /** 任务行上可用的操作。 */
@@ -300,15 +306,22 @@ class AgentBotUiState {
         val verifiedChecks: List<String> = emptyList(),
         val sideEffects: List<String> = emptyList(),
         val candidateRefs: List<String> = emptyList(),
+        val originSessionId: String = "",
+        val history: List<TaskHistoryEntry> = emptyList(),
+        val outputRefs: List<String> = emptyList(),
+        val deviceWorkflowId: String = "",
     )
 
-    data class CandidatePreview(
+    internal data class CandidatePreview(
         val stagedId: String,
         val targetRef: String,
         val content: String,
         val verificationState: String,
         val taskRevision: Int,
         val truncated: Boolean,
+        val workspaceOutput: Boolean = false,
+        val generatedFileTitle: String? = null,
+        val generatedMedia: io.zer0.muse.data.media.ReviewedMediaBytes? = null,
     )
 
     data class TaskBoard(

@@ -612,10 +612,10 @@
     <string name="settings_screen_diagnostics">진단</string>
     <string name="settings_diagnostics_loading">수집 중…</string>
     <string name="settings_diagnostics_actions">내보내기</string>
-    <string name="settings_diagnostics_export_hint">내보내기에는 크기·개수·상태만 포함되며 메시지·경로·자격증명은 없습니다</string>
+    <string name="settings_diagnostics_export_hint">진단 정보에는 앱 버전, 실행 상태 및 성능 지표가 포함됩니다.</string>
     <string name="settings_diagnostics_copy_json">진단 JSON 복사</string>
     <string name="settings_diagnostics_copied">클립보드에 복사됨</string>
-    <string name="settings_diagnostics_export_file">캐시에 저장</string>
+    <string name="settings_diagnostics_export_file">진단 JSON 공유</string>
     <string name="settings_diagnostics_exported">앱 캐시 diagnostics.json에 저장됨</string>
     <string name="settings_diagnostics_export_failed">내보내기 실패</string>
     <string name="settings_diagnostics_refresh">다시 수집</string>

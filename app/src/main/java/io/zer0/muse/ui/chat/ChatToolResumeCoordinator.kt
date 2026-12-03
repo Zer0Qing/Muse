@@ -166,7 +166,13 @@ internal class ChatToolResumeCoordinator(
                                 )
                             } else {
                                 withContext(Dispatchers.IO) {
-                                    host.routeGuard.executeFromJson(pending.toolName, pending.arguments)
+                                    val pluginApproval = (recheck as? ToolApprovalState.Approved)?.pluginInstall
+                                    val context = pluginApproval?.let {
+                                        io.zer0.muse.tools.ToolExecutionContext(
+                                            scope = "chat", spaceId = "", sessionId = chatId, approvedPluginInstall = it,
+                                        )
+                                    }
+                                    host.routeGuard.executeFromJson(pending.toolName, pending.arguments, executionContext = context)
                                 }
                             }
                         }

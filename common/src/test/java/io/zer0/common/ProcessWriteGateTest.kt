@@ -17,7 +17,7 @@ class ProcessWriteGateTest {
     @After
     fun resetGate() {
         // 闸是进程级单例，测试失败也不能把 restoring 留在 true。
-        ProcessWriteGate.end()
+        ProcessWriteGate.resetForTest()
     }
 
     @Test
@@ -45,5 +45,14 @@ class ProcessWriteGateTest {
             ProcessWriteGate.end()
         }
         assertEquals(start + 3, ProcessWriteGate.generation)
+    }
+
+    @Test
+    fun `failed recovery lock cannot be reopened by end`() {
+        ProcessWriteGate.lockAfterFailedRecovery()
+        ProcessWriteGate.end()
+
+        assertTrue("恢复失败后本进程必须持续拒绝写入", ProcessWriteGate.restoring)
+        assertFalse("恢复失败锁不能被 end 误放行", ProcessWriteGate.begin())
     }
 }

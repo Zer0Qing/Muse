@@ -44,6 +44,7 @@ import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.knowledge.KnowledgeDocEntity
+import io.zer0.muse.data.prompttemplate.PromptTemplate
 import io.zer0.muse.ui.assistant.ModelSwitchSheet
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
@@ -58,7 +59,6 @@ import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.common.surface.MuseListItem
-import io.zer0.muse.ui.speech.SpeechInput
 import io.zer0.muse.ui.taskcard.AgentPlan
 import io.zer0.muse.ui.taskcard.AgentPlanStepStatus
 import io.zer0.muse.ui.theme.MuseDateFormats
@@ -68,6 +68,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val TEMPLATE_VARIABLE = Regex("\\{\\{[^}]{1,40}\\}\\}")
+private val WHITESPACE = Regex("\\s+")
 
 /** v1.25: 委托给助手 Sheet 的两种触发模式。 */
 internal sealed class DelegateSheetMode {
@@ -83,6 +86,7 @@ internal class ChatSheetState {
     var showModelSheet by androidx.compose.runtime.mutableStateOf(false)
     var showKnowledgeSheet by androidx.compose.runtime.mutableStateOf(false)
     var showPromptTemplateSheet by androidx.compose.runtime.mutableStateOf(false)
+    var selectedTemplate by mutableStateOf<ChatTemplateSelection?>(null)
     var showSessionSheet by androidx.compose.runtime.mutableStateOf(false)
     var showAssistantSwitchSheet by androidx.compose.runtime.mutableStateOf(false)
     var showDelegateSheet by androidx.compose.runtime.mutableStateOf<DelegateSheetMode?>(null)
@@ -93,6 +97,12 @@ internal class ChatSheetState {
     var asrTipDialogShown by androidx.compose.runtime.mutableStateOf(false)
 }
 
+internal data class ChatTemplateSelection(
+    val template: PromptTemplate,
+    val sessionId: String?,
+    val isAgentMode: Boolean,
+)
+
 /**
  * B2-03: ChatScreen 的 sheet/弹窗宿主。状态由 [ChatSheetState] 持有,
  * ChatScreen 只负责触发,展示逻辑全部下沉到这里。
@@ -102,7 +112,7 @@ internal fun ChatSheetHost(
     sheetState: ChatSheetState,
     viewModel: ChatViewModel,
     knowledgeDocs: List<io.zer0.muse.data.knowledge.KnowledgeDocEntity>,
-    speechLauncher: androidx.activity.result.ActivityResultLauncher<android.content.Intent>,
+    onLaunchSystemSpeech: () -> Unit,
     ioScope: kotlinx.coroutines.CoroutineScope,
     onOpenPromptTemplateManager: () -> Unit,
 ) {
@@ -161,7 +171,10 @@ internal fun ChatSheetHost(
                         ) { template ->
                             Surface(
                                 onClick = {
-                                    viewModel.insertPromptTemplate(template)
+                                    val current = viewModel.snapshot
+                                    sheetState.selectedTemplate = ChatTemplateSelection(
+                                        template, effectiveChatSessionId(current), current.isAgentMode,
+                                    )
                                     sheetState.showPromptTemplateSheet = false
                                 },
                                 color = MaterialTheme.colorScheme.surface,
@@ -200,6 +213,23 @@ internal fun ChatSheetHost(
             )
         }
     }
+    sheetState.selectedTemplate?.let { selection ->
+        if (selection.isAgentMode == uiState.isAgentMode && selection.sessionId == effectiveChatSessionId(uiState)) {
+            PromptTemplateDraftDialog(
+                template = selection.template,
+                currentInput = uiState.input,
+                onApply = { content, replaceInput ->
+                    sheetState.selectedTemplate = null
+                    if (!viewModel.applyChatDraft(content, selection.sessionId, selection.isAgentMode, replaceInput)) {
+                        MuseToast.show(context.getString(R.string.prompt_template_draft_changed))
+                    }
+                },
+                onDismiss = { sheetState.selectedTemplate = null },
+            )
+        } else {
+            androidx.compose.runtime.LaunchedEffect(selection) { sheetState.selectedTemplate = null }
+        }
+    }
     // v1.94: 工具调用历史 sheet(InputBar 动态胶囊点击展开)
     // v1.97: 合并展示任务待办 + 工具调用历史,可滑动查看
     if (sheetState.showToolCallSheet) {
@@ -233,12 +263,7 @@ internal fun ChatSheetHost(
             confirmText = stringResource(R.string.chat_asr_tip_confirm),
             onConfirm = {
                 sheetState.asrTipDialogShown = false
-                resultOf {
-                    speechLauncher.launch(SpeechInput.createIntent(context.getString(R.string.speech_speak_prompt)))
-                }.onError { msg, _ ->
-                    // v1.98: 移除弹窗提示,静默处理
-                    Logger.w("ChatScreen", "启动语音识别失败: $msg")
-                }
+                onLaunchSystemSpeech()
             },
             onDismiss = { sheetState.asrTipDialogShown = false },
         )
@@ -486,8 +511,8 @@ internal fun ChatSheetHost(
                                         // 未替换的 {{char}} / {{user_name}} 会原样漏到界面上。
                                         // 委托列表只是让人认人,没必要渲染变量 —— 直接剥掉占位符。
                                         val desc = assistant.systemPrompt
-                                            .replace(Regex("\\{\\{[^}]{1,40}\\}\\}"), " ")
-                                            .replace(Regex("\\s+"), " ")
+                                            .replace(TEMPLATE_VARIABLE, " ")
+                                            .replace(WHITESPACE, " ")
                                             .trim()
                                             .take(60)
                                         if (desc.isNotBlank()) {
@@ -730,6 +755,18 @@ internal fun ChatSheetHost(
     io.zer0.muse.ui.artifact.ArtifactOpenHost(
         artifact = uiState.selectedArtifact,
         onDismiss = { viewModel.dismissArtifactViewer() },
+        onOpenChecklistSource = { sessionId, messageId ->
+            if (effectiveChatSessionId(viewModel.snapshot) == sessionId) {
+                viewModel.dismissArtifactViewer()
+                viewModel.setTargetMessage(messageId, query = null)
+            }
+        },
+        onUseChecklistDraft = { markdown ->
+            val artifact = uiState.selectedArtifact
+            if (artifact != null && viewModel.applyChatDraft(markdown, artifact.sessionId, uiState.isAgentMode, replaceInput = null)) {
+                viewModel.dismissArtifactViewer()
+            }
+        },
     )
 }
 

@@ -5,15 +5,18 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
 import android.os.BatteryManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.room.withTransaction
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
@@ -21,17 +24,28 @@ import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.quicknote.QuickNoteDao
 import io.zer0.muse.data.quicknote.QuickNoteEntity
 import io.zer0.muse.data.schedule.AutomationConfig
-import io.zer0.muse.data.schedule.AutomationConfig.toAction
-import io.zer0.muse.data.schedule.AutomationConfig.toCondition
+import io.zer0.muse.data.schedule.AutomationConfig.batteryChangeThreshold
 import io.zer0.muse.data.schedule.AutomationConfig.toIdsList
+import io.zer0.muse.data.schedule.SCHEDULED_TASK_IN_PROGRESS
 import io.zer0.muse.data.schedule.ScheduledTaskDao
 import io.zer0.muse.data.schedule.ScheduledTaskEntity
 import io.zer0.muse.data.schedule.ScheduledTaskExecutionEntity
+import io.zer0.muse.data.schedule.ScheduledTaskAction
+import io.zer0.muse.data.schedule.decodeActionForExecution
+import io.zer0.muse.data.schedule.parseScheduledToolParameters
 import io.zer0.muse.data.session.SessionRepository
+import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.notification.MuseNotificationTarget
 import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.tools.ToolRiskLevel
+import io.zer0.muse.tools.ToolApprovalState
+import io.zer0.muse.tools.ToolApprovalPolicy
+import io.zer0.muse.tools.ToolConfigStore
+import io.zer0.muse.tools.ToolExecutionContext
+import io.zer0.muse.tools.ToolPermissionResolver
+import io.zer0.muse.tools.ToolSchemaRules
+import io.zer0.muse.tools.SessionPermissionMode
 import io.zer0.muse.ui.chat.PendingMessage
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
@@ -42,7 +56,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -75,13 +89,20 @@ class ScheduledTaskRunner(
     private val sessionRepository: SessionRepository,
     private val assistantRepository: AssistantRepository,
     private val context: Context,
+    private val database: MuseDb,
     private val appScope: CoroutineScope,
     private val pendingMessageManager: io.zer0.muse.data.schedule.PendingMessageManager? = null,
     private val toolRegistry: ToolRegistry? = null,
     // v1.0.17: 改用 Room DAO(替代 QuickNoteStore JSON 存储)
     private val quickNoteDao: QuickNoteDao? = null,
+    private val toolConfigStore: ToolConfigStore? = null,
 ) {
     private var job: Job? = null
+    private val notices = ScheduledNoticeDelivery(database.scheduledTaskExecutionDao(), ::readScheduleWorkEnabled, ::postScheduledNotice)
+
+    private data class PreparedModelReply(val assistantId: String, val text: String)
+
+    private data class ScheduledToolResult(val assistantId: String, val text: String)
 
     @Volatile
     private var scheduleWorkEnabledCache: Boolean? = null
@@ -132,6 +153,22 @@ class ScheduledTaskRunner(
             val period = fixedPeriodMillis(interval) ?: return 0L
             return now + period
         }
+
+        internal fun previewUpcomingRuns(interval: String, cronExpr: String, onceAt: Long, now: Long): List<Long> {
+            if (interval == "once") return listOfNotNull(onceAt.takeIf { it > now && !isPlaceholderNextRun(it) })
+            return buildList {
+                var after = now
+                repeat(3) {
+                    val next = computeNextRun(interval, cronExpr, after)
+                    if (next <= after || isPlaceholderNextRun(next)) return@buildList
+                    add(next)
+                    after = next
+                }
+            }
+        }
+
+        internal fun matchesScheduledHours(hour: Int, start: Int, end: Int): Boolean =
+            if (start <= end) hour in start..end else hour >= start || hour <= end
 
         /**
          * 固定周期 interval 的周期长度(毫秒);cron / once / 未知 interval 返回 null。
@@ -346,7 +383,7 @@ class ScheduledTaskRunner(
          * 领取(CAS)时把 next_run_at 临时推到该值以摘除"到期"身份,执行期间任何到期扫描/
          * 再领取都不命中;执行结束 [executeTask] 会用真实的下次执行时间覆盖它。
          */
-        private const val CLAIM_NEXT_RUN_SENTINEL = Long.MAX_VALUE
+        private const val CLAIM_NEXT_RUN_SENTINEL = SCHEDULED_TASK_IN_PROGRESS
 
         /** 领取中的哨兵判定：只有这个值代表"另一个执行者正在跑"。 */
         private fun isClaimSentinel(nextRunAt: Long): Boolean = nextRunAt == CLAIM_NEXT_RUN_SENTINEL
@@ -411,7 +448,10 @@ class ScheduledTaskRunner(
         val settings = resultOf {
             org.koin.core.context.GlobalContext.get().get<io.zer0.muse.data.SettingsRepository>()
         }.getOrNull() ?: return
-        resultOf { settings.scheduleWorkEnabledFlow.collect { enabled -> scheduleWorkEnabledCache = enabled } }
+        settings.scheduleWorkEnabledFlow.collect { enabled ->
+            scheduleWorkEnabledCache = enabled
+            if (enabled) drainNotices()
+        }
     }
 
     /**
@@ -449,6 +489,7 @@ class ScheduledTaskRunner(
                 Logger.i(TAG, "备份恢复进行中,跳过定时任务巡检")
                 return
             }
+            drainNotices()
             val now = System.currentTimeMillis()
             // B-26: 哨兵看门狗 — 先回收领取后事务失败、卡死在哨兵值(CLAIM_NEXT_RUN_SENTINEL)
             // 的任务,把超时未释放的 next_run_at 重置为 now,让本轮 getDueTasks 将其重新纳入到期执行。
@@ -464,7 +505,7 @@ class ScheduledTaskRunner(
             }
             val dueTasks = dao.getDueTasks(now)
             dueTasks.forEach { task ->
-                resultOf { executeTask(task) }
+                resultOf { executeTask(task, requireDue = true) }
                     .onError { msg, t -> Logger.w(TAG, "Task ${task.id} execute error: ${t?.message ?: msg}") }
             }
             // Phase 3 3E: 检查并发送定时消息
@@ -488,7 +529,10 @@ class ScheduledTaskRunner(
     private suspend fun isScheduleWorkEnabled(): Boolean {
         // 进程内已有快照就直接用（由 [observeScheduleWorkEnabled] 维护）。
         // Worker 拉起、collector 还没跑起来时才会走到下面的实时读取。
-        scheduleWorkEnabledCache?.let { return it }
+        return scheduleWorkEnabledCache ?: readScheduleWorkEnabled()
+    }
+
+    private suspend fun readScheduleWorkEnabled(): Boolean {
         val settings = resultOf {
             org.koin.core.context.GlobalContext.get().get<io.zer0.muse.data.SettingsRepository>()
         }.getOrNull()
@@ -498,6 +542,12 @@ class ScheduledTaskRunner(
                 resultOf { it.scheduleWorkEnabledFlow.first() }.getOrNull()
             },
         )
+    }
+
+    private suspend fun drainNotices() {
+        resultOf { notices.drain() }.onError { _, error ->
+            Logger.w(TAG, "Could not update scheduled delivery queue: " + error?.javaClass?.simpleName)
+        }
     }
 
     /**
@@ -554,14 +604,15 @@ class ScheduledTaskRunner(
      *
      * 任何环节失败都记录一条 failed execution,不抛异常。
      */
-    suspend fun executeTask(task: ScheduledTaskEntity, chainDepth: Int = 0) {
+    suspend fun executeTask(task: ScheduledTaskEntity, chainDepth: Int = 0, requireDue: Boolean = false): ScheduledTaskExecutionEntity? {
         // v1.0.17: 链式任务深度限制,防止无限递归
         if (chainDepth >= MAX_CHAIN_DEPTH) {
             Logger.w(TAG, "Chain depth limit reached ($MAX_CHAIN_DEPTH), skip task ${task.id}")
-            return
+            return null
         }
-        if (restoreBlocksScheduledWrites(task.id, "任务执行")) return
+        if (restoreBlocksScheduledWrites(task.id, "任务执行")) return null
 
+        val restoreGeneration = ProcessWriteGate.generation
         val now = System.currentTimeMillis()
         // B-12: 抢占式领取 — 执行动作前先做原子 CAS,防止轮询(tickOnce)与 Worker(tickOnceForWorker)
         // 并发执行同一到期任务导致重复 AI 调用 / 重复通知。CAS 期望值用 DB 当前 next_run_at(而非调用方
@@ -578,19 +629,20 @@ class ScheduledTaskRunner(
         // 任务已在执行前被删除,无法领取,跳过(同时避免对已删除任务写执行记录)
         if (current == null) {
             Logger.w(TAG, "Task ${task.id} not found, skip")
-            return
+            return null
         }
+        if (requireDue && (!current.enabled || current.nextRunAt > now || !isScheduleWorkEnabled())) return null
         // B-12(ABA 防御):若当前 next_run_at 已是领取哨兵,说明另一执行者正在执行本任务
         // (已领取且尚未重置),此时绝不能再按哨兵值 CAS(会命中而重复执行),直接跳过。
         // 哨兵值不会由正常调度产生(computeNextRun 上限为周级/退避;cron 无匹配走
         // CronExpression.NO_MATCH = MAX-1,与领取哨兵 MAX 区分,见 C-06),唯一来源就是领取动作。
         if (isClaimSentinel(current.nextRunAt)) {
             Logger.w(TAG, "Task ${task.id} is currently being executed by another executer, skip")
-            return
+            return null
         }
 
         val claimedRows = try {
-            dao.claimTask(task.id, current.nextRunAt, now, CLAIM_NEXT_RUN_SENTINEL)
+            dao.claimCurrentTask(current, now)
         } catch (e: Exception) {
             if (e is kotlin.coroutines.cancellation.CancellationException) throw e
             Logger.w(TAG, "Task ${task.id} claim failed: ${e.message}")
@@ -598,34 +650,63 @@ class ScheduledTaskRunner(
         }
         if (!claimTaskSucceeded(claimedRows)) {
             Logger.w(TAG, "Task ${task.id} already claimed by another executer, skip")
-            return
+            return null
         }
         // 恢复可能在 CAS 领取后开始。此时不再调用模型/工具，避免把结果写进待替换数据集；
         // 领取哨兵由 watchdog 或恢复后的下一轮调度重新接管。
         if (io.zer0.common.ProcessWriteGate.restoring ||
             restoreBlocksScheduledWrites(task.id, "任务动作")
         ) {
-            return
+            return null
         }
 
         var status = "success"
         var replySummary = ""
         var errorMessage = ""
+        var modelReply: PreparedModelReply? = null
+        var toolResult: ScheduledToolResult? = null
+        var quickNote: QuickNoteEntity? = null
+        var noticeTitle: String? = null
+        var batterySample: Int? = null
 
         try {
             // 1. 条件评估
-            val condition = task.conditionJson.toCondition()
-            if (!evaluateCondition(task, condition)) {
+            val condition = if (current.conditionJson.isBlank()) {
+                AutomationConfig.Condition()
+            } else {
+                resultOf { AppJson.decodeFromString(AutomationConfig.Condition.serializer(), current.conditionJson) }
+                    .getOrNull() ?: error(context.getString(R.string.schedule_condition_invalid))
+            }
+            val skippedReason = if (condition.type == AutomationConfig.Condition.BATTERY_CHANGE) {
+                if (current.interval == "once") error(context.getString(R.string.schedule_condition_battery_recurring))
+                val threshold = condition.batteryChangeThreshold()
+                    ?: error(context.getString(R.string.schedule_condition_invalid))
+                val level = readBatteryLevel()
+                val baseline = database.scheduledTaskExecutionDao().latestBatteryBaseline(task.id)
+                when {
+                    baseline == null -> {
+                        batterySample = level
+                        context.getString(R.string.schedule_condition_battery_baseline, level)
+                    }
+                    kotlin.math.abs(level - baseline) < threshold ->
+                        context.getString(R.string.schedule_condition_battery_unchanged, baseline, level)
+                    else -> {
+                        batterySample = level
+                        null
+                    }
+                }
+            } else if (!evaluateCondition(current, condition)) {
+                context.getString(R.string.schedule_condition_not_met)
+            } else {
+                null
+            }
+            if (skippedReason != null) {
                 status = "skipped"
-                replySummary = context.getString(R.string.schedule_condition_not_met)
+                replySummary = skippedReason
                 // 条件不满足仍推进 schedule,避免任务卡死
             } else {
                 // 2. 执行动作
-                if (restoreBlocksScheduledWrites(task.id, "任务动作")) return
-                val action = AutomationConfig.Action(
-                    type = task.actionType,
-                    config = task.actionConfigJson.toAction().config,
-                )
+                if (restoreBlocksScheduledWrites(task.id, "任务动作")) return null
                 val output = if (task.id.startsWith("routine:")) {
                     val routineEngine = resultOf {
                         org.koin.core.context.GlobalContext.get().get<io.zer0.muse.data.agentbot.AgentRoutineEngine>()
@@ -633,16 +714,29 @@ class ScheduledTaskRunner(
                     val routineId = task.id.removePrefix("routine:")
                     val queued = routineEngine.runScheduled(
                         routineId = routineId,
-                        originSessionId = task.dedicatedSessionId,
+                        originSessionId = current.dedicatedSessionId,
                         scheduledAt = current.nextRunAt,
                     )
                     "惯例已进入 Agent 任务队列：${queued.taskId}"
-                } else {
-                    executeAction(task, action)
+                } else when (val action = current.decodeActionForExecution()) {
+                    is ScheduledTaskAction.Notification -> {
+                        noticeTitle = action.title
+                        action.message
+                    }
+                    is ScheduledTaskAction.QuickNote -> {
+                        val note = prepareQuickNote(action, now)
+                        quickNote = note
+                        context.getString(R.string.tool_quick_note_added, note.id, note.title)
+                    }
+                    is ScheduledTaskAction.ToolCall -> executeCallTool(current, action, restoreGeneration).also { toolResult = it }.text
+                    ScheduledTaskAction.ModelPrompt -> {
+                        val generated = generateAiReply(current, restoreGeneration)
+                        modelReply = generated
+                        noticeTitle = current.name.ifBlank { context.getString(R.string.schedule_default_session_name) }
+                        generated.text
+                    }
                 }
                 replySummary = output.take(EXECUTION_DETAIL_MAX_LEN)
-                // 3. 触发链式任务
-                triggerChainTasks(task, chainDepth)
             }
         } catch (e: Exception) {
             if (e is kotlin.coroutines.cancellation.CancellationException) throw e
@@ -659,11 +753,15 @@ class ScheduledTaskRunner(
             status = status,
             replySummary = replySummary,
             errorMessage = errorMessage,
+            noticeTitle = noticeTitle,
+            noticeDueAt = if (noticeTitle != null) System.currentTimeMillis() else 0L,
+            // Keep the previous baseline on failure so retry can still see the same change.
+            batteryBaseline = batterySample.takeUnless { status == "failed" },
         )
         // v1.0.17: 重试策略 — 失败时按指数退避重试,成功/达上限时重置 retryCount
         val isFailed = status == "failed"
-        val willRetry = isFailed && task.retryCount < task.maxRetries
-        val newRetryCount = if (willRetry) task.retryCount + 1 else 0
+        val willRetry = isFailed && current.retryCount < current.maxRetries
+        val newRetryCount = if (willRetry) current.retryCount + 1 else 0
         // 错过的轮次补偿(锚点 = 领取前 DB 里的 next_run_at,即本应该跑的那个计划时刻)。
         // 重试走退避、不参与锚定推进,也不记 missed —— 失败已经有一条 failed 记录。
         val advance = if (willRetry) {
@@ -671,7 +769,7 @@ class ScheduledTaskRunner(
             val backoff = minOf(newRetryCount.toLong() * RETRY_BACKOFF_STEP_MS, RETRY_BACKOFF_MAX_MS)
             ScheduleAdvance(now + backoff, 0)
         } else {
-            computeNextRunAnchored(task.interval, task.cronExpr, current.nextRunAt, now)
+            computeNextRunAnchored(current.interval, current.cronExpr, current.nextRunAt, now)
         }
         // 只对启用中的任务记 missed:禁用任务的手动执行不算「漏跑」,那只是用户关掉了调度。
         val missedExecutions = if (advance.missedCount > 0 && current.enabled) {
@@ -679,19 +777,39 @@ class ScheduledTaskRunner(
         } else {
             emptyList()
         }
-        if (restoreBlocksScheduledWrites(task.id, "任务执行记录")) return
-        resultOf {
-            // 执行记录 + missed 记录 + 推进 next_run_at 在同一个事务内落库:
-            // 要么都在,要么都不在,不会出现「记了 missed 但调度没推进」导致下轮重复计数。
-            dao.recordExecutionAndScheduleNext(
-                execution = execution,
-                taskId = task.id,
-                nextRunAt = advance.nextRunAt,
-                lastRunAt = now,
-                retryCount = newRetryCount,
-                missedExecutions = missedExecutions,
-            )
-        }.onError { msg, t -> Logger.w(TAG, "Record execution+scheduleNext failed: ${t?.message ?: msg}") }
+        if (restoreBlocksScheduledWrites(task.id, "任务执行记录")) return null
+        val committed = resultOf {
+            // A crash can retry the claim before this commit. After it, only the notice remains pending.
+            database.withTransaction {
+                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == restoreGeneration)
+                val claimed = dao.getById(task.id)
+                val claimTime = if (task.id.startsWith("routine:")) current.nextRunAt else now
+                if (claimed == null || !isClaimSentinel(claimed.nextRunAt) || claimed.lastRunAt != claimTime) {
+                    return@withTransaction null
+                }
+                val sessionId = modelReply?.let { persistAiReply(claimed, it, now) }
+                val record = execution.copy(
+                    resultAssistantId = modelReply?.assistantId ?: toolResult?.assistantId ?: current.assistantId,
+                    resultSessionId = sessionId.orEmpty(),
+                )
+                if (status == "success") quickNote?.let { requireNotNull(quickNoteDao).upsert(it) }
+                dao.recordExecutionAndScheduleNext(
+                    execution = record,
+                    taskId = task.id,
+                    nextRunAt = advance.nextRunAt,
+                    lastRunAt = now,
+                    retryCount = newRetryCount,
+                    missedExecutions = missedExecutions,
+                )
+                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == restoreGeneration)
+                record
+            }
+        }.onError { _, error ->
+            Logger.w(TAG, "Could not commit scheduled run: " + error?.javaClass?.simpleName)
+        }.getOrNull() ?: return null
+        if (noticeTitle != null) drainNotices()
+        if (status == "success") triggerChainTasks(current, chainDepth)
+        return committed
     }
 
     /**
@@ -721,37 +839,38 @@ class ScheduledTaskRunner(
      * v1.0.17: 改为 suspend 以适配 Room DAO 的 suspend 查询(quick_note_exists 条件)。
      */
     private suspend fun evaluateCondition(task: ScheduledTaskEntity, condition: AutomationConfig.Condition): Boolean {
+        fun configText(key: String): String? = (condition.config[key] as? JsonPrimitive)?.content
         return when (condition.type) {
             AutomationConfig.Condition.ALWAYS -> true
             AutomationConfig.Condition.NETWORK_AVAILABLE -> isNetworkAvailable()
             AutomationConfig.Condition.TIME_RANGE -> {
-                val cfg = condition.config
-                val start = cfg["startHour"]?.toString()?.trim('"')?.toIntOrNull() ?: 0
-                val end = cfg["endHour"]?.toString()?.trim('"')?.toIntOrNull() ?: 23
+                val start = conditionInteger(condition, "startHour", 0, 0..23)
+                val end = conditionInteger(condition, "endHour", 23, 0..23)
                 val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-                hour in start..end
+                matchesScheduledHours(hour, start, end)
             }
             AutomationConfig.Condition.QUICK_NOTE_EXISTS -> {
-                val cfg = condition.config
-                val tag = cfg["tag"]?.toString()?.trim('"')
-                val keyword = cfg["keyword"]?.toString()?.trim('"')
-                val dao = quickNoteDao ?: return false
+                val tag = configText("tag")
+                val keyword = configText("keyword")
+                val dao = quickNoteDao ?: error(context.getString(R.string.schedule_condition_data_unavailable))
                 // DAO search 已排除 deleted=1,keyword/tag 为 null 时不过滤
                 dao.search(keyword, tag, limit = 1).isNotEmpty()
             }
             AutomationConfig.Condition.CONTAINS -> {
-                val cfg = condition.config
-                val keyword = cfg["keyword"]?.toString()?.trim('"') ?: ""
+                val keyword = configText("keyword").orEmpty()
                 keyword.isNotBlank() && task.prompt.contains(keyword, ignoreCase = true)
             }
             AutomationConfig.Condition.BATTERY_LEVEL -> {
-                val minLevel = condition.config["minLevel"]?.toString()?.toIntOrNull() ?: 20
-                val bm = context.getSystemService(BatteryManager::class.java)
-                val level = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
-                level >= minLevel
+                val minLevel = conditionInteger(condition, "minLevel", 20, 0..100)
+                readBatteryLevel() >= minLevel
             }
             AutomationConfig.Condition.CHARGING -> {
-                val mustCharging = condition.config["mustCharging"]?.toString()?.toBoolean() ?: true
+                val mustCharging = if ("mustCharging" in condition.config) {
+                    configText("mustCharging")?.toBooleanStrictOrNull()
+                        ?: error(context.getString(R.string.schedule_condition_invalid))
+                } else {
+                    true
+                }
                 if (mustCharging) {
                     val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
                     // 传 null 接收器只是查询系统粘性广播的当前值，没有任何第三方发送者参与，
@@ -763,29 +882,37 @@ class ScheduledTaskRunner(
                         ContextCompat.RECEIVER_NOT_EXPORTED,
                     )
                     val status = batteryStatus?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                        ?.takeIf { it > BatteryManager.BATTERY_STATUS_UNKNOWN }
+                        ?: error(context.getString(R.string.schedule_condition_data_unavailable))
                     status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
                 } else {
                     true
                 }
             }
-            else -> true
+            else -> error(context.getString(R.string.schedule_condition_invalid))
         }
     }
+
+    private fun conditionInteger(
+        condition: AutomationConfig.Condition,
+        key: String,
+        default: Int,
+        range: IntRange,
+    ): Int {
+        if (key !in condition.config) return default
+        return (condition.config[key] as? JsonPrimitive)?.content?.toIntOrNull()?.takeIf { it in range }
+            ?: error(context.getString(R.string.schedule_condition_invalid))
+    }
+
+    private fun readBatteryLevel(): Int =
+        context.getSystemService(BatteryManager::class.java)
+            ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            ?.takeIf { it in 0..100 } ?: error(context.getString(R.string.schedule_condition_data_unavailable))
 
     /**
      * v1.137: 按动作类型执行具体动作,返回结果摘要。
      */
-    private suspend fun executeAction(task: ScheduledTaskEntity, action: AutomationConfig.Action): String {
-        return when (action.type) {
-            AutomationConfig.Action.AI_PROMPT -> executeAiPrompt(task)
-            AutomationConfig.Action.CREATE_QUICK_NOTE -> executeCreateQuickNote(action)
-            AutomationConfig.Action.CALL_TOOL -> executeCallTool(task, action)
-            AutomationConfig.Action.NOTIFY -> executeNotify(task, action)
-            else -> executeAiPrompt(task)
-        }
-    }
-
-    private suspend fun executeAiPrompt(task: ScheduledTaskEntity): String {
+    private suspend fun generateAiReply(task: ScheduledTaskEntity, restoreGeneration: Long): PreparedModelReply {
         val assistant = resolveAssistant(task.assistantId)
         val messages = buildMessages(assistant, task.prompt).toMutableList()
         // v2.6.8（用户反馈）: 定时任务此前完全拿不到工具。
@@ -799,6 +926,7 @@ class ScheduledTaskRunner(
         //  - 最多 MAX_TOOL_ROUNDS 轮，避免无限循环
         //  - 每轮把 tool 结果回灌为 tool 消息，再要一次回复
         val toolDefs = resolveScheduledToolDefinitions(assistant)
+        val offeredTools = toolDefs.mapTo(mutableSetOf()) { it.name }
         var toolRounds = 0
         var completion: io.zer0.ai.core.ChatCompletion? = null
         while (toolRounds <= MAX_TOOL_ROUNDS) {
@@ -828,7 +956,11 @@ class ScheduledTaskRunner(
                 ),
             )
             calls.forEach { call ->
-                val output = executeScheduledTool(call)
+                val output = if (call.name in offeredTools) {
+                    executeScheduledTool(task, assistant, call, restoreGeneration)
+                } else {
+                    "[失败] 工具未在本次定时任务中开放: ${call.name}"
+                }
                 messages.add(
                     UIMessage(
                         role = MessageRole.TOOL,
@@ -843,34 +975,29 @@ class ScheduledTaskRunner(
             ?: error(context.getString(R.string.schedule_err_ai_timeout, LLM_TIMEOUT_MS / 1000))
         // 剥离 <think> / <mood> / <reflection> 等内部标签，避免污染定时任务回复与通知文案
         val reply = io.zer0.muse.transformer.InternalMarkupSanitizer.stripForDisplay(finalCompletion.text)
-        if (restoreBlocksScheduledWrites(task.id, "定时会话")) return ""
-        val now = System.currentTimeMillis()
-        val sessionId = if (task.dedicatedSessionId.isNotBlank()) {
-            task.dedicatedSessionId
+        return PreparedModelReply(assistant.id, reply)
+    }
+
+    private suspend fun persistAiReply(task: ScheduledTaskEntity, reply: PreparedModelReply, now: Long): String {
+        val existing = task.dedicatedSessionId.takeIf(String::isNotBlank)?.let { sessionRepository.getSessionById(it) }
+        val sessionId = if (existing != null && existing.deletedAt == null) {
+            existing.id
         } else {
-            val newSessionId = sessionRepository.createSession(assistant.id)
+            val newSessionId = sessionRepository.createSession(reply.assistantId)
             sessionRepository.renameSession(
                 newSessionId,
                 task.name.ifBlank { context.getString(R.string.schedule_default_session_name) },
             )
-            resultOf { dao.updateDedicatedSessionId(task.id, newSessionId) }
-                .onError { msg, t -> Logger.w(TAG, "updateDedicatedSessionId failed: ${t?.message ?: msg}") }
+            dao.updateDedicatedSessionId(task.id, newSessionId)
             newSessionId
         }
-        sessionRepository.appendMessage(
+        val committed = sessionRepository.appendMessagePair(
             sessionId = sessionId,
-            message = UIMessage(role = MessageRole.USER, content = task.prompt, createdAt = now),
+            user = UIMessage(role = MessageRole.USER, content = task.prompt, createdAt = now),
+            assistant = UIMessage(role = MessageRole.ASSISTANT, content = reply.text, createdAt = System.currentTimeMillis()),
         )
-        sessionRepository.appendMessage(
-            sessionId = sessionId,
-            message = UIMessage(role = MessageRole.ASSISTANT, content = reply, createdAt = System.currentTimeMillis()),
-        )
-        showNotification(
-            task.name,
-            reply,
-            MuseNotificationTarget.ScheduledTask(task.id),
-        )
-        return reply
+        check(committed) { context.getString(R.string.schedule_result_save_failed) }
+        return sessionId
     }
 
     /**
@@ -880,122 +1007,81 @@ class ScheduledTaskRunner(
      * 即使助手配置里勾了也不发——这是与主对话有意为之的差异。
      * 工具可用性还受助手自身的 toolIdsJson 白名单约束。
      */
-    private fun resolveScheduledToolDefinitions(assistant: AssistantEntity): List<ToolDefinition> {
+    private suspend fun resolveScheduledToolDefinitions(assistant: AssistantEntity): List<ToolDefinition> {
         val registry = toolRegistry ?: return emptyList()
-        return try {
-            val enabledIds = if (assistant.toolIdsJson.isBlank() || assistant.toolIdsJson == "[]") {
-                null
-            } else {
-                AppJson.decodeFromString<List<String>>(assistant.toolIdsJson)
+        if (!assistant.enabled) return emptyList()
+        return resultOf {
+            val disabled = toolConfigStore?.policiesFlow?.first()?.filterValues {
+                it == ToolApprovalPolicy.ALWAYS_DENY || it == ToolApprovalPolicy.ASK_EVERY_TIME
+            }?.keys.orEmpty()
+            val criteria = ToolSchemaRules.criteriaFor(assistant, disabled)
+            ToolSchemaRules.selectLocalTools(registry.listToolsAsToolDefinitions(), criteria).filter {
+                registry.getToolRiskLevel(it.name) != ToolRiskLevel.HIGH &&
+                    ToolPermissionResolver.riskLevelFor(it.name) != ToolRiskLevel.HIGH
             }
-            registry.listToolsAsToolDefinitions(enabledIds)
-                .filter { def ->
-                    val risk = runCatching {
-                        io.zer0.muse.tools.ToolPermissionResolver.riskLevelFor(def.name)
-                    }.getOrDefault(io.zer0.muse.tools.ToolRiskLevel.NORMAL)
-                    risk != io.zer0.muse.tools.ToolRiskLevel.HIGH
-                }
-        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Logger.w(TAG, "装配定时任务工具失败，本轮不提供工具: ${t.message}")
-            emptyList()
-        }
+        }.onError { _, error -> Logger.w(TAG, "无法装配定时任务工具", error) }.getOrNull().orEmpty()
     }
 
-    /** v2.6.8: 执行单个工具调用，返回回填给模型的文本。 */
-    private suspend fun executeScheduledTool(call: io.zer0.ai.core.ToolCall): String {
-        val registry = toolRegistry ?: return "[工具不可用] ToolRegistry 未初始化"
-        val risk = runCatching {
-            io.zer0.muse.tools.ToolPermissionResolver.riskLevelFor(call.name)
-        }.getOrDefault(io.zer0.muse.tools.ToolRiskLevel.HIGH)
-        if (risk == io.zer0.muse.tools.ToolRiskLevel.HIGH) {
-            Logger.w(TAG, "定时任务跳过 HIGH 风险工具: ${call.name}")
-            return "[跳过] ${call.name} 属于高风险工具，定时任务后台执行不授权"
-        }
-        return try {
-            // ToolCall.arguments 是 JSON 文本，ToolRegistry.execute 需要 Map<String, String>
-            val argsJson = AppJson.parseToJsonElement(call.arguments) as? kotlinx.serialization.json.JsonObject
-            val argsMap: Map<String, String> = argsJson
-                ?.mapValues { (_, v) ->
-                    (v as? kotlinx.serialization.json.JsonPrimitive)?.content ?: v.toString()
-                }
-                .orEmpty()
-            val outcome = registry.execute(call.name, argsMap)
-            if (outcome.isError) {
-                "[失败] ${call.name}: ${outcome.content}"
-            } else {
-                outcome.content
-            }
-        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Logger.w(TAG, "定时任务工具 ${call.name} 执行异常: ${t.message}")
-            "[异常] ${call.name}: ${t.message ?: t::class.simpleName}"
-        }
-    }
+    private suspend fun executeScheduledTool(
+        task: ScheduledTaskEntity,
+        assistant: AssistantEntity,
+        call: io.zer0.ai.core.ToolCall,
+        generation: Long,
+    ): String = resultOf {
+        val parameters = parseScheduledToolParameters(call.arguments)
+        runScheduledTool(task, assistant, ScheduledTaskAction.ToolCall(call.name, parameters), generation)
+    }.onError { _, error -> Logger.w(TAG, "定时任务工具调用失败: ${call.name}", error) }
+        .getOrNull() ?: "[失败] 无法执行定时任务工具: ${call.name}"
 
-    private suspend fun executeCreateQuickNote(action: AutomationConfig.Action): String {
-        val cfg = action.config
-        val title = cfg["title"]?.toString()?.trim('"')?.takeIf { it.isNotBlank() }
-            ?: throw IllegalArgumentException("create_quick_note 缺少 title")
-        val content = cfg["content"]?.toString()?.trim('"') ?: ""
-        val tags = cfg["tags"]?.toString()?.trim('"')?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() } ?: emptyList()
-        val dao = quickNoteDao ?: throw IllegalStateException("QuickNoteDao 未初始化")
-        val id = java.util.UUID.randomUUID().toString()
-        val now = System.currentTimeMillis()
-        if (io.zer0.common.ProcessWriteGate.restoring) {
-            Logger.w(TAG, "备份恢复进行中，跳过定时速记写入")
-            return ""
-        }
-        dao.upsert(
-            QuickNoteEntity(
-                id = id,
-                title = title,
-                content = content,
-                tags = tags,
-                pinned = false,
-                deleted = false,
-                deletedAt = 0,
-                createdAt = now,
-                updatedAt = now,
-            ),
+    private fun prepareQuickNote(action: ScheduledTaskAction.QuickNote, now: Long): QuickNoteEntity {
+        check(quickNoteDao != null) { "速记服务不可用" }
+        return QuickNoteEntity(
+            id = java.util.UUID.randomUUID().toString(),
+            title = action.title,
+            content = action.content,
+            tags = action.tags,
+            pinned = false,
+            deleted = false,
+            deletedAt = 0,
+            createdAt = now,
+            updatedAt = now,
         )
-        return context.getString(R.string.tool_quick_note_added, id, title)
     }
 
-    private suspend fun executeCallTool(task: ScheduledTaskEntity, action: AutomationConfig.Action): String {
-        val cfg = action.config
-        val toolId = cfg["toolId"]?.toString()?.trim('"')?.takeIf { it.isNotBlank() }
-            ?: throw IllegalArgumentException("call_tool 缺少 toolId")
-        val paramsElement = cfg["params"]
-        val paramsJson = when (paramsElement) {
-            is JsonObject -> AppJson.encodeToString(JsonObject.serializer(), paramsElement)
-            else -> paramsElement?.toString()?.trim('"') ?: "{}"
-        }
-        val registry = toolRegistry ?: throw IllegalStateException("ToolRegistry 未初始化")
-        if (restoreBlocksScheduledWrites(task.id, "定时工具")) return ""
-        // v1.0.17: 定时任务 call_tool 动作增加风险审批,绕过 ToolPermissionResolver 的安全风险修复
-        // 定时任务在后台无用户交互执行,无法走会话级权限审批,故在此直接拦截 HIGH 风险工具。
-        // P0-3: 风险判定走 ToolPermissionResolver.riskLevelFor(显式表 + 前缀推断的单一真源),
-        // 不再依赖注册台账值 —— 注册值与显式表脱节(如 send_email 曾注册为 NORMAL)时
-        // 会绕过本拦截,必须以解析器为准
-        if (io.zer0.muse.tools.ToolPermissionResolver.riskLevelFor(toolId) == io.zer0.muse.tools.ToolRiskLevel.HIGH) {
-            Logger.w(TAG, "call_tool skipped HIGH risk tool '$toolId' in scheduled task '${task.name}'")
-            return "跳过高风险工具: $toolId"
-        }
-        return io.zer0.muse.tools.ToolRouteExecutionGuard(registry)
-            .executeFromJson(toolId, paramsJson)
+    private suspend fun executeCallTool(task: ScheduledTaskEntity, action: ScheduledTaskAction.ToolCall, generation: Long): ScheduledToolResult {
+        val assignedId = task.assistantId.trim()
+        val assistant = if (assignedId.isEmpty() || assignedId == "default") resolveAssistant(assignedId)
+        else assistantRepository.getById(assignedId) ?: error("任务所选助手已移除")
+        return ScheduledToolResult(assistant.id, runScheduledTool(task, assistant, action, generation))
     }
 
-    private fun executeNotify(task: ScheduledTaskEntity, action: AutomationConfig.Action): String {
-        val cfg = action.config
-        val title = cfg["title"]?.toString()?.trim('"')?.takeIf { it.isNotBlank() } ?: "Muse"
-        val message = cfg["message"]?.toString()?.trim('"')?.takeIf { it.isNotBlank() }
-            ?: throw IllegalArgumentException("notify 缺少 message")
-        if (restoreBlocksScheduledWrites(task.id, "定时通知")) return ""
-        showNotification(title, message, MuseNotificationTarget.ScheduledTask(task.id))
-        return message
+    private suspend fun runScheduledTool(task: ScheduledTaskEntity, assistant: AssistantEntity, action: ScheduledTaskAction.ToolCall, generation: Long): String {
+        val toolId = action.toolId
+        val registry = toolRegistry ?: error("工具服务不可用")
+        val declaredRisk = registry.getToolRiskLevel(toolId) ?: error("工具不可用: $toolId")
+        val inferredRisk = ToolPermissionResolver.riskLevelFor(toolId)
+        check(declaredRisk != ToolRiskLevel.HIGH && inferredRisk != ToolRiskLevel.HIGH) {
+            "定时任务无法执行需现场确认的工具: $toolId"
+        }
+        check(assistant.enabled) { "任务所选助手已停用" }
+        check(ToolSchemaRules.localSelected(toolId, ToolSchemaRules.criteriaFor(assistant))) { "任务所选助手未启用工具: $toolId" }
+        val args = action.parameters.mapValues { (_, value) -> (value as? JsonPrimitive)?.content ?: value.toString() }
+        val policy = toolConfigStore?.getConfiguredPolicy(toolId)
+        check(policy != ToolApprovalPolicy.ASK_EVERY_TIME) { "工具需要逐次确认: $toolId" }
+        val mode = if (policy == ToolApprovalPolicy.AUTO_REVIEW) SessionPermissionMode.ASK else SessionPermissionMode.TRUSTED
+        val approval = ToolPermissionResolver.resolve(toolId, inferredRisk, mode, policy, args)
+        check(approval is ToolApprovalState.Auto) {
+            if (approval is ToolApprovalState.Denied) approval.reason else "定时任务无法确认工具: $toolId"
+        }
+        check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation) { "备份恢复期间无法执行定时工具" }
+        val execution = ToolExecutionContext(
+            scope = "chat", spaceId = "", assistantId = assistant.id,
+            sessionId = task.dedicatedSessionId.takeIf(String::isNotBlank), isSubagentContext = true,
+            mayExecute = { !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation },
+        )
+        val outcome = registry.executeObject(toolId, action.parameters, execution)
+        check(!outcome.isError) { outcome.content.ifBlank { "定时工具执行失败: $toolId" } }
+        return outcome.content
     }
 
     /**
@@ -1010,7 +1096,7 @@ class ScheduledTaskRunner(
         if (nextIds.isEmpty()) return
         for (nextId in nextIds) {
             try {
-                dao.triggerNextTasks(listOf(nextId))
+                if (dao.triggerNextTasks(listOf(nextId)) == 0) continue
                 val nextTask = dao.getById(nextId) ?: continue
                 executeTask(nextTask, chainDepth + 1)
             } catch (e: Exception) {
@@ -1024,14 +1110,10 @@ class ScheduledTaskRunner(
      * 检查设备当前是否有可用网络连接。
      */
     private fun isNetworkAvailable(): Boolean {
-        return try {
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-            val activeNetwork = cm.activeNetwork
-            val capabilities = cm.getNetworkCapabilities(activeNetwork)
-            capabilities != null
-        } catch (e: Exception) {
-            false
-        }
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+            ?: error(context.getString(R.string.schedule_condition_data_unavailable))
+        val activeNetwork = manager.activeNetwork ?: return false
+        return manager.getNetworkCapabilities(activeNetwork) != null
     }
 
     /**
@@ -1135,17 +1217,33 @@ class ScheduledTaskRunner(
             context.getString(R.string.schedule_channel_name),
             NotificationManager.IMPORTANCE_HIGH,
         ).apply { description = context.getString(R.string.schedule_channel_desc) }
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(channel)
     }
 
     private val notificationId = AtomicInteger(NOTIFICATION_ID_BASE)
 
-    /**
-     * v1.64: 弹出定时任务到期通知 — 点击直达对应任务并展开执行历史。
-     * 用 muse://scheduled-task/{taskId} deep link,经 ShareIntentHandler 解析后导航到指定任务路由。
-     */
-    private fun showNotification(title: String, content: String, target: MuseNotificationTarget) {
+    private fun postScheduledNotice(execution: ScheduledTaskExecutionEntity): ScheduledNoticeDelivery.PostResult {
+        val manager = context.getSystemService(NotificationManager::class.java)
+            ?: return ScheduledNoticeDelivery.PostResult.RETRY
+        val title = execution.noticeTitle ?: return ScheduledNoticeDelivery.PostResult.RETRY
+        val tag = "scheduled:" + execution.id
+        if (manager.activeNotifications.any { it.id == NOTIFICATION_ID_BASE && it.tag == tag }) {
+            return ScheduledNoticeDelivery.PostResult.POSTED
+        }
+        val filter = manager.currentInterruptionFilter
+        if (filter == NotificationManager.INTERRUPTION_FILTER_NONE || filter == NotificationManager.INTERRUPTION_FILTER_ALARMS) {
+            return ScheduledNoticeDelivery.PostResult.DEFERRED
+        }
+        val channel = manager.getNotificationChannel(CHANNEL_ID)
+        if (!manager.areNotificationsEnabled() || channel == null || channel.importance == NotificationManager.IMPORTANCE_NONE) {
+            return ScheduledNoticeDelivery.PostResult.RETRY
+        }
+        showNotification(title, execution.replySummary, MuseNotificationTarget.ScheduledTask(execution.taskId, execution.id), tag)
+        return ScheduledNoticeDelivery.PostResult.POSTED
+    }
+
+    private fun showNotification(title: String, content: String, target: MuseNotificationTarget, tag: String? = null) {
         val notificationManager = MuseNotificationManager(context)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
@@ -1154,10 +1252,15 @@ class ScheduledTaskRunner(
             .setStyle(NotificationCompat.BigTextStyle().bigText(content))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(notificationManager.buildMainActivityPendingIntent(target))
+            .setOnlyAlertOnce(tag != null)
             .setAutoCancel(true)
             .build()
 
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(notificationId.getAndIncrement(), notification)
+        val nm = checkNotNull(context.getSystemService(NotificationManager::class.java))
+        if (tag == null) {
+            nm.notify(notificationId.getAndIncrement(), notification)
+        } else {
+            nm.notify(tag, NOTIFICATION_ID_BASE, notification)
+        }
     }
 }

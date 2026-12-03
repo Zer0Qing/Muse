@@ -40,8 +40,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.image.ImageModelCatalog
+import io.zer0.ai.image.ImageService
 import io.zer0.muse.R
 import io.zer0.muse.data.media.MediaGenTaskEntity
+import io.zer0.muse.data.ImageGenConfig
+import io.zer0.muse.data.VideoGenConfig
+import io.zer0.muse.data.media.MediaGenerationRouting
+import org.koin.compose.koinInject
 import io.zer0.muse.data.media.StudioImageRequest
 import io.zer0.muse.data.media.StudioVideoRequest
 import io.zer0.muse.ui.chat.SmartImage
@@ -69,6 +74,8 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun MediaStudioImageTab(
     providers: List<ProviderConfig>,
+    defaults: ImageGenConfig,
+    activeProviderId: String?,
     activeTasks: List<MediaGenTaskEntity>,
     prefillRequest: StudioImageRequest?,
     onConsumePrefill: () -> Unit,
@@ -78,17 +85,18 @@ internal fun MediaStudioImageTab(
     scope: CoroutineScope,
 ) {
     val context = LocalContext.current
+    val imageService: ImageService = koinInject()
     val enabledProviders = remember(providers) {
-        providers.filter { it.enabled && (it.apiKey.isNotBlank() || it.allowMissingApiKey) }
+        providers.filter(MediaGenerationRouting::imageCandidate)
     }
 
     var prompt by rememberSaveable { mutableStateOf("") }
-    var selectedProviderId by rememberSaveable { mutableStateOf("") }
-    var selectedModelId by rememberSaveable { mutableStateOf("") }
-    var selectedSize by rememberSaveable { mutableStateOf("1024x1024") }
-    var selectedQuality by rememberSaveable { mutableStateOf("standard") }
-    var selectedStyle by rememberSaveable { mutableStateOf("") }
-    var selectedCount by rememberSaveable { mutableIntStateOf(1) }
+    var selectedProviderId by rememberSaveable { mutableStateOf(defaults.providerId) }
+    var selectedModelId by rememberSaveable { mutableStateOf(defaults.modelId) }
+    var selectedSize by rememberSaveable { mutableStateOf(defaults.size) }
+    var selectedQuality by rememberSaveable { mutableStateOf(defaults.quality) }
+    var selectedStyle by rememberSaveable { mutableStateOf(defaults.style) }
+    var selectedCount by rememberSaveable { mutableIntStateOf(defaults.n.coerceIn(1, 4)) }
     var referenceUri by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(prefillRequest) {
@@ -103,20 +111,19 @@ internal fun MediaStudioImageTab(
         onConsumePrefill()
     }
 
-    LaunchedEffect(enabledProviders) {
-        if (selectedProviderId.isBlank() || enabledProviders.none { it.id == selectedProviderId }) {
-            selectedProviderId = enabledProviders.firstOrNull { p ->
+    LaunchedEffect(enabledProviders, activeProviderId) {
+        if (selectedProviderId.isBlank()) {
+            selectedProviderId = enabledProviders.firstOrNull { it.id == activeProviderId }?.id ?: enabledProviders.firstOrNull { p ->
                 p.models.any { it.supportsImageOutput() }
             }?.id ?: enabledProviders.firstOrNull()?.id.orEmpty()
         }
     }
 
     val selectedProvider = enabledProviders.firstOrNull { it.id == selectedProviderId }
-        ?: enabledProviders.firstOrNull()
 
-    val modelIds = remember(selectedProvider) {
+    val modelIds = remember(selectedProvider, imageService) {
         val configured = selectedProvider?.models?.filter { it.supportsImageOutput() }?.map { it.id }.orEmpty()
-        configured.ifEmpty { ImageModelCatalog.all().map { it.id } }
+        configured.ifEmpty { listOfNotNull(selectedProvider?.let(imageService::defaultModelFor)) }
     }
 
     LaunchedEffect(modelIds) {
@@ -201,9 +208,9 @@ internal fun MediaStudioImageTab(
         }
 
         StudioSectionLabel(stringResource(R.string.media_studio_model_label))
-        if (selectedProvider?.models?.none { it.supportsImageOutput() } == true) {
+        if (selectedProvider == null && selectedProviderId.isNotBlank()) {
             Text(
-                text = stringResource(R.string.media_studio_no_image_model_hint),
+                text = stringResource(R.string.media_creation_reselect_provider),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -326,6 +333,7 @@ internal fun MediaStudioImageTab(
 @Composable
 internal fun MediaStudioVideoTab(
     providers: List<ProviderConfig>,
+    defaults: VideoGenConfig,
     activeTasks: List<MediaGenTaskEntity>,
     prefillRefUri: String?,
     onConsumePrefillRef: () -> Unit,
@@ -336,17 +344,14 @@ internal fun MediaStudioVideoTab(
 ) {
     val context = LocalContext.current
     val videoProviders = remember(providers) {
-        providers.filter { p ->
-            p.enabled && (p.apiKey.isNotBlank() || p.allowMissingApiKey) &&
-                p.models.any { it.supportsVideoOutput() }
-        }
+        providers.filter(MediaGenerationRouting::videoCandidate)
     }
 
     var prompt by rememberSaveable { mutableStateOf("") }
-    var selectedProviderId by rememberSaveable { mutableStateOf("") }
-    var selectedModelId by rememberSaveable { mutableStateOf("") }
-    var duration by rememberSaveable { mutableIntStateOf(5) }
-    var resolution by rememberSaveable { mutableStateOf("720p") }
+    var selectedProviderId by rememberSaveable { mutableStateOf(defaults.providerId) }
+    var selectedModelId by rememberSaveable { mutableStateOf(defaults.modelId) }
+    var duration by rememberSaveable { mutableIntStateOf(defaults.duration) }
+    var resolution by rememberSaveable { mutableStateOf(defaults.resolution) }
     var aspectRatio by rememberSaveable { mutableStateOf("16:9") }
     var referenceUri by rememberSaveable { mutableStateOf("") }
 
@@ -357,7 +362,7 @@ internal fun MediaStudioVideoTab(
     }
 
     LaunchedEffect(videoProviders) {
-        if (selectedProviderId.isBlank() || videoProviders.none { it.id == selectedProviderId }) {
+        if (selectedProviderId.isBlank()) {
             selectedProviderId = videoProviders.firstOrNull()?.id.orEmpty()
         }
     }
@@ -430,6 +435,14 @@ internal fun MediaStudioVideoTab(
                     label = provider.displayName.ifBlank { provider.id },
                 )
             }
+        }
+
+        if (selectedProvider == null && selectedProviderId.isNotBlank()) {
+            Text(
+                text = stringResource(R.string.media_creation_reselect_provider),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         StudioSectionLabel(stringResource(R.string.media_studio_model_label))

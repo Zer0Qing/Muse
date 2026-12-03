@@ -30,6 +30,7 @@ object StickerDocumentScanner {
     private val SLIDE_NUMBER = Regex("""(\d+)\.xml${'$'}""")
     private val IMAGE_REF = Regex("""r:(?:embed|id)="([^"]+)"""")
     private val TEXT_RUN = Regex("""<(?:w|a):t(?:\s[^>]*)?>([^<]*)</(?:w|a):t>""")
+    private val WHITESPACE = Regex("""\s+""")
 
     /** 候选数量上限：素材包不会超过这个量级，超出来一般是解析走偏了。 */
     const val MAX_CANDIDATES = 300
@@ -115,7 +116,7 @@ object StickerDocumentScanner {
         val caption = caption
             // 复用同一条 ASCII 正则：这里再写非空白字符集会把中文配文一起删掉
             ?.replace(StickerUrlList.URL_PATTERN, " ")
-            ?.replace(Regex("""\s+"""), " ")
+            ?.replace(WHITESPACE, " ")
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
         return copy(caption = caption, sourceUrl = url)

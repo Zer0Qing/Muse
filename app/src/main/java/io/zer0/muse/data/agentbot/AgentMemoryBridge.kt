@@ -17,6 +17,8 @@ import io.zer0.memory.runtime.MemoryScopeKey
 import io.zer0.memory.runtime.MemorySearchRequest
 import io.zer0.memory.runtime.MemorySearchResult
 import io.zer0.memory.runtime.MemoryUseCases
+import io.zer0.memory.runtime.SaveMemoryRequest
+import io.zer0.memory.runtime.SaveMemoryResult
 import io.zer0.memory.ticker.MemoryTicker
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantEntity
@@ -168,6 +170,34 @@ class AgentMemoryBridge(
 
     /** 当前助手在当前 Space 下的可写作用域；删除/置顶的动作复核用它。 */
     fun writableScope(assistantId: String?, spaceId: String?): MemoryScopeKey = scopeKey(assistantId, spaceId)
+
+    internal suspend fun saveExplicitPreference(
+        scope: MemoryScopeKey,
+        text: String,
+        sessionId: String,
+        evidenceMessageId: String? = null,
+        evidenceQuote: String? = null,
+    ): SaveMemoryResult {
+        if (scope != scopeKey(scope.assistantId, scope.spaceId) || !canWriteMemory(scope.assistantId)) {
+            return SaveMemoryResult.Rejected("memory scope unavailable")
+        }
+        val useCases = memoryUseCases ?: return SaveMemoryResult.Rejected("memory store unavailable")
+        val content = text.trim().takeIf(String::isNotEmpty) ?: return SaveMemoryResult.Rejected("empty preference")
+        return useCases.save(
+            SaveMemoryRequest(
+                scope = scope,
+                fact = FactStore.Fact(
+                    fact = content,
+                    category = "preference",
+                    source = "user_explicit",
+                    importance = 1,
+                    sessionId = sessionId.takeIf(String::isNotBlank),
+                    evidenceMessageId = evidenceMessageId,
+                    evidenceQuote = evidenceQuote,
+                ),
+            ),
+        )
+    }
 
     // ── 读闸门 ─────────────────────────────────────────────────
 

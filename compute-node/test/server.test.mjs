@@ -267,6 +267,38 @@ test('WS /exec accepts a cancel message for a running job', async (t) => {
   assert.notEqual(exitFrame.exitCode, 0);
 });
 
+test('exec cancellation before admission prevents a delayed submission of the same run', async (t) => {
+  const { base } = await createHarness(t);
+  const runId = 'exec-cancelled-before-start';
+  const route = '/exec/' + runId + '/cancel';
+  assert.equal((await request(base, 'POST', route, { token: null })).status, 401);
+  const stopped = await request(base, 'POST', route);
+  assert.equal(stopped.status, 200);
+  assert.deepEqual(stopped.json, { ok: true, runId, status: 'fenced' });
+  const late = await request(base, 'POST', '/exec', {
+    body: { runId, kind: 'node', code: "console.log('must not run')", timeoutSec: 10 },
+  });
+  assert.equal(late.status, 409);
+  assert.equal(late.json.code, 'RUN_CANCELLED');
+});
+
+test('exec cancellation after admission uses the same run without needing an attached websocket', async (t) => {
+  const { base, port } = await createHarness(t);
+  const runId = 'exec-cancelled-after-start';
+  const started = await request(base, 'POST', '/exec', {
+    body: { runId, kind: 'node', code: 'setInterval(() => {}, 1000)', timeoutSec: 30 },
+  });
+  assert.equal(started.status, 200);
+  const stop = await request(base, 'POST', '/exec/' + runId + '/cancel');
+  assert.equal(stop.json.status, 'stopping');
+  const ws = await connectWebSocket('ws://127.0.0.1:' + port + '/exec/' + runId, TOKEN);
+  t.after(() => ws.close());
+  const result = await ws.waitFor((message) => message.type === 'exit');
+  assert.notEqual(result.exitCode, 0);
+  const retry = await request(base, 'POST', '/exec/' + runId + '/cancel');
+  assert.equal(retry.json.status, 'finished');
+});
+
 test('POST /env/ensure returns APPROVAL_REQUIRED for apt without allowSystem', async (t) => {
   const { base } = await createHarness(t);
   const response = await request(base, 'POST', '/env/ensure', {

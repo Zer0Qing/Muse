@@ -65,4 +65,7 @@
     <string name="onboarding_button_open_home">Abrir tela inicial</string>
     <string name="onboarding_button_finish">Vamos conversar</string>
     <string name="onboarding_step_progress">Etapa %1$d de %2$d</string>
+    <string name="onboarding_progress_load_failed">Não foi possível carregar o progresso da configuração. Tente novamente.</string>
+    <string name="onboarding_progress_save_failed">Não foi possível salvar esta etapa. Tente novamente.</string>
+    <string name="onboarding_provider_keep_model">Usar o modelo verificado</string>
 </resources>

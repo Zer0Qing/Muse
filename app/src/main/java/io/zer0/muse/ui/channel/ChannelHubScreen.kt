@@ -56,6 +56,9 @@ import io.zer0.muse.channel.FeishuReceiver
 import io.zer0.muse.channel.QqReceiver
 import io.zer0.muse.channel.TelegramReceiver
 import io.zer0.muse.channel.WeClawReceiver
+import io.zer0.muse.channel.channelReplyScope
+import io.zer0.muse.channel.replyScope
+import io.zer0.muse.channel.requiresDeliveryReview
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
@@ -89,6 +92,7 @@ private sealed interface UnifiedInboxFilter {
 }
 
 private data class UnifiedConversationItem(
+    val key: String,
     val channelId: String,
     val from: String,
     val platform: ChannelPlatform,
@@ -100,6 +104,8 @@ private data class UnifiedConversationItem(
     val blockedDispatchId: String?,
     val blockedError: String,
     val lastInboundState: ChannelInbox.DispatchState?,
+    val canOpen: Boolean,
+    val requiresDeliveryReview: Boolean,
 )
 
 /**
@@ -133,6 +139,7 @@ fun ChannelHubScreen(onBack: () -> Unit, onOpenConversations: (String) -> Unit, 
 
     val channels by manager.channels.collectAsStateWithLifecycle(initialValue = emptyList())
     val inbox by ChannelInbox.messages.collectAsStateWithLifecycle(initialValue = emptyList())
+    val capacityRejection by ChannelInbox.capacityRejection.collectAsStateWithLifecycle()
     val conversations by ChannelConversationStore.conversations.collectAsStateWithLifecycle()
     val metas by ChannelContactMetaStore.metas.collectAsStateWithLifecycle()
     val statuses by ChannelRuntimeRegistry.statuses.collectAsStateWithLifecycle()
@@ -155,6 +162,7 @@ fun ChannelHubScreen(onBack: () -> Unit, onOpenConversations: (String) -> Unit, 
 
     val assistantNames = remember(assistants) { assistants.associate { it.id to it.name } }
     val blockedCount = remember(inbox) { inbox.count { it.dispatchState == ChannelInbox.DispatchState.BLOCKED } }
+    val capacityStatus = remember(inbox, capacityRejection) { ChannelInbox.journal.capacityStatus() }
     val groupLabel = stringResource(R.string.channel_contact_group_label)
 
     val unifiedItems = remember(channels, conversations, inbox, metas, groupLabel) {
@@ -208,6 +216,7 @@ fun ChannelHubScreen(onBack: () -> Unit, onOpenConversations: (String) -> Unit, 
                     channels = channels,
                     statuses = statuses,
                     inbox = inbox,
+                    capacityStatus = capacityStatus,
                     onAddClick = {
                         wizardPlatform = null
                         showWizard = true
@@ -244,14 +253,17 @@ fun ChannelHubScreen(onBack: () -> Unit, onOpenConversations: (String) -> Unit, 
                     }
                 } else {
                     items(channels, key = { it.id }) { cfg ->
-                        val channelChatCount = remember(conversations, cfg.id) {
-                            conversations.keys.count { it.startsWith("${cfg.id}|") }
+                        val channelChatCount = remember(conversations, cfg.replyScope) {
+                            conversations.keys.count { it.startsWith("${cfg.replyScope}|") }
                         }
                         val blockedForChannel = remember(inbox, cfg.id) {
                             inbox.filter {
                                 it.sourceChannelId == cfg.id &&
                                     it.dispatchState == ChannelInbox.DispatchState.BLOCKED
                             }
+                        }
+                        val channelCapacity = remember(inbox, capacityRejection, cfg.id) {
+                            ChannelInbox.journal.capacityStatus(cfg.id)
                         }
                         val boundAssistant = cfg.assistantId.takeIf { it.isNotBlank() }?.let { assistantNames[it] }
                             ?: stringResource(R.string.channel_assistant_default)
@@ -262,6 +274,7 @@ fun ChannelHubScreen(onBack: () -> Unit, onOpenConversations: (String) -> Unit, 
                             assistantLabel = boundAssistant,
                             chatCount = channelChatCount,
                             blockedItems = blockedForChannel,
+                            capacityStatus = channelCapacity,
                             onToggle = { enabled ->
                                 scope.launch {
                                     manager.upsert(cfg.copy(enabled = enabled))
@@ -347,7 +360,7 @@ fun ChannelHubScreen(onBack: () -> Unit, onOpenConversations: (String) -> Unit, 
                         }
                     }
                 } else {
-                    items(filteredItems, key = { "${it.channelId}|${it.from}" }) { item ->
+                    items(filteredItems, key = { it.key }) { item ->
                         UnifiedInboxConversationRow(
                             item = item,
                             onClick = { onOpenChat(item.channelId, item.from) },
@@ -424,6 +437,7 @@ private fun ChannelHeroStatusCard(
     channels: List<ChannelConfig>,
     statuses: Map<String, ChannelRuntimeStatus>,
     inbox: List<ChannelInbox.Inbound>,
+    capacityStatus: ChannelInbox.CapacityStatus,
     onAddClick: () -> Unit,
     onKeepAliveClick: () -> Unit,
 ) {
@@ -510,6 +524,30 @@ private fun ChannelHeroStatusCard(
                 )
             }
 
+            if (capacityStatus.hasRejection) {
+                val rejection = capacityStatus.lastRejection
+                if (rejection != null) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MuseShapes.medium,
+                        color = colors.errorContainer,
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.channel_hub_capacity_alert,
+                                capacityStatus.pendingCount,
+                                formatChannelRelativeTime(rejection.atMillis, resources),
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(MusePaddings.chipInnerLoose),
+                        )
+                    }
+                }
+            }
+
             if (channels.any { it.enabled } && !ignoringBattery) {
                 Surface(
                     modifier = Modifier
@@ -588,6 +626,7 @@ private fun ChannelHubCard(
     assistantLabel: String,
     chatCount: Int,
     blockedItems: List<ChannelInbox.Inbound>,
+    capacityStatus: ChannelInbox.CapacityStatus,
     onToggle: (Boolean) -> Unit,
     onOpenChats: () -> Unit,
     onEdit: (Int) -> Unit,
@@ -686,6 +725,26 @@ private fun ChannelHubCard(
                 }
             }
 
+            if (capacityStatus.hasRejection) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MuseShapes.medium,
+                    color = colors.errorContainer,
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.channel_card_capacity_alert,
+                            capacityStatus.pendingCount,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(MusePaddings.chipInnerLoose),
+                    )
+                }
+            }
+
             if (blockedItems.isNotEmpty()) {
                 val latestBlocked = blockedItems.first()
                 Surface(
@@ -706,13 +765,15 @@ private fun ChannelHubCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        MuseCapsuleButton(
-                            text = stringResource(R.string.channel_card_retry_now),
-                            onClick = { onRetryBlocked(latestBlocked.dispatchId) },
-                            variant = IosCapsuleButtonVariant.Text,
-                            fillWidth = false,
-                            size = MuseButtonSize.Compact,
-                        )
+                        if (!latestBlocked.requiresDeliveryReview && latestBlocked.replyRouteId == config.replyRouteId) {
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.channel_card_retry_now),
+                                onClick = { onRetryBlocked(latestBlocked.dispatchId) },
+                                variant = IosCapsuleButtonVariant.Text,
+                                fillWidth = false,
+                                size = MuseButtonSize.Compact,
+                            )
+                        }
                     }
                 }
             }
@@ -855,7 +916,7 @@ private fun UnifiedInboxConversationRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(enabled = item.canOpen, onClick = onClick),
         shape = MuseShapes.large,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
@@ -944,20 +1005,26 @@ private fun UnifiedInboxConversationRow(
                         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                     ) {
                         Text(
-                            text = item.blockedError.ifBlank { stringResource(R.string.channel_badge_blocked) },
+                            text = if (item.requiresDeliveryReview) {
+                                stringResource(R.string.channel_reply_delivery_unknown)
+                            } else {
+                                item.blockedError.ifBlank { stringResource(R.string.channel_badge_blocked) }
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.error,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        MuseCapsuleButton(
-                            text = stringResource(R.string.channel_card_retry_now),
-                            onClick = { onRetryBlocked(item.blockedDispatchId) },
-                            variant = IosCapsuleButtonVariant.Text,
-                            fillWidth = false,
-                            size = MuseButtonSize.Compact,
-                        )
+                        if (item.canOpen && !item.requiresDeliveryReview) {
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.channel_card_retry_now),
+                                onClick = { onRetryBlocked(item.blockedDispatchId) },
+                                variant = IosCapsuleButtonVariant.Text,
+                                fillWidth = false,
+                                size = MuseButtonSize.Compact,
+                            )
+                        }
                         MuseCapsuleButton(
                             text = stringResource(R.string.channel_card_ignore),
                             onClick = { onDismissBlocked(item.blockedDispatchId) },
@@ -980,30 +1047,30 @@ private fun buildUnifiedItems(
     groupLabel: String,
 ): List<UnifiedConversationItem> {
     val channelMap = channels.associateBy { it.id }
-    val keys = linkedSetOf<String>()
-    keys.addAll(conversations.keys)
-    inbox.forEach { msg ->
-        if (msg.sourceChannelId.isNotBlank() && msg.from.isNotBlank()) {
-            keys.add("${msg.sourceChannelId}|${msg.from}")
-        }
-    }
+    val currentRoutes = channels.associateBy { it.replyScope }
+    val inboxByConversation = inbox
+        .filter { it.sourceChannelId.isNotBlank() && it.from.isNotBlank() }
+        .groupBy { ChannelConversationStore.key(channelReplyScope(it.sourceChannelId, it.replyRouteId), it.from) }
+    val keys = conversations.keys + inboxByConversation.keys
     return keys.mapNotNull { key ->
-        val channelId = key.substringBefore("|")
+        val replyScope = key.substringBefore("|")
         val from = key.substringAfter("|")
-        val cfg = channelMap[channelId] ?: return@mapNotNull null
         val conv = conversations[key]
-        val relatedInbox = inbox.filter { it.sourceChannelId == channelId && it.from == from }
+        val relatedInbox = inboxByConversation[key].orEmpty()
         val latestInbox = relatedInbox.maxByOrNull { it.timestamp }
         val blocked = relatedInbox.firstOrNull { it.dispatchState == ChannelInbox.DispatchState.BLOCKED }
+        val active = currentRoutes[replyScope]
+        val cfg = active ?: blocked?.let { channelMap[it.sourceChannelId] } ?: return@mapNotNull null
         val meta = metas[key]
         val updatedAt = maxOf(conv?.updatedAt ?: 0L, latestInbox?.timestamp ?: 0L)
         val preview = conv?.turns?.lastOrNull()?.text?.takeIf { it.isNotBlank() }
             ?: latestInbox?.summary.orEmpty()
         UnifiedConversationItem(
-            channelId = channelId,
+            key = key,
+            channelId = cfg.id,
             from = from,
-            platform = cfg.platform,
-            displayName = ChannelContactMetaStore.resolvedName(channelId, from, groupLabel),
+            platform = latestInbox?.platform?.let { value -> ChannelPlatform.entries.find { it.name == value } } ?: cfg.platform,
+            displayName = ChannelContactMetaStore.resolvedName(replyScope, from, groupLabel),
             preview = preview,
             updatedAt = updatedAt,
             isGroup = meta?.isGroup == true || from.startsWith("group:") || latestInbox?.isGroup == true,
@@ -1011,6 +1078,8 @@ private fun buildUnifiedItems(
             blockedDispatchId = blocked?.dispatchId,
             blockedError = blocked?.dispatchErrorCode.orEmpty(),
             lastInboundState = latestInbox?.dispatchState,
+            canOpen = active != null,
+            requiresDeliveryReview = blocked?.requiresDeliveryReview == true,
         )
     }.sortedByDescending { it.updatedAt }
 }

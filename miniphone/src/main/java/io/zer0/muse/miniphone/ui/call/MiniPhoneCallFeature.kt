@@ -14,6 +14,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.miniphone.api.MiniPhoneHost
 import io.zer0.muse.miniphone.api.MpChatTurn
 import io.zer0.muse.miniphone.data.call.MpCallController
@@ -25,6 +26,7 @@ import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.misc.MpRingtoneStore
 import io.zer0.muse.miniphone.ui.chat.MiniPhoneVoicePlaybackController
 import io.zer0.muse.miniphone.ui.chat.MpSentinel
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -71,23 +73,25 @@ internal fun MiniPhoneCallFeature(threadId: String, characterId: String, request
     }
 
     // 接通后跑一轮；对方回完一句就停下等用户说话，不自己跟自己聊。
-    val phase = controller.state.value?.phase
+    val session by controller.state.collectAsStateWithLifecycle()
+    val phase = session?.phase
     LaunchedEffect(phase) {
         if (phase != MpCallPhase.CONNECTED) return@LaunchedEffect
         controller.runRound(historyOf(db, threadId, controller.state.value))
     }
 
     // 振铃时放该种类的铃声；一个都没配就不响 —— 没配是配置事实，不假装响了。
-    val ringingUri = remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(controller.state.value?.phase) {
-        if (controller.state.value?.phase != MpCallPhase.RINGING) return@LaunchedEffect
+    LaunchedEffect(phase) {
+        if (phase != MpCallPhase.RINGING) return@LaunchedEffect
         val ringtone = ringtones.observeFor(characterId, requestedKind.wire).first().firstOrNull()
             ?: ringtones.observeFor("", requestedKind.wire).first().firstOrNull()
-        ringingUri.value = ringtone?.uri
-    }
-    LaunchedEffect(ringingUri.value) {
-        val uri = ringingUri.value ?: return@LaunchedEffect
+        val uri = ringtone?.uri ?: return@LaunchedEffect
         playback.toggle(uri, voiceFile(uri))
+        try {
+            awaitCancellation()
+        } finally {
+            playback.stopIfActive(uri)
+        }
     }
 
     DisposableEffect(Unit) {

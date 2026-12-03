@@ -7,6 +7,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.Preferences
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.mockk
+import io.zer0.ai.core.Model
+import io.zer0.ai.core.ProviderConfig
 import io.zer0.muse.R
 import io.zer0.muse.backup.CloudBackupConfig
 import kotlinx.coroutines.flow.first
@@ -26,6 +28,59 @@ class SettingsRepositoryTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
     private fun newRepository(): SettingsRepository = SettingsRepository(context, mockk(relaxed = true))
+
+    @Test
+    fun onboardingResumesAtTheSavedStepWithTheVerifiedConnection() = runBlocking {
+        val original = SecureKeyStore.delegate
+        val secret = "sample-first-run-key"
+        val encrypted = "fixture-encrypted"
+        try {
+            SecureKeyStore.delegate = object : SecureKeyCipher {
+                override suspend fun encrypt(plain: String): String = if (plain == secret) encrypted else plain
+                override suspend fun decrypt(stored: String): String = if (stored == encrypted) secret else stored
+            }
+            val provider = ProviderConfig(
+                id = "preset_custom_openai",
+                displayName = "Custom",
+                baseUrl = "https://verified.invalid/v1",
+                apiKey = secret,
+                models = listOf(Model(id = "verified-model", providerId = "preset_custom_openai")),
+            )
+            val repository = newRepository()
+            repository.saveVerifiedOnboardingConnection(provider, "verified-model")
+            repository.saveOnboardingProgress(OnboardingProgress(OnboardingProgress.MODEL))
+
+            val reopened = newRepository()
+            val saved = reopened.readOnboardingResume()
+            assertEquals(OnboardingProgress.MODEL, saved.progress.resumablePage(saved.connection != null))
+            assertEquals(provider.baseUrl, saved.connection?.provider?.baseUrl)
+            assertEquals("verified-model", saved.connection?.modelId)
+            assertEquals(provider.id, reopened.activeProviderIdFlow.first())
+            val rawProviders = context.museSettingsDataStore.data.first()[stringPreferencesKey("providers_json")].orEmpty()
+            assertTrue(rawProviders.contains(encrypted))
+            assertFalse(rawProviders.contains(secret))
+            assertFalse(reopened.exportSettingsSnapshot().keys.any { it.endsWith("_local") && it.startsWith("onboarding_") })
+
+            reopened.setActiveProvider("different-provider")
+            val invalidated = reopened.readOnboardingResume()
+            assertEquals(OnboardingProgress.PROVIDER, invalidated.progress.resumablePage(invalidated.connection != null))
+        } finally {
+            SecureKeyStore.delegate = original
+        }
+    }
+
+    @Test
+    fun finishingOnboardingClearsTheLocalCheckpoint() = runBlocking {
+        val repository = newRepository()
+        repository.saveOnboardingProgress(OnboardingProgress(OnboardingProgress.THEME, providerSkipped = true))
+        assertTrue(newRepository().readOnboardingResume().progress.providerSkipped)
+
+        repository.saveOnboardingShown()
+        repository.saveOnboardingProgress(OnboardingProgress(OnboardingProgress.PROVIDER))
+
+        assertTrue(repository.onboardingShownFlow.first())
+        assertEquals(OnboardingProgress(), newRepository().readOnboardingResume().progress)
+    }
 
     @Test
     fun localRecoveryRestoresExactPreferencesIncludingRemovedKeys() = runBlocking {

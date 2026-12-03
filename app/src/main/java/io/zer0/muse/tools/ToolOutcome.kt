@@ -1,5 +1,11 @@
 package io.zer0.muse.tools
 
+import io.zer0.common.Logger
+import io.zer0.common.resultOf
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+
 /**
  * v1.0.53: 工具执行结果(结构化),用 `ok` / `error` 两个工厂构造。
  *
@@ -23,4 +29,12 @@ data class ToolOutcome(
 
     /** 给 LLM 的文本(兼容旧语义,直接取 content)。 */
     val text: String get() = content
+}
+
+internal fun scriptToolOutcome(payload: String): ToolOutcome {
+    val json = resultOf { Json.parseToJsonElement(payload) as? JsonObject }
+        .onError { _, cause -> Logger.w("ScriptTool", "Unable to read script result", cause) }
+        .getOrNull() ?: return ToolOutcome.error("无法读取脚本结果。")
+    val error = json["error"]
+    return if (error == null || error == JsonNull) ToolOutcome.ok(payload) else ToolOutcome.error(payload)
 }

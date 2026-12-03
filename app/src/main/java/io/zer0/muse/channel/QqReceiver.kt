@@ -50,6 +50,7 @@ class QqReceiver(
     private data class FrameContext(
         val accessToken: String,
         val channelId: String,
+        val replyRouteId: String,
         val heartbeatInterval: AtomicLong,
         val session: SessionState,
     )
@@ -176,7 +177,7 @@ class QqReceiver(
         Logger.i(TAG, "gateway 就绪(${gateway.take(60)}),建立 WebSocket…")
         val disconnected = CompletableDeferred<Unit>()
         val heartbeatInterval = AtomicLong(DEFAULT_HEARTBEAT_MS)
-        val frameContext = FrameContext(token.accessToken, config.id, heartbeatInterval, session)
+        val frameContext = FrameContext(token.accessToken, config.id, config.replyRouteId, heartbeatInterval, session)
         val socketRef = AtomicReference<WebSocket?>(null)
         val heartbeatJob = appScope.launch {
             while (isActive) {
@@ -290,11 +291,11 @@ class QqReceiver(
         val d = obj["d"] as? JsonObject
         if (eventType != null && d != null) {
             when (eventType) {
-                "C2C_MESSAGE_CREATE" -> handleC2cMessage(d, channelId)
-                "GROUP_AT_MESSAGE_CREATE" -> handleGroupMessage(d, channelId)
+                "C2C_MESSAGE_CREATE" -> handleC2cMessage(d, frameContext)
+                "GROUP_AT_MESSAGE_CREATE" -> handleGroupMessage(d, frameContext)
                 "GROUP_MESSAGE_CREATE" ->
                     if (isBotMentioned(d)) {
-                        handleGroupMessage(d, channelId)
+                        handleGroupMessage(d, frameContext)
                     } else {
                         Logger.i(TAG, "QQ 群全量消息(未@机器人),不自动回复")
                     }
@@ -315,29 +316,34 @@ class QqReceiver(
         }
     }
 
-    private fun handleC2cMessage(data: JsonObject, channelId: String) {
+    private fun handleC2cMessage(data: JsonObject, frameContext: FrameContext) {
+        val channelId = frameContext.channelId
+        val replyScope = channelReplyScope(channelId, frameContext.replyRouteId)
         val openid = data["author"]?.jsonObject
             ?.get("user_openid")?.jsonPrimitive?.contentOrNull.orEmpty()
         val messageId = data["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        if (openid.isNotBlank() && messageId.isNotBlank()) QqMsgIdCache.put(openid, messageId)
+        if (openid.isNotBlank() && messageId.isNotBlank()) QqMsgIdCache.put(openid, messageId, replyScope)
         val text = resolveInboundText(data)
         if (openid.isNotBlank() && text.isNotBlank()) {
             ChannelRuntimeRegistry.markInbound(channelId, platform)
-            recordQqInbound(appScope, ChannelInbox.Source("QQ", openid, channelId, messageId), data, text)
+            recordQqInbound(
+                appScope,
+                ChannelInbox.Source("QQ", openid, channelId, messageId, replyRouteId = frameContext.replyRouteId),
+                data,
+                text,
+            )
         } else {
             Logger.i(TAG, "QQ 单聊消息无可用文本,跳过($messageId ← $openid)")
         }
     }
 
-    private fun handleGroupMessage(data: JsonObject, channelId: String) {
+    private fun handleGroupMessage(data: JsonObject, frameContext: FrameContext) {
+        val channelId = frameContext.channelId
+        val replyScope = channelReplyScope(channelId, frameContext.replyRouteId)
         val groupOpenId = data["group_openid"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val target = "group:$groupOpenId"
         val messageId = data["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        if (messageId.isNotBlank() && QqMsgIdCache.get(target) == messageId) {
-            Logger.i(TAG, "QQ 群消息重复推送,已忽略($messageId)")
-            return
-        }
-        if (groupOpenId.isNotBlank() && messageId.isNotBlank()) QqMsgIdCache.put(target, messageId)
+        if (groupOpenId.isNotBlank() && messageId.isNotBlank()) QqMsgIdCache.put(target, messageId, replyScope)
         val text = resolveInboundText(data)
         if (groupOpenId.isNotBlank() && text.isNotBlank()) {
             ChannelRuntimeRegistry.markInbound(channelId, platform)
@@ -348,6 +354,7 @@ class QqReceiver(
                     from = target,
                     channelId = channelId,
                     eventId = messageId,
+                    replyRouteId = frameContext.replyRouteId,
                     isGroup = true,
                     isMentioned = true,
                 ),

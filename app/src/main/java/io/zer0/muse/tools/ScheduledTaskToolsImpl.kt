@@ -1,10 +1,25 @@
 package io.zer0.muse.tools
 
 import android.content.Context
+import androidx.room.withTransaction
+import io.zer0.common.Result
+import io.zer0.common.resultOf
+import io.zer0.muse.data.schedule.AutomationConfig.Action
+import io.zer0.muse.data.schedule.AutomationConfig.toCondition
+import io.zer0.muse.data.schedule.AutomationConfig.toJson
+import io.zer0.muse.data.schedule.SCHEDULED_TASK_IN_PROGRESS
+import io.zer0.muse.data.schedule.ScheduledTaskNoticeStatus
 import io.zer0.muse.data.schedule.ScheduledTaskEntity
+import io.zer0.muse.data.schedule.ScheduledTaskExecutionEntity
+import io.zer0.muse.data.schedule.decodeScheduledAction
+import io.zer0.muse.data.schedule.parseScheduledToolParameters
+import io.zer0.muse.data.schedule.readScheduledActionConfig
+import io.zer0.muse.data.schedule.scheduledNoticeStatus
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.schedule.ScheduledTaskRunner
 import io.zer0.muse.ui.theme.MuseDateFormats
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonObject
 import java.util.Date
 import java.util.UUID
 
@@ -19,7 +34,11 @@ class ScheduledTaskToolsImpl(private val context: Context) {
 
     /** 格式化时间戳为可读字符串(<=0 视为已禁用)。 */
     fun formatTimestamp(ts: Long): String {
-        return if (ts > 0) fmtDateTimeMin.get()?.format(Date(ts)) ?: "未知" else "已禁用"
+        return when {
+            ts == SCHEDULED_TASK_IN_PROGRESS -> "正在执行"
+            ts > 0 -> fmtDateTimeMin.get()?.format(Date(ts)) ?: "未知"
+            else -> "已禁用"
+        }
     }
 
     /** 格式化定时任务为单条摘要。 */
@@ -36,26 +55,29 @@ class ScheduledTaskToolsImpl(private val context: Context) {
     }
 
     /** 创建定时任务。 */
-    suspend fun execScheduledTaskCreate(args: Map<String, String>): String {
+    suspend fun execScheduledTaskCreate(args: Map<String, String>): ToolOutcome {
         val name = args["name"]?.takeIf { it.isNotBlank() }
-            ?: return "缺少必填参数: name"
+            ?: return ToolOutcome.error("缺少必填参数: name")
         val prompt = args["prompt"]?.takeIf { it.isNotBlank() }
-            ?: return "缺少必填参数: prompt"
+            ?: return ToolOutcome.error("缺少必填参数: prompt")
         val interval = args["interval"]?.takeIf { it.isNotBlank() } ?: "daily"
         val cronExpr = args["cron_expr"] ?: ""
         val assistantId = args["assistant_id"]?.takeIf { it.isNotBlank() } ?: "default"
-        val actionType = args["action_type"]?.takeIf { it.isNotBlank() } ?: "ai_prompt"
         val conditionType = args["condition_type"]?.takeIf { it.isNotBlank() } ?: "always"
 
         if (interval == "cron" && cronExpr.isBlank()) {
-            return "interval=cron 时必须提供 cron_expr"
+            return ToolOutcome.error("interval=cron 时必须提供 cron_expr")
         }
 
         val conditionJson =
             buildConditionJson(
                 conditionType = conditionType,
                 params = conditionParamsOf(args),
-            ) ?: return conditionErrorHint(conditionType)
+            ) ?: return ToolOutcome.error(conditionErrorHint(conditionType))
+        if (interval == "once" && conditionJson.toCondition().type == A.BATTERY_CHANGE) return ToolOutcome.error(BATTERY_CHANGE_RECURRING)
+        val action = resultOf { resolveAction(args, name, prompt, existing = null) }
+        if (action is Result.Error) return ToolOutcome.error("动作配置无效：${action.message}")
+        val configuredAction = action.getOrThrow()
 
         val now = System.currentTimeMillis()
         val id = UUID.randomUUID().toString()
@@ -70,14 +92,15 @@ class ScheduledTaskToolsImpl(private val context: Context) {
             nextRunAt = ScheduledTaskRunner.initialNextRunAt(interval, cronExpr, now),
             createdAt = now,
             updatedAt = now,
-            actionType = actionType,
+            actionType = configuredAction.type,
+            actionConfigJson = configuredAction.json,
             conditionJson = conditionJson,
             createdBy = "assistant",
         )
         MuseDb.get(context).scheduledTaskDao().upsert(task)
-        return "已创建定时任务: ${task.name}[id=$id] (间隔=$interval, 条件=${describeCondition(
+        return ToolOutcome.ok("已创建定时任务: ${task.name}[id=$id] (间隔=$interval, 条件=${describeCondition(
             conditionJson,
-        )}, 下次执行=${formatTimestamp(task.nextRunAt)})"
+        )}, 下次执行=${formatTimestamp(task.nextRunAt)})", mapOf("taskId" to id))
     }
 
     /** 列出定时任务。 */
@@ -97,11 +120,11 @@ class ScheduledTaskToolsImpl(private val context: Context) {
     }
 
     /** 更新定时任务。仅传需要修改的字段,未传字段保留原值。 */
-    suspend fun execScheduledTaskUpdate(args: Map<String, String>): String {
+    suspend fun execScheduledTaskUpdate(args: Map<String, String>): ToolOutcome {
         val id = args["id"]?.takeIf { it.isNotBlank() }
-            ?: return "缺少必填参数: id"
+            ?: return ToolOutcome.error("缺少必填参数: id")
         val dao = MuseDb.get(context).scheduledTaskDao()
-        val existing = dao.getById(id) ?: return "未找到任务: $id"
+        val existing = dao.getById(id) ?: return ToolOutcome.error("未找到任务: $id")
         val name = args["name"] ?: existing.name
         val prompt = args["prompt"] ?: existing.prompt
         val interval = args["interval"] ?: existing.interval
@@ -109,14 +132,18 @@ class ScheduledTaskToolsImpl(private val context: Context) {
         val enabled = args["enabled"]?.let { it.equals("true", ignoreCase = true) } ?: existing.enabled
 
         if (interval == "cron" && cronExpr.isBlank()) {
-            return "interval=cron 时必须提供 cron_expr"
+            return ToolOutcome.error("interval=cron 时必须提供 cron_expr")
         }
 
         val now = System.currentTimeMillis()
         // 条件:显式传 condition_type 才改;传了就要求参数齐全,不允许只写 type。
         val conditionUpdate = resolveConditionUpdate(args, existing.conditionJson)
-        if (conditionUpdate.error != null) return conditionUpdate.error
+        if (conditionUpdate.error != null) return ToolOutcome.error(conditionUpdate.error)
         val newConditionJson = conditionUpdate.json
+        if (interval == "once" && newConditionJson.toCondition().type == A.BATTERY_CHANGE) return ToolOutcome.error(BATTERY_CHANGE_RECURRING)
+        val action = resultOf { resolveAction(args, name, prompt, existing) }
+        if (action is Result.Error) return ToolOutcome.error("动作配置无效：${action.message}")
+        val configuredAction = action.getOrThrow()
         // 间隔或 cron 表达式变化时重新计算下次执行时间;仅切换 enabled 不重算
         val nextRunAt = if (interval != existing.interval || cronExpr != existing.cronExpr) {
             ScheduledTaskRunner.initialNextRunAt(interval, cronExpr, now)
@@ -132,9 +159,11 @@ class ScheduledTaskToolsImpl(private val context: Context) {
             nextRunAt = nextRunAt,
             updatedAt = now,
             conditionJson = newConditionJson,
+            actionType = configuredAction.type,
+            actionConfigJson = configuredAction.json,
         )
-        dao.upsert(updated)
-        return "已更新定时任务: ${updated.name}[id=$id]"
+        if (!dao.saveConfiguration(updated, existing)) return ToolOutcome.error("任务正在执行或已更新，请查询任务后重试: $id")
+        return ToolOutcome.ok("已更新定时任务: ${updated.name}[id=$id]", mapOf("taskId" to id))
     }
 
     /** 条件更新的解析结果:要么给出新 JSON,要么给出拒绝原因。 */
@@ -168,36 +197,99 @@ class ScheduledTaskToolsImpl(private val context: Context) {
         val dao = MuseDb.get(context).scheduledTaskDao()
         val existing = dao.getById(id) ?: return "未找到任务: $id"
         if (!existing.enabled) return "任务已禁用,请先启用后再执行: $id"
+        if (existing.nextRunAt == SCHEDULED_TASK_IN_PROGRESS) return "任务正在执行: $id"
         // 触发下一轮轮询执行(最多 60 秒内由 ScheduledTaskRunner 拾取)
-        dao.triggerNextTasks(listOf(id))
+        if (dao.triggerNextTasks(listOf(id), requireEnabled = true) == 0) return "任务状态已变化，请查询任务后重试: $id"
         return "已触发任务执行: ${existing.name}[id=$id],将在下一轮轮询中执行"
     }
 
     /** 查询定时任务执行历史。 */
-    suspend fun execScheduledTaskGetHistory(args: Map<String, String>): String {
+    suspend fun execScheduledTaskGetHistory(args: Map<String, String>, executionContext: ToolExecutionContext?): ToolOutcome {
         val id = args["id"]?.takeIf { it.isNotBlank() }
-            ?: return "缺少必填参数: id"
-        val limit = args["limit"]?.toIntOrNull()?.takeIf { it > 0 } ?: 10
-        val dao = MuseDb.get(context).scheduledTaskDao()
-        val existing = dao.getById(id) ?: return "未找到任务: $id"
-        val records = MuseDb.get(context).scheduledTaskExecutionDao().queryByTaskId(id)
-        if (records.isEmpty()) return "任务 ${existing.name}[id=$id] 暂无执行历史"
-        val sb = StringBuilder("执行历史 (任务=${existing.name}):\n")
-        records.take(limit).forEach { e ->
-            val time = fmtDateTimeMin.get()?.format(Date(e.executedAt)) ?: "未知"
-            val detail = when (e.status) {
-                "success" -> "成功: ${e.replySummary.take(80)}"
-                "failed" -> "失败: ${e.errorMessage}"
-                "skipped" -> "跳过(条件不满足)"
-                else -> e.status
-            }
-            sb.appendLine("• [$time] $detail")
+            ?: return ToolOutcome.error("缺少必填参数: id")
+        val limit = args["limit"]?.toIntOrNull()?.takeIf { it > 0 }?.coerceAtMost(100) ?: 10
+        val db = MuseDb.get(context)
+        val executionId = args["execution_id"]?.trim()?.takeIf { it.isNotEmpty() }
+        if (executionId != null) return db.withTransaction {
+            val task = db.scheduledTaskDao().getById(id) ?: return@withTransaction ToolOutcome.error("未找到任务: $id")
+            val execution = db.scheduledTaskExecutionDao().getExecution(task.id, executionId)
+                ?: return@withTransaction ToolOutcome.error("此任务没有这条执行记录: $executionId")
+            val full = mayReadExecution(execution, executionContext)
+            val heading = if (full) "执行详情" else "执行摘要（完整结果可在定时任务设置中查看）"
+            ToolOutcome.ok(
+                "$heading (任务=${task.name}):\n${formatExecution(execution, exact = full)}",
+                mapOf("taskId" to task.id, "executionId" to execution.id, "status" to execution.status, "fullResult" to full),
+            )
         }
-        return sb.toString().trimEnd()
+        val existing = db.scheduledTaskDao().getById(id) ?: return ToolOutcome.error("未找到任务: $id")
+        val records = db.scheduledTaskExecutionDao().queryByTaskId(id, limit)
+        if (records.isEmpty()) return ToolOutcome.ok("任务 ${existing.name}[id=$id] 暂无执行历史")
+        return ToolOutcome.ok(records.joinToString("\n", prefix = "执行历史 (任务=${existing.name}):\n") {
+            formatExecution(it, exact = false)
+        })
+    }
+
+    private fun formatExecution(execution: ScheduledTaskExecutionEntity, exact: Boolean): String {
+        val time = fmtDateTimeMin.get()?.format(Date(execution.executedAt)) ?: "未知"
+        val summary = if (exact) execution.replySummary else execution.replySummary.take(80)
+        val detail = when (execution.status) {
+            "success" -> "成功: $summary"
+            "failed" -> "失败: ${execution.errorMessage}"
+            "skipped" -> "跳过: ${summary.ifBlank { "条件不满足" }}"
+            ScheduledTaskRunner.STATUS_MISSED -> "错过执行: $summary"
+            else -> execution.status
+        }
+        val notice = when (execution.scheduledNoticeStatus) {
+            ScheduledTaskNoticeStatus.SENT -> " | 通知已发送"
+            ScheduledTaskNoticeStatus.RETRY -> " | 通知待重试"
+            ScheduledTaskNoticeStatus.PENDING -> " | 通知待发送"
+            null -> ""
+        }
+        return "• [$time] [执行编号=${execution.id}] $detail$notice"
     }
 
     companion object {
         private val A = io.zer0.muse.data.schedule.AutomationConfig.Condition
+        private const val BATTERY_CHANGE_RECURRING = "电量变化条件需要重复执行的任务，首次到期只记录电量"
+        private val ACTION_FIELDS = setOf("action_type", "note_title", "note_content", "note_tags", "notify_title", "notify_message", "tool_id", "tool_params")
+
+        internal fun mayReadExecution(execution: ScheduledTaskExecutionEntity, context: ToolExecutionContext?): Boolean {
+            if (context == null || context.isSubagentContext || context.sessionId.isNullOrBlank()) return false
+            return (execution.resultAssistantId.isNotBlank() && context.assistantId == execution.resultAssistantId) ||
+                (execution.resultSessionId.isNotBlank() && context.sessionId == execution.resultSessionId)
+        }
+
+        internal data class ResolvedAction(val type: String, val json: String)
+
+        internal fun resolveAction(args: Map<String, String>, name: String, prompt: String, existing: ScheduledTaskEntity?): ResolvedAction {
+            if (existing != null && args.keys.none { it in ACTION_FIELDS }) {
+                return ResolvedAction(existing.actionType, existing.actionConfigJson)
+            }
+            val type = args["action_type"]?.trim()?.takeIf(String::isNotEmpty) ?: existing?.actionType ?: Action.AI_PROMPT
+            val saved = existing?.takeIf { it.actionType == type }?.let { readScheduledActionConfig(type, it.actionConfigJson).config }
+            val config = when (type) {
+                Action.AI_PROMPT -> return ResolvedAction(type, "")
+                Action.CREATE_QUICK_NOTE -> mapOf(
+                    "title" to (args["note_title"]?.let(::JsonPrimitive) ?: saved?.get("title") ?: JsonPrimitive(name)),
+                    "content" to (args["note_content"]?.let(::JsonPrimitive) ?: saved?.get("content") ?: JsonPrimitive(prompt)),
+                    "tags" to (args["note_tags"]?.let(::JsonPrimitive) ?: saved?.get("tags") ?: JsonPrimitive("")),
+                )
+                Action.NOTIFY -> mapOf(
+                    "title" to (args["notify_title"]?.let(::JsonPrimitive) ?: saved?.get("title") ?: JsonPrimitive(name)),
+                    "message" to (args["notify_message"]?.let(::JsonPrimitive) ?: saved?.get("message") ?: JsonPrimitive(prompt)),
+                )
+                Action.CALL_TOOL -> {
+                    val tool = args["tool_id"]?.trim()?.let(::JsonPrimitive) ?: saved?.get("toolId")
+                        ?: throw IllegalArgumentException("call_tool 需要 tool_id")
+                    val params = args["tool_params"]?.let(::parseScheduledToolParameters) ?: saved?.get("params") ?: JsonObject(emptyMap())
+                    mapOf("toolId" to tool, "params" to params)
+                }
+                else -> throw IllegalArgumentException("不支持的定时任务动作: $type")
+            }
+            val json = Action(type, JsonObject(config)).toJson()
+            decodeScheduledAction(type, json)
+            return ResolvedAction(type, json)
+        }
 
         /** 从工具参数里取条件参数。 */
         internal fun conditionParamsOf(args: Map<String, String>): ConditionParams = ConditionParams(
@@ -206,6 +298,7 @@ class ScheduledTaskToolsImpl(private val context: Context) {
             keyword = args["condition_keyword"],
             tag = args["condition_tag"],
             minLevel = args["condition_min_level"],
+            changePoints = args["condition_change_points"],
         )
 
         /** 条件参数集合。用具名对象而非 6 个并列参数,调用点不会错位。 */
@@ -215,6 +308,7 @@ class ScheduledTaskToolsImpl(private val context: Context) {
             val keyword: String? = null,
             val tag: String? = null,
             val minLevel: String? = null,
+            val changePoints: String? = null,
         )
 
         /**
@@ -266,6 +360,8 @@ class ScheduledTaskToolsImpl(private val context: Context) {
             A.CONTAINS -> params.keyword?.trim().takeUnless { it.isNullOrEmpty() }?.let { mapOf("keyword" to it) }
             A.QUICK_NOTE_EXISTS -> quickNoteConfig(params)
             A.BATTERY_LEVEL -> batteryConfig(params)
+            A.BATTERY_CHANGE -> params.changePoints?.trim()?.toIntOrNull()?.takeIf { it in 1..100 }
+                ?.let { mapOf("changePoints" to it.toString()) }
             A.CHARGING, A.NETWORK_AVAILABLE -> emptyMap()
             else -> null
         }
@@ -303,7 +399,9 @@ class ScheduledTaskToolsImpl(private val context: Context) {
                 "condition_type=quick_note_exists 需要 condition_keyword 或 condition_tag 至少一个"
             A.BATTERY_LEVEL ->
                 "condition_type=battery_level 需要 condition_min_level(1-100)"
-            else -> "不支持的条件类型: $conditionType(可用: always/network_available/time_range/contains/quick_note_exists/battery_level/charging)"
+            A.BATTERY_CHANGE ->
+                "condition_type=battery_change 需要 condition_change_points(1-100)，并使用重复执行间隔"
+            else -> "不支持的条件类型: $conditionType(可用: always/network_available/time_range/contains/quick_note_exists/battery_level/battery_change/charging)"
         }
 
         /** 给用户/模型看的一行条件摘要。 */

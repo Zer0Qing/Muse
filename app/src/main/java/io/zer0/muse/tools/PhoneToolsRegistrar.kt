@@ -13,6 +13,7 @@ class PhoneToolsRegistrar(
     private val toolRegistry: ToolRegistry,
 ) {
     private val impl = PhoneToolsImpl(context)
+    private val contacts = ContactTools(context)
 
     init {
         registerAll()
@@ -111,7 +112,7 @@ class PhoneToolsRegistrar(
             ),
         ) { impl.execGetDeviceInfoOutcome(emptyMap()) }
 
-        toolRegistry.register(
+        toolRegistry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "get_contacts_count",
                 description = "获取通讯录联系人数量。需要 READ_CONTACTS 权限。",
@@ -120,22 +121,23 @@ class PhoneToolsRegistrar(
                 category = "built-in",
                 riskLevel = ToolRiskLevel.NORMAL,
             ),
-        ) { args -> impl.execGetContactsCount(args) }
+        ) { args -> contacts.count(args) }
 
-        toolRegistry.register(
+        toolRegistry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "get_contacts_list",
                 description = "获取通讯录联系人列表。需要 READ_CONTACTS 权限。",
                 parameters = mapOf(
-                    "limit" to "返回数量,默认 20",
+                    "limit" to "返回数量，1–100，默认 20。用 get_contacts_count 查看匹配总数",
                     "filter" to "按名称过滤",
+                    "include_phone" to "是否包含号码，默认 true。仅需姓名时传 false",
                 ),
                 required = emptySet(),
-                parameterTypes = mapOf("limit" to "integer"),
+                parameterTypes = mapOf("limit" to "integer", "include_phone" to "boolean"),
                 category = "built-in",
                 riskLevel = ToolRiskLevel.NORMAL,
             ),
-        ) { args -> impl.execGetContactsList(args) }
+        ) { args -> contacts.list(args) }
 
         toolRegistry.register(
             ToolRegistry.ToolDef(
@@ -151,10 +153,10 @@ class PhoneToolsRegistrar(
             ),
         ) { args -> impl.execSendSms(args) }
 
-        toolRegistry.register(
+        toolRegistry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "add_contact",
-                description = "添加一个联系人。需要 WRITE_CONTACTS 权限。",
+                description = "打开系统的新建联系人表单，预填写资料，由用户决定是否保存。",
                 parameters = mapOf(
                     "name" to "联系人姓名",
                     "phone" to "手机号",

@@ -39,6 +39,28 @@ interface AssistantDao {
     @Query("UPDATE assistants SET mcpServerIdsJson = :idsJson WHERE id = :id")
     suspend fun updateMcpServerIds(id: String, idsJson: String)
 
+    @Query(
+        """UPDATE assistants SET mcpServerIdsJson = :serverIds, toolIdsJson = :toolIds
+           WHERE id = :id AND enabled = 1
+           AND mcpServerIdsJson = :expectedServerIds AND toolIdsJson = :expectedToolIds""",
+    )
+    suspend fun updateMcpTrialAccess(
+        id: String,
+        expectedServerIds: String,
+        expectedToolIds: String,
+        serverIds: String,
+        toolIds: String,
+    ): Int
+
+    @Query(
+        """UPDATE assistants SET skillIdsJson = :skills, toolIdsJson = :tools
+           WHERE id = 'default' AND skillIdsJson = :expectedSkills AND toolIdsJson = :expectedTools""",
+    )
+    suspend fun updateDefaultCapabilityIds(expectedSkills: String, expectedTools: String, skills: String, tools: String): Int
+
+    @Query("UPDATE assistants SET systemPrompt = :replacement WHERE id = 'default' AND systemPrompt = :expected")
+    suspend fun replaceDefaultPrompt(expected: String, replacement: String): Int
+
     @Query("SELECT COUNT(*) FROM assistants")
     suspend fun count(): Int
 

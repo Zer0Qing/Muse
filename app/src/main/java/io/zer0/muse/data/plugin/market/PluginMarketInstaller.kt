@@ -42,7 +42,7 @@ internal class PluginMarketInstaller(
     fun discard(plan: PluginInstallPlan) {
         val staged = plan.stagedFile
         if (staged.name != PluginDownloadClient.stagedFileName(plan.entry)) return
-        runCatching { if (staged.isFile) staged.delete() }
+        PluginDownloadClient.discardStagedArtifact(staged)
     }
 
     private fun sha256Hex(file: File): String {

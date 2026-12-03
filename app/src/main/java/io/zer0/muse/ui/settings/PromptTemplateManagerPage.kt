@@ -318,6 +318,9 @@ fun PromptTemplateManagerPage(onBack: () -> Unit) {
                         value = editorContent,
                         onValueChange = { editorContent = it },
                         label = { Text(stringResource(R.string.prompt_template_manager_content)) },
+                        supportingText = if (template.id.startsWith("bi_")) null else {
+                            { Text(stringResource(R.string.prompt_template_draft_field_hint)) }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = EDITOR_CONTENT_MIN_HEIGHT),

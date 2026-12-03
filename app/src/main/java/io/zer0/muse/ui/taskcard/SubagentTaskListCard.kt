@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.taskcard
 
+import io.zer0.muse.ui.theme.MuseIconSizes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -504,17 +504,13 @@ private fun SubagentThreadRow(threadId: String, assistantId: String, onClick: ((
         // 这类行没有对应任务，取消语义不适用 —— 给的是「了结这个线程」。
         // 没有它，跑完但没自动收尾的线程会在卡片里一直挂着。
         if (onClose != null) {
-            IconButton(
+            MuseTactileButton(
+                icon = MuseIcons.x,
                 onClick = onClose,
-                modifier = Modifier.size(48.dp),
-            ) {
-                Icon(
-                    imageVector = MuseIcons.x,
-                    contentDescription = stringResource(R.string.subagent_task_close_cd),
-                    tint = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
+                contentDescription = stringResource(R.string.subagent_task_close_cd),
+                tint = MaterialTheme.colorScheme.outline,
+                iconSize = MuseIconSizes.iconSmallTiny,
+            )
         }
     }
 }

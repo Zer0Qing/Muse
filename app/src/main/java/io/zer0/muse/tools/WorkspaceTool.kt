@@ -452,7 +452,7 @@ object WorkspaceTool {
         val targets = when (name) {
             NAME_MOVE -> listOfNotNull(args["from"], args["to"])
             NAME_COPY -> listOfNotNull(args["to"])
-            NAME_WRITE, NAME_EDIT, NAME_DELETE, NAME_MKDIR -> listOfNotNull(args["path"])
+            NAME_WRITE, NAME_EDIT, NAME_DELETE, NAME_MKDIR, WorkspaceDocumentTool.NAME -> listOfNotNull(args["path"])
             else -> return null
         }
         if (targets.isEmpty()) return null
@@ -814,6 +814,7 @@ object WorkspaceTool {
 class WorkspaceToolsRegistrar(
     private val toolRegistry: ToolRegistry,
     private val workspaceManager: WorkspaceManager,
+    private val artifacts: io.zer0.muse.data.artifact.ArtifactRepository,
 ) {
     init {
         registerAll()
@@ -821,6 +822,9 @@ class WorkspaceToolsRegistrar(
 
     /** 注册全部工作区工具。 */
     fun registerAll() {
+        toolRegistry.registerOutcomeWithContext(WorkspaceDocumentTool.toolDef()) { args, context ->
+            WorkspaceDocumentTool.execute(args, context, workspaceManager, artifacts)
+        }
         WorkspaceTool.toolDefs().forEach { def ->
             toolRegistry.registerWithContext(def) { args, context ->
                 WorkspaceTool.execute(

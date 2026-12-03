@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_market_approval_unavailable">Der Plugin-Marktplatz ist vorübergehend nicht verfügbar. Versuche es später erneut.</string>
+    <string name="plugin_market_approval_prepare_failed">Die Plugin-Installation konnte nicht vorbereitet werden. Versuche es erneut.</string>
+</resources>

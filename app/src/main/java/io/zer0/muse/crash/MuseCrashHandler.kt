@@ -327,23 +327,21 @@ class MuseCrashHandler private constructor(private val appContext: Context) : Th
          * 查询串、请求头、路径段、以及 PEM 块里。只认 `apiKey=` 一种写法时，
          * `?key=`、`?token=`、`x-api-key:` 全都是漏网的。
          */
+        private val QUERY_CREDENTIAL = Regex("""(?i)([?&](?:key|token|api[_-]?key|apikey|access[_-]?token)=)[^&\s"'<>]+""")
+        private val NAMED_CREDENTIAL = Regex("""(?i)(api[_-]?key\s*[=:]\s*)[^&\s"'<>]+""")
+        private val HEADER_CREDENTIAL = Regex("""(?i)((?:authorization|x-api-key|x-auth-token)\s*:\s*)(?:bearer\s+)?[^\s\r\n,;<>}]+""")
+        private val BEARER_TOKEN = Regex("""(?i)(bearer\s+)[A-Za-z0-9\-_.=]+""")
+        private val PROVIDER_KEY = Regex("""\bsk-(?:ant-)?[A-Za-z0-9\-_]{20,}""")
+        private val BOT_TOKEN = Regex("""(/bot\d+:)[^/\s]+""")
+        private val PEM_PRIVATE_KEY = Regex("""-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----""")
         private val REDACT_PATTERNS = listOf(
-            // URL 查询串里的凭据：?key=… / &token=… / ?api_key=… / ?apikey=…
-            Regex("""(?i)([?&](?:key|token|api[_-]?key|apikey|access[_-]?token)=)[^&\s"'<>]+"""),
-            // 其它位置的 apiKey=xxx / api_key=xxx
-            Regex("""(?i)(api[_-]?key\s*[=:]\s*)[^&\s"'<>]+"""),
-            // 请求头：Authorization / x-api-key / x-auth-token
-            Regex("""(?i)((?:authorization|x-api-key|x-auth-token)\s*:\s*)(?:bearer\s+)?[^\s\r\n,;<>}]+"""),
-            // 裸 Bearer xxx
-            Regex("""(?i)(bearer\s+)[A-Za-z0-9\-_.=]+"""),
-            // OpenAI sk- / Anthropic sk-ant- 开头的 key(至少 20 字符)
-            Regex("""\bsk-(?:ant-)?[A-Za-z0-9\-_]{20,}"""),
-            // 令牌在路径里：/bot<数字>:<令牌>/ (Telegram Bot API 的形状)
-            Regex("""(/bot\d+:)[^/\s]+"""),
-            // PEM 私钥正文
-            Regex(
-                """-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----""",
-            ),
+            QUERY_CREDENTIAL,
+            NAMED_CREDENTIAL,
+            HEADER_CREDENTIAL,
+            BEARER_TOKEN,
+            PROVIDER_KEY,
+            BOT_TOKEN,
+            PEM_PRIVATE_KEY,
         )
 
         fun redactSensitive(text: String): String {
@@ -498,34 +496,31 @@ class MuseCrashHandler private constructor(private val appContext: Context) : Th
         /**
          * v1.95: 把全部崩溃日志 + 设备信息打包成 zip,供邮件附件一键发送。
          *
-         * zip 内含 device_info.txt(设备/版本摘要)+ 各崩溃日志文件。
+         * zip 内含 device_info.txt(设备/版本摘要)与逐次崩溃的堆栈摘要。
          * 位于 cacheDir(已通过 FileProvider 暴露),无日志时返回 null。
          */
         fun packageCrashLogsToZip(appContext: Context): File? {
-            val logs = listCrashLogs(appContext)
-            val zipFile = File(appContext.cacheDir, "muse_crash_logs.zip")
-            // 无论有无日志都生成 zip(至少包含设备信息),便于用户反馈
-            zipFile.outputStream().use { fos ->
-                java.util.zip.ZipOutputStream(fos).use { zos ->
-                    val deviceInfo = buildString {
-                        appendLine("===== muse crash report =====")
-                        appendLine("Time: ${Date()}")
-                        appendLine("Brand: ${Build.BRAND}")
-                        appendLine("Model: ${Build.MODEL}")
-                        appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
-                        appendLine("ABIs: ${Build.SUPPORTED_ABIS.joinToString(",")}")
-                    }
+            val logs = listCrashLogs(appContext).filter(File::isFile)
+            if (logs.isEmpty()) return null
+            val zipFile = File.createTempFile("muse-crash-reports-", ".zip", appContext.cacheDir)
+            var complete = false
+            try {
+                java.util.zip.ZipOutputStream(zipFile.outputStream().buffered()).use { zos ->
                     zos.putNextEntry(java.util.zip.ZipEntry("device_info.txt"))
-                    zos.write(deviceInfo.toByteArray())
+                    zos.write("Android API: ${Build.VERSION.SDK_INT}\nABIs: ${Build.SUPPORTED_ABIS.joinToString()}".encodeToByteArray())
                     zos.closeEntry()
-                    logs.forEach { log ->
-                        zos.putNextEntry(java.util.zip.ZipEntry(log.name))
-                        zos.write(log.readBytes())
+                    logs.forEachIndexed { index, log ->
+                        val summary = CrashShareSummary.read(log)
+                        zos.putNextEntry(java.util.zip.ZipEntry("crash-${index + 1}.txt"))
+                        zos.write(summary.encodeToByteArray())
                         zos.closeEntry()
                     }
                 }
+                complete = true
+                return zipFile
+            } finally {
+                if (!complete) zipFile.delete()
             }
-            return zipFile.takeIf { logs.isNotEmpty() }
         }
 
         /**

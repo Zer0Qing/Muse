@@ -717,17 +717,6 @@
     </issue>
 
     <issue
-        id="SelectedPhotoAccess"
-        message="Your app is currently not handling Selected Photos Access introduced in Android 14+"
-        errorLine1="    &lt;uses-permission android:name=&quot;android.permission.READ_MEDIA_IMAGES&quot; />"
-        errorLine2="                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/AndroidManifest.xml"
-            line="52"
-            column="36"/>
-    </issue>
-
-    <issue
         id="TestManifestGradleConfiguration"
         message="Please use debugImplementation."
         errorLine1="    testImplementation(&quot;androidx.compose.ui:ui-test-manifest&quot;)"

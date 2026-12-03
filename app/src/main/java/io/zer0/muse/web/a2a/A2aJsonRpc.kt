@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 
 /**
@@ -22,6 +23,8 @@ internal object A2aJsonRpc {
         val params: JsonObject? = null,
         val errorCode: Int? = null,
         val errorMessage: String? = null,
+        val notification: Boolean = false,
+        val invalidParamsShape: Boolean = false,
     )
 
     /**
@@ -38,21 +41,30 @@ internal object A2aJsonRpc {
         val obj = parsed as? JsonObject
             ?: return Decision(errorCode = A2aErrors.INVALID_REQUEST, errorMessage = "request must be a JSON object")
         val envelopeId = obj["id"] ?: JsonNull
-        if ((obj["jsonrpc"] as? JsonPrimitive)?.contentOrNull != "2.0") {
+        if (envelopeId !is JsonPrimitive || (!envelopeId.isString && envelopeId.booleanOrNull != null)) {
+            return Decision(errorCode = A2aErrors.INVALID_REQUEST, errorMessage = "id must be a string, number or null")
+        }
+        if (obj["jsonrpc"] != JsonPrimitive("2.0")) {
             return Decision(
                 envelopeId = envelopeId,
                 errorCode = A2aErrors.INVALID_REQUEST,
                 errorMessage = "jsonrpc must be 2.0",
             )
         }
-        val method = (obj["method"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        val method = obj.stringField("method")?.takeIf { it.isNotBlank() }
             ?: return Decision(
                 envelopeId = envelopeId,
                 errorCode = A2aErrors.INVALID_REQUEST,
                 errorMessage = "missing method",
             )
-        val params = obj["params"] as? JsonObject
-        return Decision(method = method, envelopeId = envelopeId, params = params)
+        val rawParams = obj["params"]
+        return Decision(
+            method = method,
+            envelopeId = envelopeId,
+            params = rawParams as? JsonObject,
+            notification = "id" !in obj,
+            invalidParamsShape = rawParams != null && rawParams != JsonNull && rawParams !is JsonObject,
+        )
     }
 
     /**
@@ -69,3 +81,6 @@ internal object A2aJsonRpc {
         return (envelopeId as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
     }
 }
+
+internal fun JsonObject.stringField(name: String): String? =
+    (get(name) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull

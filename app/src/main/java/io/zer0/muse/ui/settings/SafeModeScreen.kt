@@ -5,7 +5,6 @@ import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,9 +43,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.crash.CrashShareSummary
 import io.zer0.muse.crash.MuseCrashHandler
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
@@ -55,6 +56,8 @@ import io.zer0.muse.ui.theme.MuseMonoFontFamily
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.util.ShareIntentHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * v2.0+: Safe Mode 极简 UI(上次崩溃后展示)。
@@ -64,7 +67,7 @@ import io.zer0.muse.util.ShareIntentHelper
  *  - 中部:崩溃时间 + 崩溃堆栈摘要(垂直滚动,等宽字体)
  *  - 底部:垂直排列的操作按钮(MuseCardPress 触觉风格,无涟漪)
  *    a) 继续正常启动 — 清除 Safe Mode 标记并杀进程冷启动
- *    b) 查看完整崩溃日志 — 通过 Intent 分享崩溃日志文件
+ *    b) 分享崩溃摘要 — 经系统分享选择接收方
  *    c) 清除所有数据并重启 — ActivityManager.clearApplicationUserData
  *    d) 复制崩溃信息 — 复制到剪贴板
  *
@@ -86,10 +89,15 @@ fun SafeModeScreen() {
         mutableStateOf(io.zer0.muse.data.plugin.PluginKillSwitch.isDisabled(context))
     }
 
-    // 优先从 SP 读取结构化崩溃信息(v2.0+),为空时回退到崩溃日志文件
-    val crashTime = remember { MuseCrashHandler.getCrashTime(context) }
-    val crashTrace = remember {
-        MuseCrashHandler.getCrashTrace(context) ?: MuseCrashHandler.readLatestCrashLog(context)
+    val crashTime = remember(context) { MuseCrashHandler.getCrashTime(context) }
+    var crashTrace by remember(context) { mutableStateOf<String?>(null) }
+    LaunchedEffect(context) {
+        crashTrace = withContext(Dispatchers.IO) {
+            val latest = resultOf {
+                MuseCrashHandler.listCrashLogs(context).firstOrNull { it.isFile }?.let(CrashShareSummary::read)
+            }.onError { _, _ -> Logger.w("SafeModeScreen", "Could not read the latest crash summary") }.getOrNull()
+            latest ?: MuseCrashHandler.getCrashTrace(context)?.takeIf { it.isNotBlank() }?.let(CrashShareSummary::fromTrace)
+        }
     }
 
     Surface(
@@ -131,9 +139,18 @@ fun SafeModeScreen() {
                     (context as? Activity)?.finishAffinity()
                     android.os.Process.killProcess(android.os.Process.myPid())
                 },
-                onViewFullLog = { shareCrashLog(context) },
+                onShareSummary = {
+                    crashTrace?.let { summary ->
+                        ShareIntentHelper.shareTextOrFileSafely(
+                            context = context,
+                            mime = "text/plain",
+                            content = summary,
+                            subject = context.getString(R.string.safe_mode_view_full_log),
+                        )
+                    }
+                },
                 onClearData = { showClearDataConfirm = true },
-                onCopyInfo = { copyCrashInfo(context, crashTime, crashTrace) },
+                onCopyInfo = { crashTrace?.let { copyCrashInfo(context, it) } },
                 onShowRecoveryGuide = { showRecoveryGuide = true },
                 pluginsDisabled = pluginsDisabled,
                 onTogglePlugins = {
@@ -300,7 +317,7 @@ private fun CrashInfoCard(crashTime: String?, crashTrace: String?) {
 private fun ActionButtons(
     crashTrace: String?,
     onContinueNormal: () -> Unit,
-    onViewFullLog: () -> Unit,
+    onShareSummary: () -> Unit,
     onClearData: () -> Unit,
     onCopyInfo: () -> Unit,
     onShowRecoveryGuide: () -> Unit,
@@ -347,7 +364,7 @@ private fun ActionButtons(
             description = stringResource(R.string.safe_mode_view_full_log_desc),
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
             contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            onClick = onViewFullLog,
+            onClick = onShareSummary,
             enabled = !crashTrace.isNullOrBlank(),
         )
         // c) 清除所有数据并重启 — error 强调色,危险操作
@@ -433,42 +450,6 @@ private fun SafeModeActionButton(
 }
 
 /**
- * 通过 Intent 分享崩溃日志文件(txt)。
- *
- * 优先取最新一份崩溃日志文件,通过 FileProvider 暴露 URI,
- * 用 ACTION_SEND 分享给外部应用(邮件 / 文件管理 / 聊天应用等)。
- */
-private fun shareCrashLog(context: Context) {
-    val logs = MuseCrashHandler.listCrashLogs(context)
-    val logFile = logs.firstOrNull()
-    if (logFile == null) {
-        MuseToast.show(context.getString(R.string.safe_mode_no_crash_log))
-        return
-    }
-    runCatching {
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            logFile,
-        )
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "muse crash log — ${logFile.name}")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        ShareIntentHelper.startChooserSafely(
-            context,
-            shareIntent,
-            context.getString(R.string.safe_mode_view_full_log),
-        )
-    }.onFailure { e ->
-        Logger.w("SafeModeScreen", "shareCrashLog failed", e)
-        MuseToast.show(context.getString(R.string.safe_mode_share_log_failed))
-    }
-}
-
-/**
  * 清除应用全部数据并重启。
  *
  * API 19+: ActivityManager.clearApplicationUserData 系统级清除(files / databases / SP / cache),
@@ -505,24 +486,8 @@ private fun manualClearData(context: Context) {
     android.os.Process.killProcess(android.os.Process.myPid())
 }
 
-/**
- * 复制崩溃信息(时间 + 堆栈)到剪贴板。
- */
-private fun copyCrashInfo(context: Context, crashTime: String?, crashTrace: String?) {
-    val text = buildString {
-        if (!crashTime.isNullOrBlank()) {
-            appendLine(context.getString(R.string.audit_crash_time, crashTime))
-            appendLine()
-        }
-        if (!crashTrace.isNullOrBlank()) {
-            appendLine(context.getString(R.string.audit_crash_stack))
-            append(crashTrace)
-        }
-        if (isEmpty()) {
-            append(context.getString(R.string.audit_crash_info_empty))
-        }
-    }
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText("muse crash info", text))
+private fun copyCrashInfo(context: Context, summary: String) {
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.safe_mode_copy_crash_info), summary))
     MuseToast.show(context.getString(R.string.main_activity_crash_log_copied))
 }

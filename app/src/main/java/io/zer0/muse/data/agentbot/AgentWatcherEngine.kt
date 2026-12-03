@@ -48,6 +48,11 @@ interface WatcherNotificationSink {
     fun notify(watcher: AgentWatcherEntity, message: String)
 }
 
+enum class GitHubChangePublication {
+    COMMITTED,
+    OUT_OF_SCOPE,
+}
+
 /** 云端 Watcher 托管出口；只有存在在线节点时才会被调用。 */
 interface WatcherCloudHost {
     suspend fun findOnlineNode(): RemoteComputeNodeEntity?
@@ -78,13 +83,16 @@ class AgentWatcherEngine(
     private val cloudHost: WatcherCloudHost? = null,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS,
-    // true: new conversation message; false: already delivered or origin no longer exists; throw to retry.
-    private val publishGitHubChange: suspend (AgentWatcherEntity, String, String) -> Boolean = { _, _, _ -> false },
+    private val publishGitHubChange: suspend (AgentWatcherEntity, String, String) -> GitHubChangePublication =
+        { _, _, _ -> GitHubChangePublication.OUT_OF_SCOPE },
     private val githubScheduleEnabled: suspend () -> Boolean = { true },
 ) {
 
     private var loopJob: Job? = null
     private val watcherClaims = ConcurrentHashMap<String, Mutex>()
+
+    /** 进程内通知退避状态：保留失败可见性，重启后从待投递标记重新开始。 */
+    private val watcherNotificationBackoff = ConcurrentHashMap<String, WatcherNotificationBackoff.State>()
 
     fun observeAll(): Flow<List<AgentWatcherEntity>> = dao.observeAll()
 
@@ -299,8 +307,11 @@ class AgentWatcherEngine(
         return claim.withLock {
             val current = dao.getById(watcherId)
                 ?: return@withLock WatcherCheckOutcome.Skipped(watcherId, "MISSING")
+            if (!isWatcherActionAllowed(current, manual = force)) {
+                return@withLock WatcherCheckOutcome.Skipped(watcherId, "SCHEDULE_DISABLED")
+            }
             if (hasPendingNotification(current)) {
-                retryPendingNotification(current)
+                retryPendingNotification(current, manual = force)
                 return@withLock WatcherCheckOutcome.Skipped(watcherId, "NOTIFICATION_RETRY")
             }
             if (current.status != AgentWatcherStatus.ACTIVE) {
@@ -309,11 +320,11 @@ class AgentWatcherEngine(
             if ((!force && current.nextCheckAt > at) || (force && current.lastCheckedAt > 0 && current.lastCheckedAt >= at)) {
                 return@withLock WatcherCheckOutcome.Skipped(current.watcherId, "CLAIMED")
             }
-            checkWatcherClaimed(current, at)
+            checkWatcherClaimed(current, at, manual = force)
         }
     }
 
-    private suspend fun checkWatcherClaimed(watcher: AgentWatcherEntity, at: Long): WatcherCheckOutcome {
+    private suspend fun checkWatcherClaimed(watcher: AgentWatcherEntity, at: Long, manual: Boolean): WatcherCheckOutcome {
         val nextCheckAt = at + intervalMillis(watcher)
 
         if (watcher.scriptKind == GitHubPullRequestWatcher.KIND && watcher.computeTarget != ComputeTargetRouter.TARGET_LOCAL) {
@@ -322,7 +333,7 @@ class AgentWatcherEngine(
         return if (watcher.computeTarget == ComputeTargetRouter.TARGET_CLOUD) {
             tryDelegateToCloud(watcher, at, nextCheckAt)
         } else {
-            checkLocalWatcher(watcher, at, nextCheckAt)
+            checkLocalWatcher(watcher, at, nextCheckAt, manual)
         }
     }
 
@@ -330,6 +341,7 @@ class AgentWatcherEngine(
         watcher: AgentWatcherEntity,
         at: Long,
         nextCheckAt: Long,
+        manual: Boolean,
     ): WatcherCheckOutcome {
 
         val rawOutput = try {
@@ -412,7 +424,7 @@ class AgentWatcherEngine(
             nextCheckAt = nextCheckAt,
             lastError = pendingMarker,
         )
-        retryPendingNotification(updatedWatcher)
+        retryPendingNotification(updatedWatcher, manual)
         return WatcherCheckOutcome.Changed(
             watcherId = watcher.watcherId,
             fingerprint = fingerprint,
@@ -545,29 +557,47 @@ class AgentWatcherEngine(
         }
     }
 
-    private suspend fun retryPendingNotification(watcher: AgentWatcherEntity): Boolean {
+    private suspend fun isWatcherActionAllowed(watcher: AgentWatcherEntity, manual: Boolean): Boolean =
+        manual || watcher.scriptKind != GitHubPullRequestWatcher.KIND || githubScheduleEnabled()
+
+    private suspend fun retryPendingNotification(watcher: AgentWatcherEntity, manual: Boolean = false) {
         val marker = watcher.lastError
-        if (!hasPendingNotification(watcher)) return false
+        if (!hasPendingNotification(watcher) || !isWatcherActionAllowed(watcher, manual)) return
+        val backoff = watcherNotificationBackoff[watcher.watcherId]
+        if (!manual && backoff != null && backoff.attempts >= 2 && !WatcherNotificationBackoff.isDue(backoff, clock())) {
+            Logger.i(TAG, "pending watcher notification deferred by backoff: ${watcher.watcherId}")
+            return
+        }
         val pending = decodePendingNotification(marker)
         if (pending == null) {
             Logger.w(TAG, "pending watcher notification marker is invalid: ${watcher.watcherId}")
-            return true
+            return
         }
         try {
             if (watcher.scriptKind == GitHubPullRequestWatcher.KIND) {
                 val deliveryKey = "${watcher.lastCheckedAt}:${watcher.lastFingerprint}"
-                if (publishGitHubChange(watcher, deliveryKey, pending.message)) notifier.notify(watcher, pending.message)
+                if (publishGitHubChange(watcher, deliveryKey, pending.message) == GitHubChangePublication.COMMITTED) {
+                    // A committed message can predate a failed or interrupted system notification.
+                    if (!isWatcherActionAllowed(watcher, manual)) return
+                    notifier.notify(watcher, pending.message)
+                }
             } else {
                 notifier.notify(watcher, pending.message)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val previous = watcherNotificationBackoff[watcher.watcherId]
+            watcherNotificationBackoff[watcher.watcherId] = if (previous == null) {
+                WatcherNotificationBackoff.firstFailure(clock())
+            } else {
+                WatcherNotificationBackoff.next(previous, clock(), paused = false)
+            }
             Logger.w(TAG, "notify watcher failed: " + watcher.watcherId + ": " + e.message)
-            return true
+            return
         }
+        watcherNotificationBackoff.remove(watcher.watcherId)
         dao.clearPendingNotification(watcher.watcherId, marker)
-        return true
     }
 
     private fun hasPendingNotification(watcher: AgentWatcherEntity): Boolean =
@@ -885,19 +915,22 @@ class LlmWatcherAnnouncer(
 class MuseWatcherNotificationSink(
     private val context: Context,
 ) : WatcherNotificationSink {
+    private val manager by lazy { MuseNotificationManager(context) }
 
     override fun notify(watcher: AgentWatcherEntity, message: String) {
         val title = watcher.title.ifBlank { context.getString(R.string.agent_hub_tab_follow_up) }
-        MuseNotificationManager(context).notifyReminder(
+        val isGitHub = watcher.scriptKind == GitHubPullRequestWatcher.KIND
+        val posted = manager.notifyReminder(
             title = title,
             message = message,
             notificationId = watcher.watcherId.hashCode(),
-            target = if (watcher.scriptKind == GitHubPullRequestWatcher.KIND) {
+            target = if (isGitHub) {
                 MuseNotificationTarget.Session(watcher.originSessionId)
             } else {
                 MuseNotificationTarget.Home
             },
         )
+        if (isGitHub && !posted) throw java.io.IOException("GitHub PR notification could not be posted")
     }
 }
 

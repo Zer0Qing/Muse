@@ -3,12 +3,14 @@ package io.zer0.muse.channel
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.common.AppJson
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.channel.ChannelConversationStore.Conversation
 import io.zer0.muse.channel.ChannelConversationStore.Turn
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -124,6 +126,107 @@ class ChannelConversationShardTest {
         assertNotNull("分片必须能解码", decoded)
         assertEquals(key, decoded!!.first)
         assertEquals("重启后要还在", decoded.second.turns.first().text)
+    }
+
+    @Test
+    fun `compression persists the attachment with its own conversation and clear revokes it`() {
+        val first = Turn(
+            role = "user",
+            text = "document",
+            at = 100L,
+            mediaKind = "file",
+            mediaPath = File(context.filesDir, "channel_media/received.pdf").absolutePath,
+            dispatchId = "archive-test-file",
+        )
+        val second = Turn("assistant", "reply", at = 101L)
+        val key = ChannelConversationStore.key(channelA, "peer-1")
+        val shard = File(shardDir, ChannelConversationFiles.shardName(key))
+        ChannelConversationStore.appendTurn(channelA, "peer-1", first)
+        ChannelConversationStore.appendTurn(channelA, "peer-1", second)
+        ChannelConversationStore.append(channelB, "peer-2", "user", "another contact")
+
+        val before = shard.readText()
+        assertTrue(ProcessWriteGate.begin())
+        try {
+            assertFalse(ChannelConversationStore.applyCompression(channelA, "peer-1", "", listOf(first), "summary"))
+            assertEquals(before, shard.readText())
+            assertTrue(ChannelConversationStore.conversation(channelA, "peer-1")?.archivedAttachments.orEmpty().isEmpty())
+        } finally {
+            ProcessWriteGate.end()
+        }
+
+        assertTrue(ChannelConversationStore.applyCompression(channelA, "peer-1", "", listOf(first), "summary"))
+        ChannelConversationStore.appendTurn(channelA, "peer-1", first)
+        val restored = requireNotNull(ChannelConversationFiles.decode(shard.readText())).second
+        val ref = ChannelConversationStore.AttachmentRef(first.mediaPath, first.at)
+        assertEquals(listOf(second), restored.turns)
+        assertEquals(listOf(ref), restored.archivedAttachments)
+        assertEquals(listOf(ref), restored.attachmentReferences())
+        assertTrue(ChannelConversationStore.conversation(channelB, "peer-2")?.attachmentReferences().orEmpty().isEmpty())
+
+        val generation = ProcessWriteGate.generation
+        val selection = ChannelAttachmentSelection(channelA, channelA, "peer-1", ref.path, generation)
+        assertTrue(selection.hasSource(restored, generation))
+        assertFalse(selection.hasSource(restored, generation + 1))
+        assertFalse(selection.hasSource(ChannelConversationStore.conversation(channelB, "peer-2"), generation))
+        ChannelConversationStore.clear(channelA, "peer-1")
+        assertFalse(selection.hasSource(ChannelConversationStore.conversation(channelA, "peer-1"), generation))
+        assertFalse(shard.exists())
+    }
+
+    @Test
+    fun `older shards without attachment index still list attachments in active turns`() {
+        val old = """{
+            "key":"account|peer",
+            "conversation":{
+                "turns":[{"role":"user","text":"file","at":4,"mediaPath":"/local/channel_media/old.pdf"}]
+            }
+        }"""
+        val restored = requireNotNull(ChannelConversationFiles.decode(old)).second
+        assertTrue(restored.archivedAttachments.isEmpty())
+        assertEquals(
+            listOf(ChannelConversationStore.AttachmentRef("/local/channel_media/old.pdf", 4L)),
+            restored.attachmentReferences(),
+        )
+    }
+
+    @Test
+    fun `recovery requires a real local file and a previous user turn recorded for this account and contact`() {
+        val directory = File(context.filesDir, CHANNEL_MEDIA_DIRECTORY).apply { mkdirs() }
+        val stored = File.createTempFile("attachment-recovery-", ".pdf", directory)
+        try {
+            val oldTurn = Turn("user", "legacy file placeholder", at = 10L, dispatchId = "previous-user-turn")
+            ChannelConversationStore.appendTurn(channelA, "peer-1", oldTurn)
+            assertTrue(ChannelConversationStore.applyCompression(channelA, "peer-1", "", listOf(oldTurn), "old summary"))
+            val entry = ChannelInbox.Inbound(
+                platform = ChannelPlatform.FEISHU.name,
+                sourceChannelId = channelA,
+                from = "peer-1",
+                mediaPath = stored.absolutePath,
+                dispatchId = oldTurn.dispatchId,
+                timestamp = oldTurn.at,
+            )
+            ChannelConversationStore.recoverAttachmentReferences(
+                listOf(
+                    entry.copy(replyRouteId = "other-account"),
+                    entry.copy(from = "peer-2"),
+                    entry.copy(dispatchId = "never-written"),
+                    entry.copy(mediaPath = File(directory, "missing.pdf").absolutePath),
+                ),
+            )
+            assertTrue(ChannelConversationStore.conversation(channelA, "peer-1")?.attachmentReferences().orEmpty().isEmpty())
+
+            repeat(2) { ChannelConversationStore.recoverAttachmentReferences(listOf(entry)) }
+            val ref = ChannelConversationStore.AttachmentRef(stored.canonicalPath, oldTurn.at)
+            assertEquals(listOf(ref), ChannelConversationStore.conversation(channelA, "peer-1")?.archivedAttachments)
+
+            ChannelConversationStore.clear(channelA, "peer-1")
+            ChannelConversationStore.append(channelA, "peer-1", "user", "new after reset")
+            ChannelConversationStore.recoverAttachmentReferences(listOf(entry))
+            assertTrue(ChannelConversationStore.conversation(channelA, "peer-1")?.attachmentReferences().orEmpty().isEmpty())
+        } finally {
+            stored.delete()
+        }
     }
 
     @Test

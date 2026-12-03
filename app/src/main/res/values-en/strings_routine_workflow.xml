@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="routine_workflow_mode">Run step by step</string>
+    <string name="routine_workflow_steps">Steps</string>
+    <string name="routine_workflow_step_limit">Enter 2–20 steps, one per line. Each step can have up to 2,000 characters.</string>
+    <string name="routine_workflow_input">Input for this run (optional)</string>
+    <string name="routine_workflow_paused">Paused</string>
+    <string name="routine_workflow_pausing">Pausing after this step</string>
+    <string name="routine_workflow_pause">Pause after this step</string>
+    <string name="routine_workflow_stop">Stop workflow</string>
+    <string name="routine_workflow_stop_message">Stops this step and the remaining steps. Actions already taken stay in effect.</string>
+    <string name="routine_workflow_review_message">Review this step’s outcome first. Retrying may repeat actions already taken.</string>
+    <string name="routine_workflow_read_failed">Couldn’t load the steps for this run.</string>
+    <string name="routine_workflow_update_failed">The run changed or couldn’t be updated. Reopen it and try again.</string>
+    <string name="routine_workflow_result">Run result</string>
+    <string name="routine_workflow_result_entered">Result entered manually</string>
+    <string name="routine_workflow_step_skipped">Step skipped</string>
+    <string name="routine_workflow_retry_confirmed">Retry confirmed</string>
+    <string name="routine_workflow_summary_complete">“%1$s” completed.</string>
+    <string name="routine_workflow_summary_partial">“%1$s” ended. Skipped steps: %2$d.</string>
+    <string name="routine_workflow_notice_complete">Automation completed</string>
+    <string name="routine_workflow_notice_partial">Automation ended with skipped steps</string>
+    <string name="routine_workflow_result_unavailable">This run record is no longer available.</string>
+    <string name="routine_workflow_find_run">Find by run ID</string>
+    <string name="routine_workflow_lookup_no_match">No matching runs.</string>
+</resources>

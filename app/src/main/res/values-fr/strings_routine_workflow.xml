@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="routine_workflow_mode">Exécuter étape par étape</string>
+    <string name="routine_workflow_steps">Étapes</string>
+    <string name="routine_workflow_step_limit">Saisissez 2 à 20 étapes, une par ligne, de 2 000 caractères maximum chacune.</string>
+    <string name="routine_workflow_input">Données pour cette exécution (facultatif)</string>
+    <string name="routine_workflow_paused">En pause</string>
+    <string name="routine_workflow_pausing">Mise en pause après cette étape</string>
+    <string name="routine_workflow_pause">Mettre en pause après cette étape</string>
+    <string name="routine_workflow_stop">Arrêter le processus</string>
+    <string name="routine_workflow_stop_message">Arrête cette étape et les suivantes. Les actions déjà effectuées restent en vigueur.</string>
+    <string name="routine_workflow_review_message">Vérifiez le résultat de cette étape. Une nouvelle tentative peut répéter des actions déjà effectuées.</string>
+    <string name="routine_workflow_read_failed">Impossible de charger les étapes de cette exécution.</string>
+    <string name="routine_workflow_update_failed">L’exécution a changé ou sa mise à jour a échoué. Rouvrez-la et réessayez.</string>
+    <string name="routine_workflow_result">Résultat de l’exécution</string>
+    <string name="routine_workflow_result_entered">Résultat saisi manuellement</string>
+    <string name="routine_workflow_step_skipped">Étape ignorée</string>
+    <string name="routine_workflow_retry_confirmed">Nouvelle tentative confirmée</string>
+    <string name="routine_workflow_summary_complete">« %1$s » est terminée.</string>
+    <string name="routine_workflow_summary_partial">« %1$s » a pris fin. Étapes ignorées : %2$d.</string>
+    <string name="routine_workflow_notice_complete">Automatisation terminée</string>
+    <string name="routine_workflow_notice_partial">Automatisation terminée avec des étapes ignorées</string>
+    <string name="routine_workflow_result_unavailable">Cet enregistrement d’exécution n’est plus disponible.</string>
+    <string name="routine_workflow_find_run">Rechercher par identifiant d’exécution</string>
+    <string name="routine_workflow_lookup_no_match">Aucune exécution correspondante.</string>
+</resources>

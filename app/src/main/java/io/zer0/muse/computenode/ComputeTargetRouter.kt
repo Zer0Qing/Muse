@@ -2,15 +2,27 @@ package io.zer0.muse.computenode
 
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.data.agentbot.LiveMissionProgressBus
 import io.zer0.muse.data.computenode.ComputeNodeStatus
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
+import io.zer0.muse.workspace.WorkspaceOutput
+import io.zer0.muse.workspace.WorkspaceScriptScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 任务类别。
@@ -210,11 +222,74 @@ class RemoteComputeRuntime(
         onRemoteExecStarted: (suspend (nodeId: String, remoteRunId: String) -> Unit)? = null,
     ): RemoteExecOutcome {
         val node = router.nodeFor(target)
+        val scope = currentCoroutineContext()[WorkspaceScriptScope]
+        if (scope != null) return executeWithWorkspaceScope(node, request, taskId, scope, onRemoteExecStarted)
         onRemoteExecStarted?.invoke(node.nodeId, request.runId)
+        return collectOutput(node, client.exec(node, request), taskId) { true }
+    }
+
+    private suspend fun executeWithWorkspaceScope(
+        node: RemoteComputeNodeEntity,
+        request: ExecRequest,
+        taskId: String,
+        scope: WorkspaceScriptScope,
+        onRemoteExecStarted: (suspend (String, String) -> Unit)?,
+    ): RemoteExecOutcome = coroutineScope {
+        val submitting = AtomicBoolean(false)
+        val stream = AtomicReference<ExecSession?>(null)
+        val execution = async {
+            resultOf {
+                onRemoteExecStarted?.invoke(node.nodeId, request.runId)
+                when (WorkspaceScriptScope.startExternal { submitting.set(true) }) {
+                    is WorkspaceOutput.Delivered -> Unit
+                    WorkspaceOutput.Revoked, WorkspaceOutput.Unavailable -> return@resultOf revokedOutcome()
+                }
+                val session = client.startExec(node, request)
+                stream.set(session)
+                try {
+                    if (session.runId != request.runId) {
+                        throw MuseNodeException(MuseNodeError.INVALID_RESPONSE, message = "Remote exec run does not match the request")
+                    }
+                    collectOutput(node, session.events, taskId) { !scope.revoked.isCompleted }
+                } finally {
+                    session.close()
+                }
+            }
+        }
+        select {
+            scope.revoked.onAwait {
+                try {
+                    if (submitting.get()) {
+                        stream.get()?.cancel()
+                        val confirmed = withTimeoutOrNull(5_000L) {
+                            resultOf { client.stopExec(node, request.runId) }
+                                .onError { _, cause -> Logger.w("RemoteComputeRuntime", "Remote stop receipt unavailable", cause) }
+                                .isSuccess
+                        }
+                        if (confirmed == null) Logger.w("RemoteComputeRuntime", "Timed out waiting for remote stop receipt")
+                    }
+                } finally {
+                    execution.cancelAndJoin()
+                }
+                revokedOutcome()
+            }
+            execution.onAwait { it.getOrThrow() }
+        }
+    }
+
+    private fun revokedOutcome() = RemoteExecOutcome(-1, "", WorkspaceScriptScope.EXTERNAL_OUTPUT_REFUSED)
+
+    private suspend fun collectOutput(
+        node: RemoteComputeNodeEntity,
+        events: Flow<ExecEvent>,
+        taskId: String,
+        acceptOutput: () -> Boolean,
+    ): RemoteExecOutcome {
         val stdout = StringBuilder()
         val stderr = StringBuilder()
         var exitCode = -1
-        client.exec(node, request).collect { event ->
+        events.collect { event ->
+            if (!acceptOutput()) return@collect
             when (event) {
                 is ExecEvent.Output -> {
                     if (event.stream == ExecStream.STDERR) {

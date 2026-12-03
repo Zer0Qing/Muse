@@ -2,6 +2,7 @@ package io.zer0.muse.workspace
 
 import android.content.Context
 import io.zer0.common.Logger
+import io.zer0.muse.data.AtomicFileStore
 import io.zer0.common.resultOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -32,13 +33,6 @@ class WorkspaceMountStore(private val context: Context) {
 
     /** 工具长输出目录，只读内置挂载的根。 */
     private val toolOutputsDir: File = File(context.filesDir, TOOL_OUTPUTS_DIR_NAME)
-
-    /** 读写互斥，避免界面与工具同时改表时互相覆盖。 */
-    private val mutex = Mutex()
-
-    /** 内存缓存；文件是唯一事实来源，缓存只用于减少重复解析。 */
-    @Volatile
-    private var cache: List<WorkspaceMount>? = null
 
     private val json: Json = Json {
         ignoreUnknownKeys = true
@@ -124,13 +118,15 @@ class WorkspaceMountStore(private val context: Context) {
             }
         }
         mutex.withLock {
-            val stored = readStored()
+            val stored = try { readStored() } catch (error: Exception) {
+                Logger.w(TAG, "保留无法读取的挂载表，停止新增目录", error)
+                return@withLock MountStoreResult.Error("目录记录无法读取，请先恢复原记录")
+            }
             if (stored.any { it.id != mount.id && sameRoot(it, mount) }) {
                 return@withLock MountStoreResult.Error("该目录已经挂载过了")
             }
             val next = stored.filter { it.id != mount.id } + mount
             if (!writeStored(next)) return@withLock MountStoreResult.Error("保存失败")
-            cache = next
             MountStoreResult.Success(builtInMounts() + next)
         }
     }
@@ -149,7 +145,6 @@ class WorkspaceMountStore(private val context: Context) {
             val next = stored.filter { it.id != id }
             if (next.size == stored.size) return@withLock false
             if (!writeStored(next)) return@withLock false
-            cache = next
             true
         }
     }
@@ -163,37 +158,31 @@ class WorkspaceMountStore(private val context: Context) {
             if (index < 0) return@withLock
             val next = stored.toMutableList()
             next[index] = next[index].copy(lastUsedAt = System.currentTimeMillis())
-            if (writeStored(next)) cache = next
+            writeStored(next)
         }
     }
 
     /** 读取落盘的挂载表；文件缺失或损坏时返回空表，不让坏文件挡住整个工作区。 */
     private fun readStored(): List<WorkspaceMount> {
-        cache?.let { return it }
         if (!storeFile.exists()) return emptyList()
         val parsed: List<WorkspaceMount> = resultOf {
             val text = storeFile.readText(Charsets.UTF_8)
-            if (text.isBlank()) {
-                emptyList()
-            } else {
-                json.decodeFromString(ListSerializer(WorkspaceMount.serializer()), text)
-            }
+            check(text.isNotBlank()) { "挂载表为空，请恢复原记录" }
+            json.decodeFromString(ListSerializer(WorkspaceMount.serializer()), text)
         }.onError { message, _ -> Logger.w(TAG, "读取挂载表失败: $message") }
-            .getOrNull() ?: return emptyList()
-        val cleaned = parsed.filter { it.id !in BUILT_IN_MOUNT_IDS && WorkspaceMount.isValidId(it.id) }
-        cache = cleaned
-        return cleaned
+            .getOrThrow()
+        return parsed.filter { it.id !in BUILT_IN_MOUNT_IDS && WorkspaceMount.isValidId(it.id) }
     }
 
-    /** 原子写入：先写临时文件再改名，避免中途被杀留下半份 JSON。 */
+    /**
+     * 原子写入：同目录临时文件 + 替换。
+     *
+     * 不用 `android.util.AtomicFile`：它的 `finishWrite` 在替换失败时只留下一个 `.new`
+     * 残件而不抛错，调用方以为写成功、磁盘上仍是旧表 —— 删掉的目录下次启动又回来了。
+     */
     private fun writeStored(mounts: List<WorkspaceMount>): Boolean = resultOf {
         val payload = json.encodeToString(ListSerializer(WorkspaceMount.serializer()), mounts)
-        val temp = File(storeFile.parentFile, "${storeFile.name}.tmp")
-        temp.writeText(payload, Charsets.UTF_8)
-        if (!temp.renameTo(storeFile)) {
-            storeFile.writeText(payload, Charsets.UTF_8)
-            temp.delete()
-        }
+        AtomicFileStore.writeText(storeFile, payload)
     }.onError { message, _ -> Logger.w(TAG, "写入挂载表失败: $message") }.isSuccess
 
     /** 两条挂载是否指向同一个位置。 */
@@ -212,6 +201,7 @@ class WorkspaceMountStore(private val context: Context) {
 
     companion object {
         private const val TAG = "WorkspaceMountStore"
+        private val mutex = Mutex()
 
         /** 默认挂载的目录名。 */
 

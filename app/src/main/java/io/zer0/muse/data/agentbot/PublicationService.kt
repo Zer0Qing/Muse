@@ -3,6 +3,7 @@ package io.zer0.muse.data.agentbot
 import androidx.room.withTransaction
 import io.zer0.ai.core.MessageRole
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
 import kotlinx.coroutines.Dispatchers
@@ -128,6 +129,7 @@ class PublicationService(
         reasoningDurationMsByItem: List<Long?> = emptyList(),
         moodByItem: List<String?> = emptyList(),
         citationsByItem: List<List<String>> = emptyList(),
+        modelId: String? = null,
     ): Result = withContext(Dispatchers.IO) {
         if (items.isEmpty()) return@withContext Result(0, 0, 0, emptyList())
         if (originSessionId.isBlank()) {
@@ -162,6 +164,7 @@ class PublicationService(
                 reasoningDurationMsByItem = reasoningDurationMsByItem,
                 moodByItem = moodByItem,
                 citationsByItem = citationsByItem,
+                modelId = modelId,
             )
         }
     }
@@ -219,6 +222,39 @@ class PublicationService(
                 scope = scope,
                 content = PublishedContent(text = decision.userVisibleSummary),
             )
+        }
+    }
+
+    internal suspend fun publishRoutineWorkflowSummary(
+        runId: String,
+        noticeAt: Long,
+        generation: Long,
+        text: (RoutineWorkflowRun, RoutineWorkflowPlan) -> String,
+    ) = withContext(Dispatchers.IO) {
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withContext
+        db.withTransaction {
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) {
+                return@withTransaction
+            }
+            val runs = db.routineWorkflowRunDao()
+            val run = runs.get(runId)?.takeIf { it.summaryPending } ?: return@withTransaction
+            val plan = RoutineWorkflowPlan.decode(run.planJson)
+            val session = db.sessionDao().getById(run.originSessionId)
+            if (plan == null || run.stepIndex != plan.steps.lastIndex ||
+                !RoutineWorkflowStatus.hasSummary(run.status) || !session.isRoutineWorkflowOrigin(run.botId)
+            ) {
+                runs.settleSummary(runId, nextNoticeAt = 0L)
+            } else {
+                val result = publishLocked(
+                    publicationKey = "routine-workflow:$runId",
+                    scope = PublicationScope(run.botId, run.originSessionId),
+                    content = PublishedContent(text(run, plan)),
+                )
+                if (result.allCommitted) check(runs.settleSummary(runId, nextNoticeAt = noticeAt) == 1)
+            }
+            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation) {
+                "Database changed during workflow summary publication"
+            }
         }
     }
 
@@ -436,6 +472,7 @@ class PublicationService(
         reasoningDurationMsByItem: List<Long?> = emptyList(),
         moodByItem: List<String?> = emptyList(),
         citationsByItem: List<List<String>> = emptyList(),
+        modelId: String? = null,
     ): Result {
         if (sessionRepository.getSessionById(sessionId) == null) {
             Logger.w("PublicationService", "发布目标会话不存在，保留待发布条目: $sessionId")
@@ -488,7 +525,7 @@ class PublicationService(
                             reasoning = reasoningByItem.getOrNull(index)?.takeIf { it.isNotBlank() },
                             thinkingSignature = null,
                             thinkingEncryptedContent = null,
-                            modelId = null,
+                            modelId = modelId,
                             createdAt = System.currentTimeMillis(),
                             seq = nextSeq,
                             commitSeq = nextSeq,

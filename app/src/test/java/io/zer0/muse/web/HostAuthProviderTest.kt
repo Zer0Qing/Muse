@@ -11,6 +11,8 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -33,6 +35,23 @@ class HostAuthProviderTest {
 
     private val jwtSecret = "muse-auth-test-secret"
     private val algorithm: Algorithm = Algorithm.HMAC256(jwtSecret)
+
+    @Test
+    fun `a verified credential has a stable owner that differs from another login`() {
+        fun login(id: String): String = JWT.create()
+            .withSubject(HOST_AUTH_SUBJECT)
+            .withJWTId(id)
+            .withExpiresAt(Date(System.currentTimeMillis() + 60_000L))
+            .sign(algorithm)
+        val tokenA = login("login-a")
+        val tokenB = login("login-b")
+        val verifier = JWT.require(algorithm).build()
+        val ownerA = requireNotNull(verifyHostToken(tokenA, verifier)).name
+        assertEquals(ownerA, verifyHostToken(tokenA, verifier)?.name)
+        assertNotEquals(ownerA, requireNotNull(verifyHostToken(tokenB, verifier)).name)
+        assertNotEquals(tokenA, ownerA)
+        assertNull(verifyHostToken(tokenA, JWT.require(Algorithm.HMAC256("new-key")).build()))
+    }
 
     private fun token(
         secret: String = jwtSecret,

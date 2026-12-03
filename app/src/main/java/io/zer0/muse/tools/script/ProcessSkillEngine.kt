@@ -6,6 +6,7 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.runtime.MuseRuntime
 import io.zer0.muse.runtime.RuntimeBridge
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -52,6 +53,8 @@ class ProcessSkillEngine(private val context: Context) : SkillEngine {
             }
             r.stdoutFile?.let { return parseLargeNodePayload(it, r.stdout) }
             parseResult(r.stdout, r.stderr, r.exitCode, r.timedOut)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Logger.w(TAG, "Node 脚本执行失败: ${e.message}", e)
             SkillEngineResult.Error(message = e.message ?: "执行异常")

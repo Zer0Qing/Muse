@@ -13,6 +13,10 @@ data class ArtifactLibraryRow(
     val sourceSessionTitle: String?,
 )
 
+data class WorkspaceArtifactReferenceRow(val id: String, val content: String)
+
+data class WorkspaceArtifactReferenceUpdate(val id: String, val previous: String, val next: String)
+
 /**
  * Artifact DAO。
  */
@@ -20,6 +24,12 @@ data class ArtifactLibraryRow(
 interface ArtifactDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: ArtifactEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIfMissing(entity: ArtifactEntity): Long
+
+    @Query("UPDATE artifacts SET content = :content, updatedAt = :updatedAt WHERE id = :id AND type = 'checklist' AND content = :expectedContent")
+    suspend fun updateChecklistVersion(id: String, expectedContent: String, content: String, updatedAt: Long): Int
 
     // L12 修复: 批量 upsert 事务,保证多条产物原子写入,避免部分写入失败导致数据不一致
     @Transaction
@@ -46,8 +56,35 @@ interface ArtifactDao {
     @Query("SELECT * FROM artifacts WHERE id = :id")
     suspend fun getById(id: String): ArtifactEntity?
 
+    @Query("SELECT * FROM artifacts WHERE id = :id")
+    fun observeById(id: String): Flow<ArtifactEntity?>
+
     @Query("SELECT * FROM artifacts")
     suspend fun getAll(): List<ArtifactEntity>
+
+    @Query("SELECT id, content FROM artifacts WHERE type = 'workspace_file'")
+    suspend fun listWorkspaceArtifactReferences(): List<WorkspaceArtifactReferenceRow>
+
+    @Query("""SELECT id, content FROM artifacts WHERE type = 'workspace_file' AND instr(content, '"pendingMove"') > 0""")
+    suspend fun listPendingWorkspaceArtifactReferences(): List<WorkspaceArtifactReferenceRow>
+
+    @Query(
+        "UPDATE artifacts SET content = :content, updatedAt = :updatedAt " +
+            "WHERE id = :id AND type = 'workspace_file' AND content = :expectedContent",
+    )
+    suspend fun updateWorkspaceArtifactReference(id: String, expectedContent: String, content: String, updatedAt: Long): Int
+
+    @Transaction
+    suspend fun updateWorkspaceArtifactReferences(updates: List<WorkspaceArtifactReferenceUpdate>, updatedAt: Long) {
+        updates.forEach {
+            if (updateWorkspaceArtifactReference(it.id, it.previous, it.next, updatedAt) == 0) {
+                val record = getById(it.id)
+                check(record == null || record.type != WORKSPACE_FILE_ARTIFACT_TYPE || record.content == it.next) {
+                    "Workspace artifact reference changed during the move"
+                }
+            }
+        }
+    }
 
     // v2.0.1: 产物中心 — 全量产物流（按时间倒序）
     @Query("SELECT * FROM artifacts ORDER BY createdAt DESC")

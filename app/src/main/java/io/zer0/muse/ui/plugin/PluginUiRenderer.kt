@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.plugin
 
+import io.zer0.muse.ui.common.state.MuseProgressBar
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -212,7 +212,7 @@ private fun ProgressBar(value: Float, max: Float?, label: String?) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+        MuseProgressBar(progress = fraction, modifier = Modifier.fillMaxWidth())
     }
 }
 

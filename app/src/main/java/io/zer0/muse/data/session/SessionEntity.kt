@@ -104,4 +104,5 @@ data class SessionEntity(
      * 空串表示无草稿；每次输入变化由 UI 层防抖写入。
      */
     @ColumnInfo(name = "input_draft", defaultValue = "") val inputDraft: String = "",
+    @ColumnInfo(name = "external_a2a_session", defaultValue = "0") val externalA2aSession: Boolean = false,
 )

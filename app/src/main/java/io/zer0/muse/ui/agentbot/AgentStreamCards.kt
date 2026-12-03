@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,6 +60,7 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.ui.theme.statusColors
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -76,7 +78,8 @@ fun AgentLiveMissionCard(
     row: AgentBotUiState.TaskRow,
     onOpenDetails: (String) -> Unit,
     onOpenComputer: () -> Unit,
-    onSteer: (String, String) -> Unit,
+    onSteer: suspend (AgentBotUiState.TaskRow, String) -> Boolean,
+    onOpenSteeringQueue: (AgentBotUiState.TaskRow) -> Unit,
     onSaveAsRoutine: (String) -> Unit,
     onContinue: (String) -> Unit,
     onRetry: (String) -> Unit,
@@ -86,12 +89,17 @@ fun AgentLiveMissionCard(
     remoteBrowser: RemoteBrowserLiveState? = null,
     onOpenRemoteBrowser: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onVoiceSteer: ((String) -> Unit)? = null,
 ) {
     val isActive = row.status in BotTaskStatus.NON_TERMINAL
+    val canSteer = isActive && row.status != BotTaskStatus.CANCEL_REQUESTED
     val isSucceeded = row.status == BotTaskStatus.SUCCEEDED
     var stepsExpanded by rememberSaveable(row.taskId) { mutableStateOf(isActive) }
-    var steeringOpen by rememberSaveable(row.taskId) { mutableStateOf(false) }
-    var steerDraft by rememberSaveable(row.taskId) { mutableStateOf("") }
+    var steeringOpen by rememberSaveable(row.taskId, row.revision) { mutableStateOf(false) }
+    var steerDraft by rememberSaveable(row.taskId, row.revision) { mutableStateOf("") }
+    var sendingSteer by remember(row.taskId, row.revision) { mutableStateOf(false) }
+    var steeringFailed by remember(row.taskId, row.revision) { mutableStateOf(false) }
+    val steerScope = rememberCoroutineScope()
     var savedToast by rememberSaveable(row.taskId) { mutableStateOf(false) }
     var confirmingAction by remember(row.taskId) { mutableStateOf<AgentBotUiState.TaskAction?>(null) }
 
@@ -136,15 +144,40 @@ fun AgentLiveMissionCard(
             )
             AgentLiveMissionTimeline(row = row, expanded = stepsExpanded)
             AgentLiveMissionSteering(
-                visible = steeringOpen && isActive,
+                visible = steeringOpen && canSteer,
                 draft = steerDraft,
-                onDraftChange = { steerDraft = it },
+                enabled = !sendingSteer,
+                onDraftChange = {
+                    steerDraft = it
+                    steeringFailed = false
+                },
+                onOpenVoice = onVoiceSteer?.let { open -> { open(row.taskId) } },
                 onSubmit = { content ->
-                    onSteer(row.taskId, content)
-                    steerDraft = ""
-                    steeringOpen = false
+                    if (!sendingSteer) {
+                        sendingSteer = true
+                        steerScope.launch {
+                            try {
+                                if (onSteer(row, content)) {
+                                    steerDraft = ""
+                                    steeringOpen = false
+                                    steeringFailed = false
+                                } else {
+                                    steeringFailed = true
+                                }
+                            } finally {
+                                sendingSteer = false
+                            }
+                        }
+                    }
                 },
             )
+            if (steeringOpen && steeringFailed) {
+                Text(
+                    text = stringResource(R.string.agent_steer_voice_send_failed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
 
             if (savedToast) {
                 Text(
@@ -157,10 +190,12 @@ fun AgentLiveMissionCard(
             AgentLiveMissionActions(
                 row = row,
                 isActive = isActive,
+                canSteer = canSteer,
                 isSucceeded = isSucceeded,
                 savedToast = savedToast,
                 onOpenComputer = onOpenComputer,
                 onToggleSteering = { steeringOpen = !steeringOpen },
+                onOpenSteeringQueue = { onOpenSteeringQueue(row) },
                 onContinue = { confirmingAction = AgentBotUiState.TaskAction.CONTINUE },
                 onRetry = { confirmingAction = AgentBotUiState.TaskAction.RETRY },
                 onSaveAsRoutine = {
@@ -222,13 +257,6 @@ private fun AgentLiveMissionHeader(
                         text = stringResource(R.string.agent_hub_mission_steps_count, row.steps.size),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (row.pendingSteerCount > 0) {
-                    Text(
-                        text = stringResource(R.string.agent_hub_mission_steered_badge, row.pendingSteerCount),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.statusColors.info,
                     )
                 }
             }
@@ -365,7 +393,9 @@ private fun AgentLiveMissionTimeline(row: AgentBotUiState.TaskRow, expanded: Boo
 private fun AgentLiveMissionSteering(
     visible: Boolean,
     draft: String,
+    enabled: Boolean,
     onDraftChange: (String) -> Unit,
+    onOpenVoice: (() -> Unit)?,
     onSubmit: (String) -> Unit,
 ) {
     AnimatedVisibility(visible = visible) {
@@ -379,12 +409,21 @@ private fun AgentLiveMissionSteering(
                 onValueChange = onDraftChange,
                 placeholder = { Text(stringResource(R.string.agent_hub_mission_steer_hint)) },
                 modifier = Modifier.weight(1f),
+                enabled = enabled,
                 maxLines = 2,
             )
+            if (onOpenVoice != null) {
+                MuseTactileButton(
+                    icon = MuseIcons.microphone,
+                    onClick = onOpenVoice,
+                    enabled = enabled,
+                    contentDescription = stringResource(R.string.agent_steer_voice_title),
+                )
+            }
             MuseCapsuleButton(
                 text = stringResource(R.string.agent_hub_mission_steer_send),
                 onClick = { draft.trim().takeIf(String::isNotBlank)?.let(onSubmit) },
-                enabled = draft.isNotBlank(),
+                enabled = enabled && draft.isNotBlank(),
                 fillWidth = false,
                 size = MuseButtonSize.Compact,
             )
@@ -397,10 +436,12 @@ private fun AgentLiveMissionSteering(
 private fun AgentLiveMissionActions(
     row: AgentBotUiState.TaskRow,
     isActive: Boolean,
+    canSteer: Boolean,
     isSucceeded: Boolean,
     savedToast: Boolean,
     onOpenComputer: () -> Unit,
     onToggleSteering: () -> Unit,
+    onOpenSteeringQueue: () -> Unit,
     onContinue: () -> Unit,
     onRetry: () -> Unit,
     onSaveAsRoutine: () -> Unit,
@@ -420,6 +461,8 @@ private fun AgentLiveMissionActions(
                 fillWidth = false,
                 size = MuseButtonSize.Compact,
             )
+        }
+        if (canSteer) {
             MuseCapsuleButton(
                 text = stringResource(R.string.agent_hub_mission_steer),
                 onClick = onToggleSteering,
@@ -428,6 +471,15 @@ private fun AgentLiveMissionActions(
                 fillWidth = false,
                 size = MuseButtonSize.Compact,
             )
+            if (row.pendingSteerCount > 0) {
+                MuseCapsuleButton(
+                    text = stringResource(R.string.agent_hub_mission_steered_badge, row.pendingSteerCount),
+                    onClick = onOpenSteeringQueue,
+                    variant = IosCapsuleButtonVariant.Secondary,
+                    fillWidth = false,
+                    size = MuseButtonSize.Compact,
+                )
+            }
         }
         if (AgentBotUiState.TaskAction.CONTINUE in row.actions) {
             MuseCapsuleButton(
@@ -465,7 +517,7 @@ private fun AgentLiveMissionActions(
                 size = MuseButtonSize.Compact,
             )
         }
-        if (isSucceeded && !savedToast) {
+        if (isSucceeded && !savedToast && !io.zer0.muse.data.agentbot.isScopedRoutineTaskLink(row.requestMessageId)) {
             MuseCapsuleButton(
                 text = stringResource(R.string.agent_hub_mission_save_routine),
                 onClick = onSaveAsRoutine,
@@ -689,6 +741,18 @@ fun AgentForegroundMcpApprovalCard(
     modifier: Modifier = Modifier,
 ) {
     var argsExpanded by rememberSaveable(request.requestId) { mutableStateOf(true) }
+    val localClipboardRead = request.serverId == null && request.toolName == "clipboard_read"
+    val title = if (request.serverId != null) {
+        R.string.agent_mcp_approval_title
+    } else {
+        when (request.toolName) {
+            "clipboard_read" -> R.string.tool_label_clipboard_read
+            "clipboard_write" -> R.string.tool_label_clipboard_write
+            "set_brightness" -> R.string.tool_label_set_brightness
+            "set_volume" -> R.string.tool_label_set_volume
+            else -> R.string.tool_approval_title
+        }
+    }
     Surface(
         shape = MuseShapes.semiLarge,
         color = MaterialTheme.colorScheme.surface,
@@ -701,21 +765,31 @@ fun AgentForegroundMcpApprovalCard(
             verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
         ) {
             Text(
-                text = stringResource(R.string.agent_mcp_approval_title),
+                text = stringResource(title),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            Text(
-                text = stringResource(R.string.agent_mcp_approval_target, request.serverId, request.toolName),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = request.purpose,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Surface(
+            if (request.serverId != null) {
+                Text(
+                    text = stringResource(R.string.agent_mcp_approval_target, request.serverId, request.toolName),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            val purpose = when {
+                request.serverId != null -> request.purpose
+                localClipboardRead -> stringResource(R.string.tool_clipboard_approval_read)
+                request.toolName == "clipboard_write" -> stringResource(R.string.tool_clipboard_approval_write)
+                else -> ""
+            }
+            if (purpose.isNotEmpty()) {
+                Text(
+                    text = purpose,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (!localClipboardRead) Surface(
                 onClick = { argsExpanded = !argsExpanded },
                 shape = MuseShapes.small,
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = MuseAlpha.subtleBorder),

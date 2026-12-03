@@ -612,10 +612,10 @@
     <string name="settings_screen_diagnostics">Diagnóstico</string>
     <string name="settings_diagnostics_loading">Coletando…</string>
     <string name="settings_diagnostics_actions">Exportar</string>
-    <string name="settings_diagnostics_export_hint">A exportação contém apenas tamanhos, contagens e estados — sem mensagens, caminhos ou credenciais</string>
+    <string name="settings_diagnostics_export_hint">O diagnóstico inclui a versão do app, o estado e métricas de desempenho.</string>
     <string name="settings_diagnostics_copy_json">Copiar JSON de diagnóstico</string>
     <string name="settings_diagnostics_copied">Copiado à área de transferência</string>
-    <string name="settings_diagnostics_export_file">Salvar no cache</string>
+    <string name="settings_diagnostics_export_file">Compartilhar JSON de diagnóstico</string>
     <string name="settings_diagnostics_exported">Gravado em diagnostics.json do cache</string>
     <string name="settings_diagnostics_export_failed">Falha ao exportar</string>
     <string name="settings_diagnostics_refresh">Recalcular</string>

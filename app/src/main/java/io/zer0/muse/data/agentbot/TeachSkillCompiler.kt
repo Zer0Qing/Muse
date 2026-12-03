@@ -48,6 +48,8 @@ class TeachSkillCompiler(
         val contentDesc: String = "",
         val resourceIdHint: String = "",
         val actionKind: String = "",
+        val appVersion: TeachAppVersion? = null,
+        val selectorMatchCount: Int? = null,
     ) {
         val requiresConfirmation: Boolean get() = riskReason != null
     }
@@ -89,6 +91,8 @@ class TeachSkillCompiler(
                 contentDesc = step.contentDesc,
                 resourceIdHint = step.resourceIdHint,
                 actionKind = step.actionKind,
+                appVersion = step.appVersion,
+                selectorMatchCount = step.selectorMatchCount,
             )
         }
         val confirmationPoints = compiledSteps.mapNotNull { step ->
@@ -102,6 +106,7 @@ class TeachSkillCompiler(
             confirmationPoints = confirmationPoints,
         )
         val storedPromptText = promptText.take(SkillImporter.MAX_PROMPT_CHARS)
+        val implementation = SkillImporter.encodePromptText(storedPromptText)
         val timestamp = now()
         val skill = SkillEntity(
             id = idFactory(title),
@@ -109,11 +114,16 @@ class TeachSkillCompiler(
             description = summary,
             parametersJson = SkillImporter.EMPTY_PARAMETERS_JSON,
             requiredJson = "[]",
-            implementationKotlin = SkillImporter.encodePromptText(storedPromptText),
+            implementationKotlin = implementation,
             enabled = true,
             category = "user",
             createdAt = timestamp,
             updatedAt = timestamp,
+            teachProfileJson = if (storedPromptText == promptText) {
+                TeachSkillCompatibility.encode(implementation, compiledSteps)
+            } else {
+                ""
+            },
         )
         return CompiledSkill(
             skill = skill,
@@ -125,7 +135,38 @@ class TeachSkillCompiler(
         )
     }
 
-    private suspend fun refineWithModel(draft: AgentTeachRecorder.FinishedDraft, steps: List<RawStep>): ModelRefinement? {
+    internal fun revise(compiled: CompiledSkill, title: String, includedSteps: Set<Int>): CompiledSkill? {
+        val name = title.trim().take(MAX_TITLE_LENGTH)
+        val steps = compiled.steps.filter { it.index in includedSteps }.mapIndexed { index, step ->
+            step.copy(index = index + 1)
+        }
+        if (name.isBlank() || steps.isEmpty()) return null
+        val confirmations = steps.mapNotNull { step ->
+            step.riskReason?.let { ConfirmationPoint(step.index, step.action, it) }
+        }
+        val prompt = buildPromptText(name, steps, confirmations)
+        if (prompt.length > SkillImporter.MAX_PROMPT_CHARS) return null
+        val summary = defaultSummary(steps.size)
+        val implementation = SkillImporter.encodePromptText(prompt)
+        return compiled.copy(
+            skill = compiled.skill.copy(
+                name = name,
+                description = summary,
+                implementationKotlin = implementation,
+                teachProfileJson = TeachSkillCompatibility.encode(implementation, steps),
+            ),
+            title = name,
+            summary = summary,
+            executionPrompt = prompt,
+            steps = steps,
+            confirmationPoints = confirmations,
+        )
+    }
+
+    private suspend fun refineWithModel(
+        draft: AgentTeachRecorder.FinishedDraft,
+        steps: List<AgentTeachRecorder.RecordedStep>,
+    ): ModelRefinement? {
         val provider = refiner ?: return null
         val request = buildRefinementRequest(draft, steps)
         return try {
@@ -139,7 +180,10 @@ class TeachSkillCompiler(
         }
     }
 
-    private fun buildRefinementRequest(draft: AgentTeachRecorder.FinishedDraft, steps: List<RawStep>): String = buildString {
+    private fun buildRefinementRequest(
+        draft: AgentTeachRecorder.FinishedDraft,
+        steps: List<AgentTeachRecorder.RecordedStep>,
+    ): String = buildString {
         appendLine("你是技能编译器。下面是一次已脱敏的手机操作示范，请提炼成可复用技能。")
         appendLine("只输出一个 JSON 对象，不要 markdown，不要解释。格式：")
         appendLine("""{"name":"不超过20字的技能名","description":"一句话说明用途和触发场景","confirmStepNumbers":[需要人工确认的步骤编号]}""")
@@ -168,7 +212,8 @@ class TeachSkillCompiler(
         }.getOrNull()
     }
 
-    private fun extractSteps(draft: AgentTeachRecorder.FinishedDraft): List<RawStep> {
+    private fun extractSteps(draft: AgentTeachRecorder.FinishedDraft): List<AgentTeachRecorder.RecordedStep> {
+        if (draft.steps.isNotEmpty()) return draft.steps
         val promptLines = draft.goalPrompt.lineSequence()
             .map(String::trim)
             .filter { it.matches(STEP_LINE_REGEX) }
@@ -186,7 +231,7 @@ class TeachSkillCompiler(
             .mapIndexed { index, step -> step.copy(index = index + 1) }
     }
 
-    private fun parseStepTarget(text: String): RawStep {
+    private fun parseStepTarget(text: String): AgentTeachRecorder.RecordedStep {
         val metaMatch = META_SUFFIX_REGEX.find(text)
         val body = if (metaMatch != null) text.removeRange(metaMatch.range).trim() else text
         val metaPairs = metaMatch?.groupValues?.getOrNull(1)
@@ -203,7 +248,7 @@ class TeachSkillCompiler(
         } else {
             body to ""
         }
-        return RawStep(
+        return AgentTeachRecorder.RecordedStep(
             index = 0,
             action = actionText,
             targetApp = appText,
@@ -284,7 +329,8 @@ class TeachSkillCompiler(
             return matchedTarget?.let { "目标应用属于高风险类型「$it」" }
         }
 
-        private fun defaultTitle(steps: List<RawStep>): String = steps.firstOrNull()?.action?.take(24)?.takeIf(String::isNotBlank) ?: "示范技能"
+        private fun defaultTitle(steps: List<AgentTeachRecorder.RecordedStep>): String =
+            steps.firstOrNull()?.action?.take(24)?.takeIf(String::isNotBlank) ?: "示范技能"
 
         private fun defaultSummary(stepCount: Int): String = "由示范录制编译的可复用技能，共 $stepCount 步。"
 
@@ -307,18 +353,6 @@ class TeachSkillCompiler(
         val confirmStepNumbers: List<Int> = emptyList(),
     )
 
-    private data class RawStep(
-        val index: Int,
-        val action: String,
-        val targetApp: String,
-        val targetPackage: String = "",
-        val targetText: String = "",
-        val contentDesc: String = "",
-        val resourceIdHint: String = "",
-        val actionKind: String = "",
-    ) {
-        constructor(action: String, targetApp: String) : this(0, action, targetApp)
-    }
 }
 
 /** 可注入的模型提炼入口；无实现时编译器直接走规则路径。 */

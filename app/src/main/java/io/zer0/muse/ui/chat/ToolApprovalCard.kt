@@ -136,7 +136,12 @@ fun ToolApprovalCard(
      */
     countdownPaused: Boolean = false,
     modifier: Modifier = Modifier,
+    pluginInstallPreview: io.zer0.muse.data.plugin.PluginSecurityGate.InstallPreview? = null,
 ) {
+    if (pluginInstallPreview != null) {
+        PluginInstallApprovalCard(pluginInstallPreview, onApprove, { onDeny("") }, modifier)
+        return
+    }
     var showDenyReason by remember { mutableStateOf(false) }
     var denyReason by remember { mutableStateOf("") }
     // 参考图读取中标志(避免大图阻塞主线程时按钮无响应)
@@ -639,6 +644,7 @@ fun PendingApprovalsSummary(
                     referenceImageOverride = approval.referenceImageOverride,
                     onReferenceImageChange = { dataUri -> onReferenceImageChange(approval, dataUri) },
                     countdownPaused = countdownPaused,
+                    pluginInstallPreview = approval.pluginInstallPreview,
                 )
             }
         }

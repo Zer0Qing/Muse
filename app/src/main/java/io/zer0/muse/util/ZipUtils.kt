@@ -1,6 +1,7 @@
 package io.zer0.muse.util
 
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.util.zip.ZipInputStream
 
@@ -18,13 +19,13 @@ import java.util.zip.ZipInputStream
  * 注意:[ZipInputStream] 的 [ZipInputStream.read] 在到达 entry 末尾时返回 -1,
  * 而非抛异常,因此循环退出条件是 `read <= 0`(包含 -1)。
  *
- * @param zis 已调用 [ZipInputStream.getNextEntry] 并定位到目标 entry 的 ZipInputStream
+ * @param zis 目标 ZIP 条目的输入流，或已定位到该条目的 [ZipInputStream]
  * @param maxBytes 单个 entry 最大解压字节数,超出抛 [IOException]
  * @param entryName 仅供错误信息展示,可为 null
  * @return 当前 entry 的完整字节数组
  * @throws IOException 解压大小超过 [maxBytes]
  */
-fun readZipEntryWithLimit(zis: ZipInputStream, maxBytes: Long, entryName: String? = null): ByteArray {
+fun readZipEntryWithLimit(zis: InputStream, maxBytes: Long, entryName: String? = null): ByteArray {
     val out = java.io.ByteArrayOutputStream()
     val buf = ByteArray(8 * 1024)
     var total = 0L
@@ -51,7 +52,7 @@ fun readZipEntryWithLimit(zis: ZipInputStream, maxBytes: Long, entryName: String
  *
  * @return 实际复制的字节数
  */
-fun copyZipEntryWithLimit(zis: ZipInputStream, output: OutputStream, maxBytes: Long, entryName: String? = null): Long {
+fun copyZipEntryWithLimit(zis: InputStream, output: OutputStream, maxBytes: Long, entryName: String? = null): Long {
     require(maxBytes >= 0) { "maxBytes must be non-negative" }
     val buf = ByteArray(64 * 1024)
     var total = 0L

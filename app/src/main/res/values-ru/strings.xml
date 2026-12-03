@@ -70,9 +70,21 @@
 <string name="voice_reconnecting">Ошибка сети, повторное подключение…</string>
 
 <!-- 前端修复 (i18n-6): stop button a11y label on voice message bar -->
-<string name="voice_stop_recording">Stop recording</string>
+<string name="voice_stop_recording">Остановить запись</string>
     <string name="voice_conversation_cd_idle">Нажмите, чтобы начать разговор</string>
-    <string name="voice_conversation_cd_listening">Идет запись, нажмите, чтобы прервать</string>
+    <string name="voice_conversation_open">Голосовой диалог</string>
+    <string name="voice_conversation_recognition_local">Речь распознаётся на этом устройстве</string>
+    <string name="voice_conversation_recognition_cloud">Аудио отправляется в выбранный сервис распознавания речи</string>
+    <string name="voice_conversation_recognition_setup">Выберите локальное или онлайн-распознавание в настройках речи</string>
+    <string name="voice_conversation_transcript">Расшифровка</string>
+    <string name="voice_conversation_record_more">Продолжить запись</string>
+    <string name="voice_conversation_finishing">Завершаем расшифровку…</string>
+    <string name="voice_conversation_send_failed">Не удалось отправить. Попробуйте ещё раз.</string>
+    <string name="voice_conversation_reply_failed">Ответ не получен. Проверьте чат.</string>
+    <string name="voice_conversation_playback_failed">Не удалось озвучить ответ. Прочитайте его в чате.</string>
+    <string name="voice_conversation_idle_tap_hint">Проверьте расшифровку перед отправкой. Ответ будет озвучен.</string>
+    <string name="voice_conversation_listening_finish_hint">Закончив говорить, нажмите, чтобы проверить расшифровку.</string>
+    <string name="voice_conversation_cd_listening">Идёт запись. Нажмите, чтобы закончить.</string>
     <string name="voice_conversation_cd_thinking">ИИ думает, нажмите, чтобы прервать</string>
     <string name="voice_conversation_cd_speaking">Озвучивание, нажмите, чтобы прервать</string>
 

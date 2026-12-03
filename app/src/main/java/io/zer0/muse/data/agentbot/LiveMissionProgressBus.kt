@@ -1,11 +1,11 @@
 package io.zer0.muse.data.agentbot
 
+import io.zer0.common.ProcessWriteGate
+import io.zer0.muse.automation.vdisplay.UiAgentDisplayControl
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
  * Agent 运行期实时事件总线。
@@ -46,6 +46,7 @@ class LiveMissionProgressBus {
         /** 当前正在执行的动作字幕；空串表示只展示包名。 */
         val action: String = "",
         val updatedAt: Long = System.currentTimeMillis(),
+        val control: UiAgentDisplayControl? = null,
     )
 
     private val _liveSteps = MutableStateFlow<Map<String, List<LiveStep>>>(emptyMap())
@@ -54,13 +55,13 @@ class LiveMissionProgressBus {
     private val _sandboxLogs = MutableStateFlow<List<SandboxLogLine>>(emptyList())
     val sandboxLogs: StateFlow<List<SandboxLogLine>> = _sandboxLogs.asStateFlow()
 
-    private val _activeVirtualDisplay = MutableStateFlow<ActiveVirtualDisplay?>(null)
-    val activeVirtualDisplay: StateFlow<ActiveVirtualDisplay?> = _activeVirtualDisplay.asStateFlow()
+    private val _activeVirtualDisplays = MutableStateFlow<Map<Int, ActiveVirtualDisplay>>(emptyMap())
+    val activeVirtualDisplays: StateFlow<Map<Int, ActiveVirtualDisplay>> = _activeVirtualDisplays.asStateFlow()
 
-    private val _pendingSteerCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
-    val pendingSteerCounts: StateFlow<Map<String, Int>> = _pendingSteerCounts.asStateFlow()
-
-    private val steerQueues = ConcurrentHashMap<String, ConcurrentLinkedQueue<String>>()
+    private val _pendingSteering = MutableStateFlow<Map<String, PendingTaskSteering>>(emptyMap())
+    internal val pendingSteering = _pendingSteering.asStateFlow()
+    private val steeringLock = Any()
+    private var steeringSequence = 0L
     private val logSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
     fun onStepStarted(step: LiveStep) {
@@ -129,44 +130,93 @@ class LiveMissionProgressBus {
         _sandboxLogs.value = emptyList()
     }
 
-    /** 将用户的实时插话指令投入目标任务的待注入队列。 */
-    fun enqueueSteer(taskId: String, instruction: String) {
+    internal fun enqueueSteer(
+        target: TaskSteeringTarget,
+        generation: Long,
+        instruction: String,
+        runId: String? = null,
+    ): Boolean = synchronized(steeringLock) {
         val cleaned = instruction.trim()
-        if (taskId.isBlank() || cleaned.isBlank()) return
-        val queue = steerQueues.computeIfAbsent(taskId) { ConcurrentLinkedQueue() }
-        queue.add(cleaned)
-        _pendingSteerCounts.update { it + (taskId to queue.size) }
-        appendSandboxLog(taskId = taskId, source = "steer", text = "↳ 用户补充要求：$cleaned")
+        if (target.taskId.isBlank() || cleaned.isBlank() || !isCurrentSteeringGeneration(generation)) return@synchronized false
+        val previous = currentSteering(target, generation)?.instructions.orEmpty()
+        val updated = previous + PendingTaskInstruction(++steeringSequence, cleaned, runId = runId)
+        setSteering(target, generation, updated)
+        true
     }
 
-    /** 供执行器在下一轮工具调用前取出全部待注入插话指令。 */
-    fun drainSteer(taskId: String): List<String> {
-        val queue = steerQueues[taskId] ?: return emptyList()
-        val drained = mutableListOf<String>()
-        while (true) {
-            val next = queue.poll() ?: break
-            drained += next
+    internal fun currentSteering(target: TaskSteeringTarget, generation: Long): PendingTaskSteering? =
+        _pendingSteering.value[target.taskId]?.takeIf {
+            it.target == target && it.restoreGeneration == generation && isCurrentSteeringGeneration(generation)
         }
-        if (drained.isNotEmpty()) {
-            _pendingSteerCounts.update { map ->
-                if (queue.isEmpty()) map - taskId else map + (taskId to queue.size)
-            }
-        }
-        return drained
+
+    internal fun updateSteer(
+        target: TaskSteeringTarget,
+        generation: Long,
+        expected: PendingTaskInstruction,
+        replacement: String?,
+    ): Boolean = synchronized(steeringLock) {
+        val cleaned = replacement?.trim()
+        if (cleaned != null && cleaned.isBlank()) return@synchronized false
+        val pending = currentSteering(target, generation)?.instructions ?: return@synchronized false
+        val index = pending.indexOf(expected)
+        if (index < 0) return@synchronized false
+        val updated = pending.toMutableList()
+        if (cleaned == null) updated.removeAt(index)
+        else updated[index] = expected.copy(text = cleaned, editVersion = expected.editVersion + 1)
+        setSteering(target, generation, updated)
+        true
     }
 
-    fun reportVirtualDisplay(displayId: Int, packageName: String, taskId: String = "", action: String = "") {
-        _activeVirtualDisplay.value = ActiveVirtualDisplay(
+    /** 领取与编辑使用同一把锁，执行器只接收领取时的版本。 */
+    internal fun drainSteer(target: TaskSteeringTarget, generation: Long, runId: String? = null): List<String> = synchronized(steeringLock) {
+        val pending = currentSteering(target, generation) ?: return@synchronized emptyList()
+        val (claimed, retained) = pending.instructions.partition { it.runId == null || it.runId == runId }
+        setSteering(target, generation, retained)
+        claimed.map { it.text }
+    }
+
+    internal fun discardRunSteering(target: TaskSteeringTarget, generation: Long, runId: String) {
+        synchronized(steeringLock) {
+            val pending = currentSteering(target, generation) ?: return@synchronized
+            setSteering(target, generation, pending.instructions.filterNot { it.runId == runId })
+        }
+    }
+
+    internal fun discardSteer(target: TaskSteeringTarget, generation: Long) {
+        synchronized(steeringLock) {
+            if (currentSteering(target, generation) != null) setSteering(target, generation, emptyList())
+        }
+    }
+
+    private fun isCurrentSteeringGeneration(generation: Long): Boolean =
+        !ProcessWriteGate.restoring && generation == ProcessWriteGate.generation
+
+    private fun setSteering(target: TaskSteeringTarget, generation: Long, instructions: List<PendingTaskInstruction>) {
+        val current = _pendingSteering.value.filterValues { it.restoreGeneration == generation }
+        _pendingSteering.value = if (instructions.isEmpty()) current - target.taskId
+        else current + (target.taskId to PendingTaskSteering(target, generation, instructions))
+    }
+
+    fun reportVirtualDisplay(
+        displayId: Int,
+        packageName: String,
+        taskId: String = "",
+        action: String = "",
+        control: UiAgentDisplayControl? = null,
+    ) {
+        val display = ActiveVirtualDisplay(
             displayId = displayId,
             packageName = packageName,
             taskId = taskId,
             action = action,
+            control = control,
         )
+        _activeVirtualDisplays.update { it + (displayId to display) }
     }
 
-    fun clearVirtualDisplay(displayId: Int? = null) {
-        _activeVirtualDisplay.update { current ->
-            if (displayId == null || current?.displayId == displayId) null else current
+    fun clearVirtualDisplay(displayId: Int, control: UiAgentDisplayControl? = null) {
+        _activeVirtualDisplays.update { displays ->
+            if (displays[displayId]?.control === control) displays - displayId else displays
         }
     }
 

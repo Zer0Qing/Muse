@@ -29,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,7 +40,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.crash.CrashShareSummary
 import io.zer0.muse.crash.MuseCrashHandler
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseBottomSheet
@@ -53,6 +57,7 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.util.ShareIntentHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -75,11 +80,12 @@ import java.util.Locale
  *    打包全部崩溃日志 + 设备信息,通过 ACTION_SEND 分享
  *  - 每条日志右侧"分享"按钮单独分享该 .txt 文件
  *
- * 设计说明:SafeModeScreen 已有的 shareCrashLog,这里把同一能力在正常模式下复用。
+ * 分享使用独立的堆栈摘要，避免把本地预览中的原始文字附到报告。
  */
 @Composable
 internal fun CrashLogSheet(onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     // ── 数据状态 ─────────────────────────────────────────────────────────
     var logs by remember { mutableStateOf<List<File>>(emptyList()) }
@@ -131,7 +137,7 @@ internal fun CrashLogSheet(onDismiss: () -> Unit) {
             // ZIP 打包分享:即使只有 1 条崩溃日志也走 zip 路径,统一带 device_info
             MuseCapsuleButton(
                 text = stringResource(R.string.debug_export_zip_and_share),
-                onClick = { shareCrashZip(context) },
+                onClick = { scope.launch { shareCrashZip(context) } },
                 leadingIcon = MuseIcons.share,
                 fillWidth = false,
             )
@@ -182,7 +188,7 @@ internal fun CrashLogSheet(onDismiss: () -> Unit) {
                             onToggleExpand = {
                                 expandedFile = if (expandedFile == file.name) null else file.name
                             },
-                            onShare = { shareCrashFile(context, file) },
+                            onShare = { scope.launch { shareCrashFile(context, file) } },
                         )
                     }
                 }
@@ -290,8 +296,14 @@ private fun CrashLogItem(file: File, expanded: Boolean, expandedContent: String?
  * ZIP 内容由 [MuseCrashHandler.packageCrashLogsToZip] 决定:device_info.txt + 各 crash-*.txt。
  * 文件位于 cacheDir(已在 file_paths.xml 中通过 cache-path 暴露给 FileProvider)。
  */
-private fun shareCrashZip(context: Context) {
-    val zipFile = MuseCrashHandler.packageCrashLogsToZip(context)
+private suspend fun shareCrashZip(context: Context) {
+    val result = resultOf { withContext(Dispatchers.IO) { MuseCrashHandler.packageCrashLogsToZip(context) } }
+    if (result.isError) {
+        Logger.w("DebugCrashLogSheet", "Could not write crash summaries")
+        MuseToast.show(context.getString(R.string.debug_share_failed_no_uri))
+        return
+    }
+    val zipFile = result.getOrNull()
     if (zipFile == null) {
         MuseToast.show(context.getString(R.string.debug_export_failed_no_crash_logs))
         return
@@ -318,32 +330,16 @@ private fun shareCrashZip(context: Context) {
     }
 }
 
-/**
- * 分享单条崩溃日志文件(.txt)。
- *
- * 文件位于 filesDir/crash/(已在 file_paths.xml 中通过 files-path 暴露给 FileProvider)。
- */
-private fun shareCrashFile(context: Context, file: File) {
-    runCatching {
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            file,
-        )
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "muse crash log — ${file.name}")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        ShareIntentHelper.startChooserSafely(
-            context,
-            intent,
-            context.getString(R.string.debug_share_crash_log_chooser),
-        )
-    }.onFailure {
+private suspend fun shareCrashFile(context: Context, file: File) {
+    val summary = resultOf { withContext(Dispatchers.IO) { CrashShareSummary.read(file) } }
+        .onError { _, _ -> Logger.w("DebugCrashLogSheet", "Could not read crash summary") }
+        .getOrNull()
+    if (summary == null) {
         MuseToast.show(context.getString(R.string.debug_share_failed_no_uri))
+        return
     }
+    val title = context.getString(R.string.debug_share_crash_log_chooser)
+    ShareIntentHelper.shareTextOrFileSafely(context, "text/plain", summary, title, title)
 }
 
 /** 崩溃日志内联预览的最大字符数,避免一次性把超大堆栈读入 Compose 状态。 */

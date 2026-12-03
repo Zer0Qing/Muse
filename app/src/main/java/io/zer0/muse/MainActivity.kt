@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +45,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.rememberNavController
 import io.zer0.common.Logger
@@ -53,6 +56,9 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantCardImportBridge
 import io.zer0.muse.data.session.MigrationProgressBus
 import io.zer0.muse.intent.ShareIntentHandler
+import io.zer0.muse.ui.agentbot.RoutineWorkflowNotificationDialog
+import io.zer0.muse.ui.assist.AssistScreenPreview
+import io.zer0.muse.ui.assist.AssistTaskInsertResult
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.common.animation.MuseFluidSharedHost
 import io.zer0.muse.ui.common.feedback.MuseToastHost
@@ -64,12 +70,14 @@ import io.zer0.muse.ui.navigation.HomeRoute
 import io.zer0.muse.ui.navigation.KnowledgeBaseManageRoute
 import io.zer0.muse.ui.navigation.KnowledgeRoute
 import io.zer0.muse.ui.navigation.MuseTransitions
+import io.zer0.muse.ui.navigation.NativeChatNavigationHost
 import io.zer0.muse.ui.navigation.QuickNoteRoute
 import io.zer0.muse.ui.navigation.QuickNotesRoute
 import io.zer0.muse.ui.navigation.ScheduledTaskRoute
 import io.zer0.muse.ui.navigation.ScheduledTasksRoute
 import io.zer0.muse.ui.navigation.SettingsAboutRoute
 import io.zer0.muse.ui.navigation.SettingsAgentRoute
+import io.zer0.muse.ui.navigation.SettingsAutomationRoute
 import io.zer0.muse.ui.navigation.SettingsCloudBackupRoute
 import io.zer0.muse.ui.navigation.SettingsDataRoute
 import io.zer0.muse.ui.navigation.SettingsWebAccessRoute
@@ -88,6 +96,7 @@ import io.zer0.muse.ui.quicknotes.QuickCaptureEdgeOverlay
 import io.zer0.muse.ui.quicknotes.QuickCaptureOverlayService
 import io.zer0.muse.ui.quicknotes.QuickNotesViewModel
 import io.zer0.muse.ui.screen.MuseRoutes
+import io.zer0.muse.ui.screen.toSkillImportMessage
 import io.zer0.muse.ui.settings.SafeModeScreen
 import io.zer0.muse.ui.startup.MigrationProgressOverlay
 import io.zer0.muse.ui.theme.MuseMotion
@@ -323,6 +332,19 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             } else {
+                val restoreState by (application as MuseApp).restoreStartupState.collectAsStateWithLifecycle()
+                if (restoreState is io.zer0.muse.backup.RestoreStartupCoordinator.StartupState.RestoreIsolated ||
+                    restoreState is io.zer0.muse.backup.RestoreStartupCoordinator.StartupState.RestoreGateTimeout
+                ) {
+                    AlertDialog(
+                        onDismissRequest = {},
+                        title = { Text(stringResource(R.string.restore_isolation_title)) },
+                        text = { Text(stringResource(R.string.restore_isolation_message)) },
+                        confirmButton = {
+                            TextButton(onClick = {}) { Text(stringResource(R.string.restore_isolation_restart_hint)) }
+                        },
+                    )
+                }
                 // I4: 语言热切换 — 收集语言流,经 RuntimeLocaleProvider 覆盖 Compose 资源,
                 // 切换语言仅重组 UI,不重建 Activity(冷启动初始语言仍由 attachBaseContext 保证)。
                 val language by settings.languageFlow.collectAsStateWithLifecycle(initialValue = "system")
@@ -479,6 +501,8 @@ private fun MuseNavGraph(
     val quickNotesViewModel: QuickNotesViewModel = koinInject()
     val settings: SettingsRepository = koinInject()
     val scope = rememberCoroutineScope()
+    var workflowResultSessionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var workflowResultRunId by rememberSaveable { mutableStateOf<String?>(null) }
 
     // P2-17: SYSTEM(默认)ASR 走系统语音识别 Intent 的 launcher。
     // 语音快捷方式在 SYSTEM 下此前调用流式 API 路径为空实现,静默无响应;
@@ -629,9 +653,38 @@ private fun MuseNavGraph(
                         )
                     }
                 } else {
+                    fun taskDestinationAvailable(): Boolean = navController.currentDestination?.let {
+                        it.hasRoute<HomeRoute>() || it.hasRoute<ChatDetailRoute>()
+                    } == true
+                    AssistScreenPreview(
+                        currentTask = { if (taskDestinationAvailable()) sharedViewModel.currentAssistTask() else null },
+                        onInsertInTask = { draft, input ->
+                            val result = if (taskDestinationAvailable()) {
+                                sharedViewModel.insertScreenContentInTask(draft, input)
+                            } else {
+                                AssistTaskInsertResult.TASK_UNAVAILABLE
+                            }
+                            if (result == AssistTaskInsertResult.INSERTED && navController.currentDestination?.hasRoute<ChatDetailRoute>() != true) {
+                                navController.navigate(ChatDetailRoute) { launchSingleTop = true }
+                            }
+                            result
+                        },
+                        onInsertInNewChat = { input ->
+                            sharedViewModel.createAssistChatDraft(input) {
+                                navController.navigate(ChatDetailRoute) {
+                                    popUpTo(HomeRoute) { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            }
+                        },
+                    )
                     // Phase 8.10: 消费分享/Deep Link 结果
                     LaunchedEffect(pendingShareResult) {
                         val result = pendingShareResult
+                        if (result != ShareIntentHandler.ShareResult.None) {
+                            workflowResultSessionId = null
+                            workflowResultRunId = null
+                        }
 
                         // v2.6.7: 语音输入的统一入口 —— Launcher 快捷方式与桌面小组件
                         // 「快速语音输入」共用这一条，避免两处各写一份、行为漂移。
@@ -667,12 +720,7 @@ private fun MuseNavGraph(
                                         io.zer0.muse.data.skill.SkillRepository::class.java,
                                     ),
                                 )
-                                val message = when (val outcome = importer.importUrl(result.url)) {
-                                    is io.zer0.muse.data.skill.SkillPackageImporter.Outcome.Installed ->
-                                        context.getString(R.string.skill_imported, outcome.skill.name)
-                                    is io.zer0.muse.data.skill.SkillPackageImporter.Outcome.Failed ->
-                                        context.getString(R.string.skill_import_error, outcome.reason)
-                                }
+                                val message = importer.importUrl(result.url).toSkillImportMessage(context)
                                 io.zer0.muse.ui.common.feedback.MuseToast.show(message)
                             }
                             is ShareIntentHandler.ShareResult.PrefillText -> {
@@ -682,24 +730,47 @@ private fun MuseNavGraph(
                                     launchSingleTop = true
                                 }
                             }
+                            is ShareIntentHandler.ShareResult.PrefillFiles -> {
+                                val draft = sharedViewModel.importSharedChatDraft(result.text, result.uris)
+                                if (draft.failedFiles > 0) {
+                                    io.zer0.muse.ui.common.feedback.MuseToast.show(
+                                        context.resources.getQuantityString(
+                                            R.plurals.chat_shared_attachments_failed, draft.failedFiles, draft.failedFiles,
+                                        ),
+                                    )
+                                }
+                                if (draft.input.hasContent) {
+                                    sharedViewModel.createChatDraft(draft.input) {
+                                        navController.navigate(ChatDetailRoute) { launchSingleTop = true }
+                                    }
+                                }
+                            }
                             is ShareIntentHandler.ShareResult.OpenSession -> {
-                                val isAgent = sharedViewModel.isAgentSession(result.sessionId)
-                                if (isAgent) {
+                                val runId = result.routineWorkflowRunId
+                                val isAgent = if (runId != null) sharedViewModel.localWorkflowNotificationSession(result.sessionId)?.isAgentSession
+                                else sharedViewModel.isAgentSession(result.sessionId)
+                                if (isAgent == true) {
                                     navController.navigate(HomeRoute) {
                                         popUpTo(HomeRoute) { inclusive = false }
                                         launchSingleTop = true
                                     }
-                                } else {
+                                } else if (isAgent == false) {
                                     navController.navigate(ChatDetailRoute) {
                                         popUpTo(HomeRoute) { inclusive = false }
                                         launchSingleTop = true
                                     }
                                 }
-                                sharedViewModel.openSessionFromNotification(
-                                    result.sessionId,
-                                    result.proactiveOutcomeId,
-                                    result.agentDecisionTaskId,
-                                )
+                                if (isAgent != null) {
+                                    sharedViewModel.openSessionFromNotification(
+                                        result.sessionId,
+                                        result.proactiveOutcomeId.takeIf { runId == null },
+                                        result.agentDecisionTaskId.takeIf { runId == null },
+                                    )
+                                }
+                                if (runId != null) {
+                                    workflowResultSessionId = result.sessionId
+                                    workflowResultRunId = runId
+                                }
                             }
                             is ShareIntentHandler.ShareResult.NewSession -> {
                                 // 小组件带了助手就用它,否则走设置里的默认助手。
@@ -736,7 +807,7 @@ private fun MuseNavGraph(
                                 navController.navigate(ScheduledTasksRoute)
                             }
                             is ShareIntentHandler.ShareResult.OpenScheduledTask -> {
-                                navController.navigate(ScheduledTaskRoute(result.taskId))
+                                navController.navigate(ScheduledTaskRoute(result.taskId, result.executionId))
                             }
                             is ShareIntentHandler.ShareResult.OpenQuickNote -> {
                                 navController.navigate(QuickNoteRoute(result.noteId))
@@ -764,6 +835,9 @@ private fun MuseNavGraph(
                             }
                             is ShareIntentHandler.ShareResult.OpenSettingsAgent -> {
                                 navController.navigate(SettingsAgentRoute)
+                            }
+                            ShareIntentHandler.ShareResult.OpenSettingsAutomation -> {
+                                navController.navigate(SettingsAutomationRoute) { launchSingleTop = true }
                             }
                             is ShareIntentHandler.ShareResult.OpenSettingsModel -> {
                                 navController.navigate(SettingsModelRoute)
@@ -811,38 +885,48 @@ private fun MuseNavGraph(
                     // 快速导航/共享元素或重组中断过渡时 visibleEntries 可能滞留在 >1，
                     // 导致新页面所有触摸被永久锁死，只能靠系统返回键解除。
                     MuseFluidSharedHost {
-                        NavHost(
-                            navController = navController,
-                            startDestination = startDestination,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.background),
-                            // 默认过渡与各子 NavGraph 复用同一套 helper，避免根图和二级图的
-                            // 时长/位移/淡入淡出语义漂移。
-                            enterTransition = { MuseTransitions.horizontalPushEnter() },
-                            exitTransition = { MuseTransitions.horizontalPushExit() },
-                            popEnterTransition = { MuseTransitions.horizontalPopEnter() },
-                            popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-                        ) {
-                            // P0-3: NavGraph 子图抽取 — 66 个 composable 拆分到 4 个域文件
-                            chatNavGraph(
+                        NativeChatNavigationHost(navController, sharedViewModel) {
+                            NavHost(
                                 navController = navController,
-                                sharedViewModel = sharedViewModel,
-                            )
-                            assistantNavGraph(
-                                navController = navController,
-                                sharedViewModel = sharedViewModel,
-                            )
-                            settingsNavGraph(
-                                navController = navController,
-                                sharedViewModel = sharedViewModel,
-                            )
-                            toolsNavGraph(
-                                navController = navController,
-                                sharedViewModel = sharedViewModel,
-                            )
+                                startDestination = startDestination,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.background),
+                                // 默认过渡与各子 NavGraph 复用同一套 helper，避免根图和二级图的
+                                // 时长/位移/淡入淡出语义漂移。
+                                enterTransition = { MuseTransitions.horizontalPushEnter() },
+                                exitTransition = { MuseTransitions.horizontalPushExit() },
+                                popEnterTransition = { MuseTransitions.horizontalPopEnter() },
+                                popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+                            ) {
+                                // P0-3: NavGraph 子图抽取 — 66 个 composable 拆分到 4 个域文件
+                                chatNavGraph(
+                                    navController = navController,
+                                    sharedViewModel = sharedViewModel,
+                                )
+                                assistantNavGraph(
+                                    navController = navController,
+                                    sharedViewModel = sharedViewModel,
+                                )
+                                settingsNavGraph(
+                                    navController = navController,
+                                    sharedViewModel = sharedViewModel,
+                                )
+                                toolsNavGraph(
+                                    navController = navController,
+                                    sharedViewModel = sharedViewModel,
+                                )
+                            }
                         }
                     } // 关闭共享元素宿主（全应用唯一 SharedTransitionLayout）
+                    val resultSessionId = workflowResultSessionId
+                    val resultRunId = workflowResultRunId
+                    if (resultSessionId != null && resultRunId != null) {
+                        RoutineWorkflowNotificationDialog(resultSessionId, resultRunId, onDismiss = {
+                            workflowResultSessionId = null
+                            workflowResultRunId = null
+                        })
+                    }
                     // 引导页里点「从备份恢复数据」:覆盖层先退场,这一帧之后再进云端备份页。
                     LaunchedEffect(pendingOnboardingRoute) {
                         when (pendingOnboardingRoute) {

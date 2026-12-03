@@ -629,7 +629,7 @@
     <string name="muse_plugins_global_switch_desc">オフにするとどのプラグインも実行されません。インストールと設定は保持されます。</string>
     <string name="muse_plugins_runtime_label">実行環境：%1$s</string>
     <string name="muse_plugins_install_confirm_code">エントリ %1$d バイト · 追加ファイル %2$d 個 · エントリ SHA-256：%3$s</string>
-    <string name="muse_plugins_install_confirm_summary">バージョン %1$s · 作者 %2$s · 外部コードは制限された JS サンドボックスで実行されます</string>
+    <string name="muse_plugins_install_confirm_summary">バージョン %1$s · 作者 %2$s</string>
     <string name="muse_plugins_install_confirm_title">インストールの確認：%1$s</string>
     <string name="muse_plugins_install_confirm_tools">提供するツール：%1$s</string>
     <string name="muse_plugins_install_save_draft">無効な下書きとして保存するだけ</string>
@@ -759,4 +759,18 @@
     <string name="assistant_detail_pinned_remove_cd">固定を解除</string>
     <string name="runtime_ready_continue_prompt">ランタイムの準備ができました。先ほどのタスクを続けてください。</string>
     <string name="offline_resources_entry_title">ランタイム</string>
+    <string name="muse_plugins_operation_failed">操作を完了できませんでした：%1$s</string>
+    <string name="plugin_market_submit">プラグインを投稿</string>
+    <string name="plugin_market_submit_hint">GitHub でパッケージの審査を依頼</string>
+    <string name="plugin_market_submit_failed">投稿フォームを開けませんでした</string>
+    <string name="mcp_market_title">MCP マーケット</string>
+    <string name="mcp_market_search_label">サーバー名</string>
+    <string name="mcp_market_search">検索</string>
+    <string name="mcp_market_added">追加済み</string>
+    <string name="mcp_market_load_failed">一覧を読み込めませんでした。もう一度お試しください。</string>
+    <string name="mcp_market_empty">このページに対応サーバーはありません。</string>
+    <string name="mcp_market_next">さらに表示</string>
+    <string name="mcp_market_add_hint">サーバーは有効にするまで接続されません。</string>
+    <string name="mcp_market_add">サーバーを追加</string>
+    <string name="mcp_market_add_failed">追加できませんでした。追加済みか確認してください。</string>
 </resources>

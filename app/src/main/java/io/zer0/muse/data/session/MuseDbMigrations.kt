@@ -66,6 +66,7 @@ internal object MuseDbMigrations {
     val MIGRATION_139_140 get() = MigrationsB.MIGRATION_139_140
     val MIGRATION_140_141 get() = MigrationsB.MIGRATION_140_141
     val MIGRATION_141_142 get() = MigrationsB.MIGRATION_141_142
+    val MIGRATION_142_143 get() = MigrationsB.MIGRATION_142_143
     val MIGRATION_132_133 get() = MigrationsB.MIGRATION_132_133
     val MIGRATION_130_131 get() = MigrationsB.MIGRATION_130_131
     val MIGRATION_124_125 get() = MigrationsB.MIGRATION_124_125

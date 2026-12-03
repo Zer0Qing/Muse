@@ -74,6 +74,8 @@ class BackupEntityCoverageTest {
         "io.zer0.muse.data.agentbot.BotAnnotationEntity" to "botAnnotations",
         "io.zer0.muse.data.agentbot.BotMessageCardEntity" to "botMessageCards",
         "io.zer0.muse.data.agentbot.BotRoutineEntity" to "botRoutines",
+        // 多步骤自动化的每轮运行记录：执行历史是用户资产，换机后仍要能回看。
+        "io.zer0.muse.data.agentbot.RoutineWorkflowRun" to "routineWorkflows",
         // v2.7.x: 帮你跟进与长期目标（用户资产，换机后必须还在）
         "io.zer0.muse.data.agentbot.AgentWatcherEntity" to "agentWatchers",
         "io.zer0.muse.data.agentbot.AgentGoalEntity" to "agentGoals",
@@ -123,6 +125,10 @@ class BackupEntityCoverageTest {
         // 备份恢复后消息 id 会变，旧卡只会指向不存在的消息；运行时装好即自动消失，
         // 因此它是可重建的派生状态，不是用户资产。
         "io.zer0.muse.data.runtime.RuntimeInstallCardEntity",
+        // A2A 协议账本：任务回执与上下文绑定只服务一次远程会话的重投/续接。
+        // 换机后原登录凭据已失效，回执本身也不是用户资产；恢复时会随会话一起清空重建。
+        "io.zer0.muse.web.a2a.A2aTaskReceipt",
+        "io.zer0.muse.web.a2a.A2aContextBinding",
     )
 
     /** 从 MuseDb.kt 源码提取 @Database 声明实体(保持与 Room 真源一致,规避注解反射不可见问题)。 */

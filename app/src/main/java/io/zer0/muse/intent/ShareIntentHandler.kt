@@ -3,7 +3,6 @@ package io.zer0.muse.intent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.data.assistant.AssistantCardExporter
@@ -21,17 +20,17 @@ import kotlinx.coroutines.withContext
  *  - `muse://assistants` → 打开 Assistant 管理页
  *  - `muse://settings` → 打开设置页
  *
- * **系统分享**(ACTION_SEND / ACTION_PROCESS_TEXT):
+ * **系统分享**(ACTION_SEND / ACTION_SEND_MULTIPLE / ACTION_PROCESS_TEXT):
  *  - 其他 App 调"分享到…"→ muse 接收文本,预填到输入框
  *  - 长按选中文本 → "在 muse 中发送" → 同上
- *  - 支持 EXTRA_TEXT(纯文本) + EXTRA_STREAM(文本类 URI,简化处理)
+ *  - 文件引用交给工作区导入，由用户检查聊天草稿。
  *
  * 设计:
  *  - 纯解析层,不依赖 ViewModel;返回 [ShareResult] 由调用方(ChatScreen/ChatViewModel)消费
  *  - Deep Link 路径分段用 `Uri.host` + `Uri.pathSegments`,不依赖正则
  *  - 分享文本最大长度 10000 字(避免超大 Intent OOM)
  *
- * @param context 用于解析 stream URI(读 InputStream)
+ * @param context 用于查询角色包类型
  */
 class ShareIntentHandler(private val context: Context) {
 
@@ -42,6 +41,7 @@ class ShareIntentHandler(private val context: Context) {
             val sessionId: String,
             val proactiveOutcomeId: String? = null,
             val agentDecisionTaskId: String? = null,
+            val routineWorkflowRunId: String? = null,
         ) : ShareResult()
 
         /**
@@ -70,8 +70,7 @@ class ShareIntentHandler(private val context: Context) {
         /** v1.64: 打开定时任务页(来自定时任务通知点击)。 */
         object OpenScheduledTasks : ShareResult()
 
-        /** 打开指定定时任务并展开最近一次执行记录。 */
-        data class OpenScheduledTask(val taskId: String) : ShareResult()
+        data class OpenScheduledTask(val taskId: String, val executionId: String? = null) : ShareResult()
 
         /** 打开快速记录并展开指定笔记。 */
         data class OpenQuickNote(val noteId: String) : ShareResult()
@@ -95,6 +94,8 @@ class ShareIntentHandler(private val context: Context) {
 
         /** 打开设置-助手与 Agent。 */
         object OpenSettingsAgent : ShareResult()
+
+        object OpenSettingsAutomation : ShareResult()
 
         /** 打开设置-模型与服务。 */
         object OpenSettingsModel : ShareResult()
@@ -122,6 +123,8 @@ class ShareIntentHandler(private val context: Context) {
 
         /** 预填文本到输入框(来自分享/PROCESS_TEXT)。 */
         data class PrefillText(val text: String) : ShareResult()
+
+        data class PrefillFiles(val text: String, val uris: List<Uri>) : ShareResult()
 
         /** 无匹配 Intent。 */
         object None : ShareResult()
@@ -152,7 +155,7 @@ class ShareIntentHandler(private val context: Context) {
         }
         // 再处理系统分享
         when (intent.action) {
-            Intent.ACTION_SEND -> return parseShareSend(intent)
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> return parseShareSend(intent)
             Intent.ACTION_PROCESS_TEXT -> return parseProcessText(intent)
         }
         return ShareResult.None
@@ -174,7 +177,9 @@ class ShareIntentHandler(private val context: Context) {
                     val decisionTaskId =
                         uri.getQueryParameter("agentDecisionTaskId")
                             ?.takeIf { SESSION_ID_REGEX.matches(it) }
-                    ShareResult.OpenSession(id, outcomeId, decisionTaskId)
+                    val workflowRunId = uri.getQueryParameters("routineWorkflowRunId").singleOrNull()
+                        ?.takeIf { SESSION_ID_REGEX.matches(it) }
+                    ShareResult.OpenSession(id, outcomeId, decisionTaskId, workflowRunId)
                 } else {
                     if (id != null) Logger.w(TAG, "Deep link sessionId 格式非法,已忽略: $id")
                     ShareResult.None
@@ -185,12 +190,12 @@ class ShareIntentHandler(private val context: Context) {
             "settings" -> ShareResult.OpenSettings
             "scheduled-tasks" -> ShareResult.OpenScheduledTasks
             "scheduled-task" -> {
-                val id = segments.firstOrNull()
-                if (id != null && SESSION_ID_REGEX.matches(id)) {
-                    ShareResult.OpenScheduledTask(id)
-                } else {
-                    ShareResult.None
-                }
+                val id = segments.singleOrNull()?.takeIf { SESSION_ID_REGEX.matches(it.removePrefix("routine:")) }
+                    ?: return ShareResult.None
+                val runs = uri.getQueryParameters("executionId")
+                val executionId = runs.singleOrNull()
+                if (runs.isNotEmpty() && (executionId == null || !SESSION_ID_REGEX.matches(executionId))) return ShareResult.None
+                ShareResult.OpenScheduledTask(id, executionId)
             }
             "plugin" -> when (val link = io.zer0.muse.data.plugin.PluginInstallLink.parse(uri.toString())) {
                 is io.zer0.muse.data.plugin.PluginInstallLink.Parsed.Target -> ShareResult.InstallPlugin(link.url)
@@ -215,6 +220,7 @@ class ShareIntentHandler(private val context: Context) {
             "cloud-backup" -> ShareResult.OpenCloudBackup
             "settings-about" -> ShareResult.OpenSettingsAbout
             "settings-agent" -> ShareResult.OpenSettingsAgent
+            "settings-automation" -> ShareResult.OpenSettingsAutomation
             "settings-model" -> ShareResult.OpenSettingsModel
             "memory" -> ShareResult.OpenMemory
             "knowledge" -> ShareResult.OpenKnowledge
@@ -226,50 +232,17 @@ class ShareIntentHandler(private val context: Context) {
         }
     }
 
-    /** 解析 ACTION_SEND(分享文本)。 */
-    private suspend fun parseShareSend(intent: Intent): ShareResult {
-        // 优先 EXTRA_TEXT(纯文本分享)
-        val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-        if (!text.isNullOrBlank()) {
-            return ShareResult.PrefillText(text.take(MAX_SHARE_TEXT_LEN))
+    private fun parseShareSend(intent: Intent): ShareResult = resultOf {
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty().take(MAX_SHARE_TEXT_LEN)
+        val files = intent.sharedStreamUris()
+        when {
+            files.isNotEmpty() -> ShareResult.PrefillFiles(text, files)
+            text.isNotBlank() -> ShareResult.PrefillText(text)
+            else -> ShareResult.None
         }
-        // 再尝试 EXTRA_STREAM(文本类 URI,如 .txt 文件)
-        // M5-1: API 33+ 使用带类型的 getParcelableExtra,旧 API 走 deprecated 路径
-        val stream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-        }
-        if (stream != null) {
-            // H5-1: 文件 IO 放到 Dispatchers.IO,避免阻塞主线程
-            // H5-2: 限制读取量,累计不超过 MAX_SHARE_TEXT_LEN + 1 字符即停止,避免大文件 OOM
-            // M5-2: 改用 resultOf{}(正确重抛 CancellationException)
-            val streamText = withContext(Dispatchers.IO) {
-                resultOf {
-                    context.contentResolver.openInputStream(stream)?.use { input ->
-                        val reader = input.bufferedReader(Charsets.UTF_8)
-                        val buf = CharArray(8192)
-                        val sb = StringBuilder()
-                        while (sb.length <= MAX_SHARE_TEXT_LEN) {
-                            val n = reader.read(buf)
-                            if (n < 0) break
-                            sb.append(buf, 0, n)
-                        }
-                        if (sb.length > MAX_SHARE_TEXT_LEN) {
-                            sb.substring(0, MAX_SHARE_TEXT_LEN)
-                        } else {
-                            sb.toString()
-                        }
-                    }
-                }.onError { msg, _ -> Logger.w(TAG, "读取分享流失败: $msg") }.getOrNull()
-            }
-            if (!streamText.isNullOrBlank()) {
-                return ShareResult.PrefillText(streamText)
-            }
-        }
-        return ShareResult.None
-    }
+    }.onError { _, error ->
+        Logger.w(TAG, "Could not read share intent: " + error?.javaClass?.simpleName)
+    }.getOrNull() ?: ShareResult.None
 
     /** 解析 ACTION_PROCESS_TEXT(长按选中文本 → 在 muse 中发送)。 */
     private fun parseProcessText(intent: Intent): ShareResult {

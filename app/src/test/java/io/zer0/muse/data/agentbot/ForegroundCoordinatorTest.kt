@@ -108,13 +108,13 @@ class ForegroundCoordinatorTest {
     }
 
     @Test
-    fun `overdue sweep cancels the job before marking the task unknown`() {
+    fun `overdue sweep cancels the job before reconciling the attempt`() {
         val scheduler = File("src/main/java/io/zer0/muse/data/agentbot/BotTaskScheduler.kt").readText()
         val sweepStart = scheduler.indexOf("suspend fun sweepOverdue")
         assertTrue("sweepOverdue 必须存在", sweepStart > 0)
         val body = scheduler.substring(sweepStart, minOf(sweepStart + 1200, scheduler.length))
         val cancelAt = body.indexOf("cancellations[run.runId]?.cancel()")
-        val markAt = body.indexOf("MARK_UNKNOWN")
+        val markAt = body.indexOf("repository.reconcileInterruptedRun(")
         assertTrue("先取消再落状态，反序会让 worker 在状态已改后继续写产物", cancelAt in 0 until markAt)
     }
 }

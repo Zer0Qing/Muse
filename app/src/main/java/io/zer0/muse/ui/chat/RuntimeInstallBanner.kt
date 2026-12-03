@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.muse.ui.common.state.MuseIndeterminateProgressBar
+import io.zer0.muse.ui.common.state.MuseProgressBar
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -7,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -142,8 +143,8 @@ fun RuntimeInstallBanner(onInstall: () -> Unit, onDismiss: () -> Unit, modifier:
                 val downloading = progress as? RuntimeInstaller.Progress.Downloading
                 if (downloading != null && downloading.total > 0) {
                     val fraction = (downloading.downloaded.toFloat() / downloading.total.toFloat()).coerceIn(0f, 1f)
-                    LinearProgressIndicator(
-                        progress = { fraction },
+                    MuseProgressBar(
+                        progress = fraction,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
@@ -152,7 +153,7 @@ fun RuntimeInstallBanner(onInstall: () -> Unit, onDismiss: () -> Unit, modifier:
                         color = scheme.onSurfaceVariant,
                     )
                 } else if (progress != null) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    MuseIndeterminateProgressBar()
                 }
                 error?.let { message ->
                     Text(

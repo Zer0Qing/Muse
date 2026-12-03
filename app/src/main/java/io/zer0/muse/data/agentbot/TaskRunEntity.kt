@@ -1,6 +1,7 @@
 package io.zer0.muse.data.agentbot
 
 import androidx.room.ColumnInfo
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -50,7 +51,24 @@ data class TaskRunEntity(
     /** 检查点引用（恢复时从哪继续）。 */
     @ColumnInfo(defaultValue = "") val checkpointRef: String = "",
     @ColumnInfo(defaultValue = "") val errorCode: String = "",
+    @Embedded(prefix = "model_") val modelUsage: TaskRunModelUsage = TaskRunModelUsage(),
+    @ColumnInfo(name = "device_workflow_id", defaultValue = "") val deviceWorkflowId: String = "",
 )
+
+@Serializable
+data class TaskRunModelUsage(
+    @ColumnInfo(name = "responses", defaultValue = "0") val responses: Int = 0,
+    @ColumnInfo(name = "reported_responses", defaultValue = "0") val reportedResponses: Int = 0,
+    @ColumnInfo(name = "input_tokens", defaultValue = "0") val inputTokens: Long = 0L,
+    @ColumnInfo(name = "output_tokens", defaultValue = "0") val outputTokens: Long = 0L,
+) {
+    internal fun record(usage: io.zer0.ai.core.UsageTokens?): TaskRunModelUsage = copy(
+        responses = responses + 1,
+        reportedResponses = reportedResponses + if (usage == null) 0 else 1,
+        inputTokens = inputTokens + (usage?.promptTokens?.coerceAtLeast(0) ?: 0),
+        outputTokens = outputTokens + (usage?.completionTokens?.coerceAtLeast(0) ?: 0),
+    )
+}
 
 /** Run 的状态集合。注意 [COMPLETED] 只代表"跑完了"，不代表任务成功。 */
 object TaskRunStatus {
@@ -58,6 +76,7 @@ object TaskRunStatus {
     const val RUNNING = "RUNNING"
     const val WAITING_APPROVAL = "WAITING_APPROVAL"
     const val WAITING_RESOURCE = "WAITING_RESOURCE"
+    const val WAITING_USER = "WAITING_USER"
     const val COMPLETED = "COMPLETED"
     const val FAILED = "FAILED"
     const val CANCELLED = "CANCELLED"

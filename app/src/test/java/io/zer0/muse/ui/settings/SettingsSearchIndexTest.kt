@@ -234,6 +234,15 @@ class SettingsSearchIndexTest {
         )
     }
 
+    @Test
+    fun `primary user tasks are reachable by their own wording`() {
+        val phrases = listOf("默认模型", "Agent 后台", "换机数据", "工具权限")
+
+        phrases.forEach { phrase ->
+            assertTrue("搜索「$phrase」应有直达结果", search(phrase).isNotEmpty())
+        }
+    }
+
     private fun search(query: String): List<SettingsSearchRecord> = filterSettingsSearch(
         records = records,
         query = query,

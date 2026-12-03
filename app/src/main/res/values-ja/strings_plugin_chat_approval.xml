@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_chat_install_identity">バージョン %1$s · 発行元 %2$s · %3$s</string>
+    <string name="plugin_chat_install_trust_effect">承認すると、この端末の信頼済みリストに発行元が追加されます。フィンガープリント：%1$s</string>
+    <string name="plugin_chat_install_review_more">インストールの詳細</string>
+    <string name="plugin_market_skipped_entries">互換性のない項目を %1$d 件スキップしました。</string>
+    <string name="plugin_market_runtime_hint">スクリプトプラグインには実行環境が必要です。テーマや設定には不要です。</string>
+    <string name="plugin_market_skills_hint">SKILL.md のスキルパッケージを取り込みます。</string>
+    <string name="plugin_market_mcp_hint">MCP 設定を取り込むか、既存のサーバーに接続します。</string>
+</resources>

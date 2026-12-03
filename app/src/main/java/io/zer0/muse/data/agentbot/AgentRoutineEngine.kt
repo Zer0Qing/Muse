@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import java.util.UUID
 
@@ -77,6 +78,7 @@ class AgentRoutineEngine(
     private val scheduledTaskDao: ScheduledTaskDao? = null,
     private val skillRepository: SkillRepository? = null,
     private val now: () -> Long = { System.currentTimeMillis() },
+    private val teachAppVersions: TeachAppVersionReader = TeachAppVersionReader { null },
 ) {
 
     private val _archivedRuns = MutableStateFlow<List<RoutineRunArchiveEntry>>(emptyList())
@@ -84,9 +86,11 @@ class AgentRoutineEngine(
     /** 最近 200 次例行运行的本地档案；不写主对话，也不参与提示词注入。 */
     val archivedRuns: StateFlow<List<RoutineRunArchiveEntry>> = _archivedRuns.asStateFlow()
 
-    fun observeByBot(botId: String): Flow<List<BotRoutineEntity>> = repository.observeRoutines(botId)
+    fun observeByBot(botId: String, spaceId: String? = null): Flow<List<BotRoutineEntity>> =
+        repository.observeRoutines(botId).map { routines -> routines.filter { it.visibleInSpace(spaceId) } }
 
-    fun observeAll(): Flow<List<BotRoutineEntity>> = repository.observeAllRoutines()
+    fun observeAll(): Flow<List<BotRoutineEntity>> =
+        repository.observeAllRoutines().map { routines -> routines.filterNot { it.isScopedSkillRoutine } }
 
     /** 从一条已完成的任务提炼并沉淀成可复用惯例。 */
     suspend fun saveFromTask(
@@ -95,6 +99,7 @@ class AgentRoutineEngine(
         triggerType: String = RoutineTriggerType.MANUAL,
         triggerExpr: String = "",
     ): BotRoutineEntity {
+        require(!task.hasScopedRoutineSkill) { "示范运行已关联空间技能与手动惯例" }
         val steps = loadTaskSteps(task.taskId)
         return createOrUpdate(
             botId = task.botId,
@@ -123,7 +128,7 @@ class AgentRoutineEngine(
         triggerExpr: String = "",
         originSessionId: String = "",
     ): SkillRoutineBundle? {
-        if (task.taskId.isBlank() || task.goal.isBlank()) return null
+        if (task.taskId.isBlank() || task.goal.isBlank() || task.hasScopedRoutineSkill) return null
         val steps = loadTaskSteps(task.taskId)
         val resolvedTitle = title.trim().ifBlank { task.goal.trim().take(MAX_TITLE_LENGTH) }
         if (resolvedTitle.isBlank()) return null
@@ -190,8 +195,19 @@ class AgentRoutineEngine(
         skillId: String = "",
         originSessionId: String = "",
         routineId: String = UUID.randomUUID().toString(),
+        runStepByStep: Boolean = false,
+        ownerSpaceId: String = "",
     ): BotRoutineEntity {
+        require(!runStepByStep || skillId.isBlank() && RoutineWorkflowPlan.isValid(RoutineWorkflowPlan.stepsFrom(stepsSummary))) {
+            "逐步执行需要 2 到 20 个有效步骤"
+        }
         val normalizedTrigger = normalizeTrigger(triggerType)
+        val scopedId = io.zer0.muse.data.skill.SCOPED_SKILL_ID_PREFIX
+        if (ownerSpaceId.isNotBlank() || skillId.startsWith(scopedId) || routineId.startsWith(scopedId)) {
+            require(botId.isNotBlank() && ownerSpaceId.isNotBlank() && skillId == routineId && skillId.startsWith(scopedId) &&
+                normalizedTrigger == RoutineTriggerType.MANUAL && !runStepByStep
+            ) { "空间技能仅可绑定所属空间的手动惯例" }
+        }
         if (normalizedTrigger == RoutineTriggerType.CRON) {
             require(triggerExpr.isNotBlank() && CronExpression.parse(triggerExpr) != null) {
                 "Cron 表达式无效，请使用有效的五段式表达式"
@@ -199,7 +215,9 @@ class AgentRoutineEngine(
         }
         val ts = now()
         val existing = repository.getRoutine(routineId)
-        require(existing == null || existing.botId == botId) { "惯例归属与当前队友不匹配" }
+        require(existing == null || existing.botId == botId && existing.ownerSpaceId == ownerSpaceId) {
+            "惯例归属与当前队友或空间不匹配"
+        }
         var linkedScheduleId = ""
         if (normalizedTrigger == RoutineTriggerType.CRON && scheduledTaskDao != null && triggerExpr.isNotBlank()) {
             linkedScheduleId = "routine:$routineId"
@@ -236,6 +254,8 @@ class AgentRoutineEngine(
             scheduledTaskId = linkedScheduleId,
             sourceTaskId = sourceTaskId,
             skillId = skillId,
+            runStepByStep = runStepByStep,
+            ownerSpaceId = ownerSpaceId,
             enabled = existing?.enabled ?: true,
             createdAt = existing?.createdAt ?: ts,
             updatedAt = ts,
@@ -245,33 +265,57 @@ class AgentRoutineEngine(
     }
 
     /** 立即运行一条惯例：创建后台任务并 0ms 唤醒调度器。 */
-    suspend fun runNow(routine: BotRoutineEntity, originSessionId: String, scheduledAt: Long? = null): BotTaskEntity? {
-        if (originSessionId.isBlank() || routine.goalPrompt.isBlank()) return null
+    suspend fun runNow(
+        routine: BotRoutineEntity,
+        originSessionId: String,
+        scheduledAt: Long? = null,
+        input: String = "",
+        requestingSpaceId: String? = null,
+    ): BotTaskEntity? {
+        if (originSessionId.isBlank()) return null
+        val active = repository.getRoutine(routine.routineId) ?: return null
+        if (!active.enabled || active.botId != routine.botId || active.goalPrompt.isBlank()) return null
+        if (!active.visibleInSpace(requestingSpaceId)) return null
+        val isScoped = active.isScopedSkillRoutine
+        if (isScoped && (scheduledAt != null || active.triggerType != RoutineTriggerType.MANUAL ||
+                active.runStepByStep || active.skillId != active.routineId ||
+                !repository.canUseLocalRoutineSession(active.botId, originSessionId))
+        ) return null
+        if (scheduledAt == null && active.runStepByStep != routine.runStepByStep) return null
+        if (active.runStepByStep) {
+            val first = repository.startRoutineWorkflow(
+                active.routineId, active.botId, originSessionId, input, scheduledAt,
+                expectedPlan = routine.takeIf { scheduledAt == null },
+            )
+            if (first != null) scheduler.requestImmediateTick()
+            return first
+        }
         val requestedRunAt = scheduledAt ?: now()
-        val runAt = if (scheduledAt == null) maxOf(requestedRunAt, routine.lastRunAt + 1L) else requestedRunAt
-        val skillInstructions = resolveSkillInstructions(routine) ?: if (routine.skillId.isNotBlank()) {
-            repository.recordRoutineExecution(routine.routineId, RoutineRunStatus.SKILL_UNAVAILABLE)
+        val runAt = if (scheduledAt == null) maxOf(requestedRunAt, active.lastRunAt + 1L) else requestedRunAt
+        val skillInstructions = resolveSkillInstructions(active) ?: if (active.skillId.isNotBlank()) {
+            repository.recordRoutineExecution(active.routineId, RoutineRunStatus.SKILL_UNAVAILABLE)
             return null
         } else {
             ""
         }
-        val acceptance = if (routine.stepsSummary.isNotBlank()) {
-            "按自动化步骤执行并清晰汇报结果：${routine.stepsSummary}"
-        } else {
-            "完成自动化「${routine.title}」并汇报真实结果"
+        val acceptance = when {
+            isScoped -> "核对示范步骤的执行结果，并报告需要人工处理的步骤"
+            active.stepsSummary.isNotBlank() -> "按自动化步骤执行并清晰汇报结果：${active.stepsSummary}"
+            else -> "完成自动化「${active.title}」并汇报真实结果"
         }
         val task = repository.createTask(
-            botId = routine.botId,
+            botId = active.botId,
             originSessionId = originSessionId,
-            requestMessageId = "routine-task:${routine.routineId}:$runAt",
-            goal = buildRoutineTaskPrompt(routine, skillInstructions),
+            requestMessageId = "$ROUTINE_TASK_PREFIX${active.routineId}:$runAt",
+            goal = if (isScoped) "执行用户选定的示范技能" else buildRoutineTaskPrompt(active, skillInstructions),
             acceptanceCriteria = acceptance,
-            resourceScope = routine.resourceScope,
+            resourceScope = active.resourceScope,
             priority = 1,
-            dedupeKey = scheduledAt?.let { "routine-schedule:${routine.routineId}:$it" }
-                ?: "routine-run:${routine.routineId}:${UUID.randomUUID()}",
+            dedupeKey = scheduledAt?.let { "routine-schedule:${active.routineId}:$it" }
+                ?: "routine-run:${active.routineId}:${UUID.randomUUID()}",
+            scopedSkillSpaceId = active.ownerSpaceId,
         )
-        repository.recordRoutineExecutionIfNewer(routine.routineId, runAt, RoutineRunStatus.QUEUED)
+        repository.recordRoutineExecutionIfNewer(active.routineId, runAt, RoutineRunStatus.QUEUED)
         scheduler.requestImmediateTick()
         return task
     }
@@ -279,10 +323,18 @@ class AgentRoutineEngine(
     /** Scheduled runs enter through the same task queue and approval path as manual runs. */
     suspend fun runScheduled(routineId: String, originSessionId: String, scheduledAt: Long): BotTaskEntity {
         val routine = repository.getRoutine(routineId) ?: error("绑定惯例不存在")
+        check(!routine.isScopedSkillRoutine) { "空间技能需要从所属空间手动运行" }
         check(routine.enabled) { "绑定惯例已停用" }
         check(originSessionId.isNotBlank()) { "定时惯例缺少来源会话" }
         check(scheduledAt > 0L) { "定时任务缺少计划时刻" }
-        val taskLinkPrefix = "routine-task:$routineId:"
+        val existingWorkflow = repository.findScheduledRoutineWorkflow(routineId, scheduledAt)
+        if (existingWorkflow != null) {
+            check(existingWorkflow.botId == routine.botId && existingWorkflow.originSessionId == originSessionId) {
+                "定时任务的来源会话已变更"
+            }
+            return requireNotNull(repository.getTask(existingWorkflow.firstTaskId)) { "缺少首步运行记录" }
+        }
+        val taskLinkPrefix = "$ROUTINE_TASK_PREFIX$routineId:"
         val pending = repository.listTasks(routine.botId)
             .filter { it.requestMessageId.startsWith(taskLinkPrefix) && !BotTaskStatus.isTerminal(it.status) }
             .maxByOrNull { it.createdAt }
@@ -298,11 +350,17 @@ class AgentRoutineEngine(
 
     private suspend fun resolveSkillInstructions(routine: BotRoutineEntity): String? {
         if (routine.skillId.isBlank()) return ""
-        val skill = resolveSkillRepository()?.getById(routine.skillId) ?: return null
+        val repo = resolveSkillRepository() ?: return null
+        val skill = if (routine.isScopedSkillRoutine) {
+            repo.getOwned(io.zer0.muse.data.skill.SkillOwner(routine.botId, routine.ownerSpaceId), routine.skillId)
+        } else {
+            repo.getById(routine.skillId)
+        } ?: return null
         if (!skill.enabled) return null
         return SkillImporter.decodePromptText(skill.implementationKotlin)
             ?.trim()
             ?.takeIf(String::isNotBlank)
+            ?.let { if (routine.isScopedSkillRoutine) it else TeachSkillCompatibility.annotate(skill, it, teachAppVersions) }
     }
 
     private fun buildRoutineTaskPrompt(routine: BotRoutineEntity, skillInstructions: String): String = buildString {
@@ -311,6 +369,12 @@ class AgentRoutineEngine(
             appendLine()
             appendLine("绑定技能「${routine.skillId}」的执行指引：")
             appendLine(skillInstructions)
+        } else if (routine.stepsSummary.isNotBlank()) {
+            appendLine()
+            appendLine("执行步骤：")
+            routine.stepsSummary.lineSequence().map(String::trim).filter(String::isNotEmpty)
+                .forEachIndexed { index, step -> appendLine("${index + 1}. $step") }
+            appendLine("按顺序使用上一步已确认的结果。结果不明时暂停并请用户核对，避免重复执行。")
         }
     }.trim()
 
@@ -395,12 +459,14 @@ class AgentRoutineEngine(
         )
     }
 
-    suspend fun toggleEnabled(routine: BotRoutineEntity, enabled: Boolean) {
-        repository.setRoutineEnabled(routine.routineId, enabled)
+    suspend fun toggleEnabled(routine: BotRoutineEntity, enabled: Boolean, requestingSpaceId: String? = null) {
+        val active = repository.getRoutine(routine.routineId) ?: return
+        if (active.botId != routine.botId || !active.visibleInSpace(requestingSpaceId)) return
+        repository.setRoutineEnabled(active.routineId, enabled)
         val dao = scheduledTaskDao
-        if (routine.scheduledTaskId.isNotBlank() && dao != null) {
+        if (active.scheduledTaskId.isNotBlank() && dao != null) {
             runCatching {
-                val existing = dao.getById(routine.scheduledTaskId)
+                val existing = dao.getById(active.scheduledTaskId)
                 if (existing != null) {
                     dao.upsert(existing.copy(enabled = enabled, updatedAt = now()))
                 }
@@ -410,11 +476,13 @@ class AgentRoutineEngine(
         }
     }
 
-    suspend fun delete(routine: BotRoutineEntity) {
-        repository.deleteRoutine(routine.routineId)
+    suspend fun delete(routine: BotRoutineEntity, requestingSpaceId: String? = null) {
+        val active = repository.getRoutine(routine.routineId) ?: return
+        if (active.botId != routine.botId || !active.visibleInSpace(requestingSpaceId)) return
+        repository.deleteRoutine(active.routineId)
         val dao = scheduledTaskDao
-        if (routine.scheduledTaskId.isNotBlank() && dao != null) {
-            runCatching { dao.delete(routine.scheduledTaskId) }
+        if (active.scheduledTaskId.isNotBlank() && dao != null) {
+            runCatching { dao.delete(active.scheduledTaskId) }
                 .onFailure { Logger.w(TAG, "删除关联定时任务失败: ${it.message}") }
         }
     }
@@ -428,6 +496,7 @@ class AgentRoutineEngine(
         if (candidates.isEmpty()) return emptyList()
         val haystack = "$sourceLabel $eventText".lowercase()
         return candidates.filter { routine ->
+            if (routine.isScopedSkillRoutine) return@filter false
             val keywords = routine.triggerExpr
                 .split(",", "，", ";", "|")
                 .map { it.trim().lowercase() }

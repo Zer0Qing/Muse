@@ -170,8 +170,10 @@ object ToolChannelPreflight {
         ToolRequirements.Channel.CONTACTS -> "联系人权限"
         ToolRequirements.Channel.SMS -> "短信权限"
         ToolRequirements.Channel.PHONE_CALL -> "电话权限"
-        ToolRequirements.Channel.CALENDAR -> "日历权限"
+        ToolRequirements.Channel.CALENDAR -> "日历读取权限"
+        ToolRequirements.Channel.CALENDAR_WRITE -> "日历写入权限"
         ToolRequirements.Channel.LOCATION -> "定位权限"
+        ToolRequirements.Channel.WRITE_SYSTEM_SETTINGS -> "修改系统设置（设置 → 应用 → 特殊应用权限 → Muse）"
         ToolRequirements.Channel.RUNTIME -> "运行时权限"
     }
 

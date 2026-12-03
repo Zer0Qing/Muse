@@ -1,6 +1,7 @@
 package io.zer0.muse.backup
 
 import android.content.Context
+import android.net.Uri
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.Runs
@@ -50,6 +51,8 @@ import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 import kotlin.coroutines.resume
@@ -265,11 +268,15 @@ class BackupNdJsonRecoveryIntegrationTest {
         return oldSession to oldMessage
     }
 
-    private fun newService(settings: SettingsRepository, sessionRepository: SessionRepository): BackupService = BackupService(
+    private fun newService(
+        settings: SettingsRepository,
+        sessionRepository: SessionRepository,
+        cloudBackupService: CloudBackupService = mockk(relaxed = true),
+    ): BackupService = BackupService(
         db = museDb,
         memoryDb = memoryDb,
         factDb = factDb,
-        cloudBackupService = mockk(relaxed = true),
+        cloudBackupService = cloudBackupService,
         settings = settings,
         autoBackupLogDao = mockk<AutoBackupLogDao>(relaxed = true),
         sessionRepository = sessionRepository,
@@ -280,6 +287,85 @@ class BackupNdJsonRecoveryIntegrationTest {
         factDbProvider = mockk<FactDbProvider>(relaxed = true),
         messageImageStore = imageStore,
     )
+
+    @Test
+    fun `local preview does not write and confirmation uses the same backup if the source changes`() = runBlocking {
+        val (oldSession, _) = seedOldState()
+        val source = oldSession.copy(id = "preview-source", title = "Previewed session")
+        val selectedFile = File(tempDir, "selected.ndjson").apply {
+            writeText(metaLine(1, 0) + "\n" + dataLine("session", SessionEntity.serializer(), source))
+        }
+        val service = newService(mockk(), mockk(relaxed = true))
+
+        service.prepareImport(context, Uri.fromFile(selectedFile), password = null).use { prepared ->
+            assertEquals(1, prepared.preview.counts.sessions)
+            assertFalse(prepared.preview.isLegacy)
+            assertEquals(1, museDb.sessionDao().count())
+            assertEquals(oldSession, museDb.sessionDao().getById(oldSession.id))
+
+            selectedFile.writeText("The document has changed since it was previewed.")
+            assertEquals(1 to 0, service.importPrepared(context, prepared, BackupImportMode.MERGE))
+            assertEquals(2, museDb.sessionDao().count())
+            assertEquals(oldSession, museDb.sessionDao().getById(oldSession.id))
+        }
+    }
+
+    @Test
+    fun `legacy zip preview reads the backup entry and rejects merge before any writes`() = runBlocking {
+        val (oldSession, _) = seedOldState()
+        val payload = BackupService.Backup(
+            version = 1,
+            exportedAt = oldSession.createdAt,
+            sessions = listOf(oldSession.copy(id = "legacy-source")),
+            messages = emptyList(),
+        )
+        val zip = File(tempDir, "legacy.zip")
+        ZipOutputStream(zip.outputStream()).use { output ->
+            output.putNextEntry(ZipEntry("manifest.json"))
+            output.write("{}".encodeToByteArray())
+            output.closeEntry()
+            output.putNextEntry(ZipEntry("backup.json"))
+            output.write(backupJson.encodeToString(BackupService.Backup.serializer(), payload).encodeToByteArray())
+            output.closeEntry()
+        }
+        val service = newService(mockk(), mockk(relaxed = true))
+
+        service.prepareImport(context, Uri.fromFile(zip), password = null).use { prepared ->
+            assertTrue(prepared.preview.isLegacy)
+            assertEquals(payload.exportedAt, prepared.preview.exportedAt)
+            assertEquals(1, prepared.preview.counts.sessions)
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { service.importPrepared(context, prepared, BackupImportMode.MERGE) }
+            }
+            assertEquals(1, museDb.sessionDao().count())
+        }
+    }
+
+    @Test
+    fun `cloud preview refuses plaintext when cloud encryption is enabled and authenticates encrypted headers`() = runBlocking {
+        val config = CloudBackupConfig(backupPassword = "test-password", backupPasswordSet = true)
+        val settings = mockk<SettingsRepository>()
+        every { settings.cloudBackupConfigFlow } returns flowOf(config)
+        val cloud = mockk<CloudBackupService>()
+        val plain = metaLine(2, 3).encodeToByteArray()
+        var remoteBytes = plain
+        coEvery { cloud.downloadBackupTo(config, "archive.json", any()) } answers {
+            thirdArg<File>().writeBytes(remoteBytes)
+            true
+        }
+        val service = newService(settings, mockk(relaxed = true), cloud)
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { service.prepareCloudImport("archive.json") }
+        }
+
+        remoteBytes = BackupCrypto.encrypt(plain, config.backupPassword)
+        service.prepareCloudImport("archive.json").use { prepared ->
+            assertFalse(prepared.preview.isLegacy)
+            assertEquals(2, prepared.preview.counts.sessions)
+            assertEquals(3, prepared.preview.counts.messages)
+            assertEquals(0, museDb.sessionDao().count())
+        }
+    }
 
     @Test
     fun `settings failure rolls back all databases from ndjson recovery point`() = runBlocking {

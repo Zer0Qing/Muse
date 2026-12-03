@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,21 +21,19 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class StreamingAsrCoordinatorTest {
 
-    private class FakeAsrController : ASRController {
+    private class FakeAsrController(private val startStatus: ASRStatus = ASRStatus.Listening) : ASRController {
         val _state = MutableStateFlow(ASRState())
         override val state: StateFlow<ASRState> = _state
-        var onTranscript: ((String) -> Unit)? = null
         var stopCount = 0
         var disposeCount = 0
 
         override fun start(onTranscriptChange: ((String) -> Unit)?) {
-            onTranscript = onTranscriptChange
-            _state.value = ASRState(status = ASRStatus.Listening, isAvailable = true)
+            _state.value = ASRState(status = startStatus, isAvailable = true)
         }
 
         override fun stop() {
             stopCount++
-            _state.value = ASRState(status = ASRStatus.Stopping, isAvailable = true)
+            _state.value = _state.value.copy(status = ASRStatus.Stopping)
         }
 
         override fun dispose() {
@@ -42,15 +42,15 @@ class StreamingAsrCoordinatorTest {
         }
 
         fun emitTranscript(text: String) {
-            onTranscript?.invoke(text)
+            _state.value = _state.value.copy(transcript = text)
         }
 
-        fun finishIdle() {
-            _state.value = ASRState(status = ASRStatus.Idle, isAvailable = true)
+        fun finishIdle(text: String = _state.value.transcript) {
+            _state.value = _state.value.copy(status = ASRStatus.Idle, transcript = text)
         }
 
         fun fail(msg: String) {
-            _state.value = ASRState(status = ASRStatus.Error, isAvailable = true, errorMessage = msg)
+            _state.value = _state.value.copy(status = ASRStatus.Error, errorMessage = msg)
         }
     }
 
@@ -65,6 +65,7 @@ class StreamingAsrCoordinatorTest {
         val ctx = mockk<Context>(relaxed = true)
         every { ctx.getString(R.string.asr_local_error_model_missing) } returns "LOCAL_MODEL_MISSING"
         every { ctx.getString(R.string.asr_missing_api_key_error) } returns "API_KEY_MISSING"
+        every { ctx.getString(R.string.asr_capture_timeout) } returns "CAPTURE_TIMEOUT"
         return ctx
     }
 
@@ -108,10 +109,10 @@ class StreamingAsrCoordinatorTest {
     }
 
     @Test
-    fun `local SenseVoice starts, streams transcript, and auto-sends once controller settles Idle`() = runTest {
+    fun `local SenseVoice finalizes editable text after controller settles Idle`() = runTest {
         val fake = FakeAsrController()
         var input = "hello"
-        var autoSent = 0
+        var settled = 0
         val coord = StreamingAsrCoordinator(
             context = mockContext(),
             coroutineScope = unconfinedScope(),
@@ -131,20 +132,21 @@ class StreamingAsrCoordinatorTest {
         fake.emitTranscript("world again")
         assertEquals("hello world again", input)
 
-        // 停止后必须等控制器自己落到 Idle 才自动发送，不能立刻发。
-        coord.stopStreamingAsrAndSend { autoSent++ }
+        coord.stopStreamingAsr { settled++ }
         assertEquals(1, fake.stopCount)
-        assertEquals(0, autoSent)
+        assertEquals(0, settled)
 
-        fake.finishIdle()
-        assertEquals(1, autoSent)
+        fake.finishIdle("world again today")
+        assertEquals(1, settled)
+        assertEquals("hello world again today", input)
+        assertEquals(1, fake.disposeCount)
     }
 
     @Test
     fun `cancelStreamingAsr restores pre-recording input and blocks stale callbacks`() = runTest {
         val fake = FakeAsrController()
         var input = "draft"
-        var autoSent = 0
+        var settled = 0
         val coord = StreamingAsrCoordinator(
             context = mockContext(),
             coroutineScope = unconfinedScope(),
@@ -160,7 +162,7 @@ class StreamingAsrCoordinatorTest {
         fake.emitTranscript("partial voice")
         assertEquals("draft partial voice", input)
 
-        coord.stopStreamingAsrAndSend { autoSent++ }
+        coord.stopStreamingAsr { settled++ }
         coord.cancelStreamingAsr()
         assertEquals("draft", input)
         assertEquals(1, fake.disposeCount)
@@ -169,27 +171,168 @@ class StreamingAsrCoordinatorTest {
         fake.emitTranscript("late ghost text")
         assertEquals("draft", input)
         fake.finishIdle()
-        assertEquals(0, autoSent)
+        assertEquals(0, settled)
     }
 
     @Test
-    fun `stopStreamingAsrAndSend does not auto-send when controller settles on Error`() = runTest {
+    fun `microphone error lets the caller retain its draft`() = runTest {
         val fake = FakeAsrController()
-        var autoSent = 0
+        var input = "text"
+        var settled = 0
         val coord = StreamingAsrCoordinator(
             context = mockContext(),
             coroutineScope = unconfinedScope(),
             configProvider = { AsrConfig(provider = AsrProviderType.OPENAI_WHISPER, apiKey = "sk-1") },
-            inputProvider = { "text" },
-            updateInput = {},
+            inputProvider = { input },
+            updateInput = { transform -> input = transform(input) },
             controllerFactory = { _, _ -> fake },
             localModelReadyProvider = { false },
             systemRecognizerAvailableProvider = { false },
         )
 
         assertTrue(coord.startStreamingAsr())
-        coord.stopStreamingAsrAndSend { autoSent++ }
+        fake.emitTranscript("partial")
+        coord.stopStreamingAsr { settled++ }
         fake.fail("network error")
-        assertEquals(0, autoSent)
+        assertEquals(1, settled)
+        assertEquals("text partial", input)
+    }
+
+    @Test
+    fun `task recording stays isolated while finalizing and cannot overwrite another draft`() = runTest {
+        val fake = FakeAsrController()
+        var composer = "Conversation draft"
+        var task = "Task draft"
+        val nextCapture = FakeAsrController()
+        val recognizers = ArrayDeque(listOf(fake, nextCapture))
+        val coord = StreamingAsrCoordinator(
+            context = mockContext(),
+            coroutineScope = unconfinedScope(),
+            configProvider = { AsrConfig(provider = AsrProviderType.LOCAL_SENSEVOICE) },
+            inputProvider = { composer },
+            updateInput = { update -> composer = update(composer) },
+            controllerFactory = { _, _ -> recognizers.removeFirst() },
+            localModelReadyProvider = { true },
+        )
+        assertTrue(coord.startDraftCapture({ task }, { update -> task = update(task) }))
+        fake.emitTranscript("Partial")
+        assertEquals("Task draft Partial", task)
+        assertEquals("Conversation draft", composer)
+        assertFalse(coord.startStreamingAsr())
+        coord.stopStreamingAsr()
+        fake.emitTranscript("Final text")
+        fake.finishIdle()
+        assertEquals("Task draft Final text", task)
+
+        assertTrue(coord.startStreamingAsr())
+        fake.emitTranscript("Late from another task")
+        assertEquals("Task draft Final text", task)
+        assertEquals("Conversation draft", composer)
+        nextCapture.emitTranscript("New text")
+        assertEquals("Conversation draft New text", composer)
+        coord.dispose()
+    }
+
+    @Test
+    fun `canceling task recording restores only the task draft`() = runTest {
+        var composer = "Conversation draft"
+        var task = "Task draft"
+        val fake = FakeAsrController()
+        val coord = StreamingAsrCoordinator(
+            context = mockContext(),
+            coroutineScope = unconfinedScope(),
+            configProvider = { AsrConfig(provider = AsrProviderType.LOCAL_SENSEVOICE) },
+            inputProvider = { composer },
+            updateInput = { update -> composer = update(composer) },
+            controllerFactory = { _, _ -> fake },
+            localModelReadyProvider = { true },
+        )
+        assertTrue(coord.startDraftCapture({ task }, { update -> task = update(task) }))
+        fake.emitTranscript("Partial")
+        coord.cancelStreamingAsr()
+        fake.emitTranscript("Late transcript")
+        assertEquals("Task draft", task)
+        assertEquals("Conversation draft", composer)
+    }
+
+    @Test
+    fun `a stop without a caller callback times out and preserves the captured draft`() = runTest {
+        val fake = FakeAsrController()
+        var input = "draft"
+        val coord = StreamingAsrCoordinator(
+            context = mockContext(),
+            coroutineScope = unconfinedScope(),
+            configProvider = { AsrConfig(provider = AsrProviderType.LOCAL_SENSEVOICE) },
+            inputProvider = { input },
+            updateInput = { transform -> input = transform(input) },
+            controllerFactory = { _, _ -> fake },
+            localModelReadyProvider = { true },
+        )
+        assertTrue(coord.startStreamingAsr())
+        fake.emitTranscript("partial")
+        coord.stopStreamingAsr()
+        coord.stopStreamingAsr()
+        advanceTimeBy(StreamingAsrCoordinator.DRAFT_SETTLE_WAIT_MS)
+        runCurrent()
+
+        assertEquals(ASRStatus.Error, coord.state.value.status)
+        assertEquals("CAPTURE_TIMEOUT", coord.state.value.errorMessage)
+        assertEquals(1, fake.stopCount)
+        assertEquals(1, fake.disposeCount)
+        fake.finishIdle("too late")
+        assertEquals("draft partial", input)
+    }
+
+    @Test
+    fun `a recognizer stuck connecting is released even before the user stops`() = runTest {
+        val fake = FakeAsrController(ASRStatus.Connecting)
+        val coord = StreamingAsrCoordinator(
+            context = mockContext(),
+            coroutineScope = unconfinedScope(),
+            configProvider = { AsrConfig(provider = AsrProviderType.LOCAL_SENSEVOICE) },
+            inputProvider = { "" },
+            updateInput = {},
+            controllerFactory = { _, _ -> fake },
+            localModelReadyProvider = { true },
+        )
+        assertTrue(coord.startStreamingAsr())
+        assertEquals(ASRStatus.Connecting, coord.state.value.status)
+        advanceTimeBy(StreamingAsrCoordinator.DRAFT_SETTLE_WAIT_MS)
+        runCurrent()
+
+        assertEquals("CAPTURE_TIMEOUT", coord.state.value.errorMessage)
+        assertEquals(1, fake.disposeCount)
+    }
+
+    @Test
+    fun `an invalidated owner or an explicit text edit is preserved`() = runTest {
+        val old = FakeAsrController()
+        val next = FakeAsrController()
+        val recognizers = ArrayDeque(listOf(old, next))
+        var current = true
+        var input = "before"
+        val coord = StreamingAsrCoordinator(
+            context = mockContext(),
+            coroutineScope = unconfinedScope(),
+            configProvider = { AsrConfig(provider = AsrProviderType.LOCAL_SENSEVOICE) },
+            inputProvider = { input },
+            updateInput = { update -> input = update(input) },
+            controllerFactory = { _, _ -> recognizers.removeFirst() },
+            localModelReadyProvider = { true },
+        )
+        assertTrue(coord.startStreamingAsr { current })
+        current = false
+        input = "another conversation"
+        old.emitTranscript("older draft text")
+        assertEquals("another conversation", input)
+        assertEquals(1, old.disposeCount)
+
+        current = true
+        assertTrue(coord.startStreamingAsr { current })
+        next.emitTranscript("partial")
+        input = "explicit user edit"
+        next.emitTranscript("replacement text")
+        coord.cancelStreamingAsr()
+        assertEquals("explicit user edit", input)
     }
 }

@@ -1,6 +1,7 @@
 package io.zer0.muse.tools
 
 import io.zer0.ai.ChatService
+import io.zer0.ai.core.ChatCompletion
 import io.zer0.ai.core.ChatRequestMode
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ReasoningLevel
@@ -12,6 +13,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+internal const val DEVICE_WORKFLOW_TOOL = "automation_workflow"
 
 /**
  * F-20: 子代理取消句柄。
@@ -296,7 +301,7 @@ class SubagentRunner(
         /** 宿主身份和资源范围；空表示调用方未提供可传播的执行上下文。 */
         val toolExecutionContext: ToolExecutionContext? = null,
         /** 每轮工具循环开始前拉取用户实时插话指令，实现运行中热纠偏。 */
-        val pollSteeringInstructions: (() -> List<String>)? = null,
+        val pollSteeringInstructions: (suspend () -> List<String>)? = null,
         /** 工具执行完成后的结果摘要回调，用于驱动实时步骤时间线与沙盒日志。 */
         val onToolOutput: (suspend (stepId: String, toolName: String, summary: String, success: Boolean) -> Unit)? = null,
         /** 可选模型路由覆盖；为空时沿用既有子代理模型解析逻辑。 */
@@ -307,6 +312,9 @@ class SubagentRunner(
         val toolCriteria: ToolSchemaRules.Criteria? = null,
         /** Agent 模式下的助手人设系统提示词（可选）。 */
         val assistantSystemPrompt: String? = null,
+        val onModelResponse: (suspend (io.zer0.ai.core.UsageTokens?) -> Unit)? = null,
+        val onThreadReady: (suspend (String) -> Unit)? = null,
+        val resumeDeviceWorkflowId: String? = null,
     )
 
     sealed interface ApprovalRequestResult {
@@ -393,6 +401,7 @@ class SubagentRunner(
         return try {
             val work: suspend () -> Result = {
                 threadStore.runSerialized(threadId) {
+                    params.onThreadReady?.invoke(threadId)
                     runInternal(params, threadId, isNew, cancellation)
                 }
             }
@@ -524,6 +533,7 @@ class SubagentRunner(
         var cancelled = false
         var approvalPending = false
         var approvalFailure = ""
+        var deviceWorkflowPaused = false
         // 记账失败导致的中止。与 cancelled 分开：取消是用户意图，
         // 这个是系统故障，后续处理不同（不标 CANCELLED，标 NEEDS_USER）。
         var abortedForLedger = false
@@ -547,6 +557,7 @@ class SubagentRunner(
                 mode = ChatRequestMode.UTILITY,
             )
             tokenBudget?.accumulate(summaryCompletion.usageTokens)
+            params.onModelResponse?.invoke(summaryCompletion.usageTokens)
             lastText = summaryCompletion.text.trim()
             if (params.persistSession && lastText.isNotBlank()) {
                 threadStore.appendMessages(
@@ -568,8 +579,15 @@ class SubagentRunner(
                 // 避免 LLM 空转耗尽配额;与主 Agent 循环的卡死检测对齐
                 var prevSignature: String? = null
                 var noProgressRounds = 0
+                var resumeWorkflowId = params.resumeDeviceWorkflowId
                 while (totalToolCalls < maxToolCalls) {
-                    rounds++
+                    if (params.toolExecutionContext?.mayExecute?.invoke() == false) {
+                        approvalFailure = "执行授权已撤回"
+                        break
+                    }
+                    val continuing = resumeWorkflowId
+                    resumeWorkflowId = null
+                    if (continuing == null) rounds++
                     // F-20: 轮次间断点检查取消令牌,请求中止时尽快退出
                     if (cancellation?.isCancelled == true) {
                         cancelled = true
@@ -577,7 +595,10 @@ class SubagentRunner(
                     }
                     // 活体插话热注入：在每轮推理前检查用户是否补充了新约束，直接并入上下文。
                     val steerLines = runCatching { params.pollSteeringInstructions?.invoke().orEmpty() }
-                        .onFailure { Logger.w(TAG, "读取插话约束失败: ${it.message}") }
+                        .onFailure {
+                            if (it is kotlin.coroutines.cancellation.CancellationException) throw it
+                            Logger.w(TAG, "读取插话约束失败: ${it.message}")
+                        }
                         .getOrDefault(emptyList())
                     if (steerLines.isNotEmpty()) {
                         val mergedSteer = UIMessage(
@@ -608,17 +629,23 @@ class SubagentRunner(
                             skillToolNames = skillToolNames,
                         )
                     }
-                    val completion = chatService.completeText(
-                        messages = history.toList(),
-                        model = subagentModel,
-                        providerConfig = subagentProvider,
-                        temperature = params.temperature,
-                        maxTokens = MAX_TOKENS_PER_ROUND,
-                        tools = toolsForRound,
-                        reasoningLevel = ReasoningLevel.OFF,
-                        mode = ChatRequestMode.UTILITY,
-                    )
-                    tokenBudget?.accumulate(completion.usageTokens)
+                    val completion = if (continuing == null) {
+                        chatService.completeText(
+                            messages = history.toList(),
+                            model = subagentModel,
+                            providerConfig = subagentProvider,
+                            temperature = params.temperature,
+                            maxTokens = MAX_TOKENS_PER_ROUND,
+                            tools = toolsForRound,
+                            reasoningLevel = ReasoningLevel.OFF,
+                            mode = ChatRequestMode.UTILITY,
+                        ).also {
+                            tokenBudget?.accumulate(it.usageTokens)
+                            params.onModelResponse?.invoke(it.usageTokens)
+                        }
+                    } else {
+                        ChatCompletion(text = "", toolCalls = listOf(deviceWorkflowResumeCall(continuing)))
+                    }
 
                     // v1.0.74: 卡死检测 — 连续相同 tool_call 提前总结退出
                     val signature = completion.toolCalls
@@ -734,14 +761,29 @@ class SubagentRunner(
                         } else {
                             emptySet()
                         }
+                        val toolContext = params.toolExecutionContext?.copy(stepId = stepId)
+                        val workflowContext = if (tc.name == DEVICE_WORKFLOW_TOOL && toolContext?.onDeviceWorkflowStarted != null) {
+                            val onStarted = checkNotNull(toolContext.onDeviceWorkflowStarted)
+                            toolContext.copy(onDeviceWorkflowStarted = { workflowId ->
+                                // Preserve preceding tool results before the device can change state.
+                                if (params.persistSession && roundMessages.isNotEmpty()) {
+                                    threadStore.appendMessages(threadId, roundMessages.toList(), sync = true).getOrThrow()
+                                    roundMessages.clear()
+                                }
+                                onStarted(workflowId)
+                            })
+                        } else {
+                            toolContext
+                        }
                         val toolResult = executeAllowedTool(
                             tc,
                             access,
                             params.onApprovalRequired,
                             stepId,
-                            params.toolExecutionContext?.copy(stepId = stepId),
+                            workflowContext,
                             routeSnapshot = agentCapabilities?.snapshot,
                             allowedNamesOverride = allowedNamesSet,
+                            requireLocalRoute = continuing != null,
                         )
                         if (tc.name in allowedNamesSet) {
                             stickyTools.add(tc.name)
@@ -792,6 +834,19 @@ class SubagentRunner(
                             break
                         }
 
+                        val workflowId = toolResult.deviceWorkflowId ?: continuing
+                        if (workflowId != null) {
+                            if (!toolResult.deviceWorkflowCompleted) {
+                                deviceWorkflowPaused = true
+                                break
+                            }
+                            if (params.persistSession) {
+                                threadStore.appendMessages(threadId, roundMessages.toList(), sync = true).getOrThrow()
+                                roundMessages.clear()
+                            }
+                            params.toolExecutionContext?.onDeviceWorkflowCompleted?.invoke(workflowId)
+                        }
+
                         // 达到配额立即停止(不再执行剩余 toolCalls)
                         if (totalToolCalls >= maxToolCalls) {
                             budgetExhausted = true
@@ -800,11 +855,11 @@ class SubagentRunner(
                     }
 
                     // v1.0.53: 持久化本轮增量(assistant + tool results)
-                    if (params.persistSession) {
+                    if (params.persistSession && roundMessages.isNotEmpty()) {
                         threadStore.appendMessages(threadId, roundMessages)
                     }
 
-                    if (approvalPending || approvalFailure.isNotBlank()) break
+                    if (approvalPending || approvalFailure.isNotBlank() || deviceWorkflowPaused) break
 
                     if (budgetExhausted) {
                         // 配额耗尽,调一次 LLM 总结(不带 tools,强制纯文本输出)
@@ -814,7 +869,7 @@ class SubagentRunner(
                 }
             }
 
-            if (approvalPending) {
+            if (approvalPending || deviceWorkflowPaused) {
                 recordRunAndMaybeClose(params, threadId, status = "aborted", summary = lastText)
                 return Result(
                     success = false,
@@ -823,7 +878,7 @@ class SubagentRunner(
                     toolCalls = totalToolCalls,
                     progressEntries = progressEntries,
                     threadId = threadId,
-                    approvalPending = true,
+                    approvalPending = approvalPending,
                 )
             }
             if (approvalFailure.isNotBlank()) {
@@ -1086,6 +1141,7 @@ class SubagentRunner(
         toolExecutionContext: ToolExecutionContext? = null,
         routeSnapshot: ToolRouteSnapshot? = null,
         allowedNamesOverride: Set<String>? = null,
+        requireLocalRoute: Boolean = false,
     ): ToolExecOutcome {
         val allowedNames = allowedNamesOverride ?: allowedToolNamesForSubagent(access)
         if (tc.name !in allowedNames) {
@@ -1109,9 +1165,29 @@ class SubagentRunner(
             )
             if (scopeError != null) return ToolExecOutcome("Error: $scopeError", success = false)
         }
+        if (requireLocalRoute && routeSnapshot?.routeFor(tc.name) is ToolRouteSnapshot.Route.Skill) {
+            return ToolExecOutcome("Error: device workflow route changed", success = false)
+        }
         // 审批闸门:结论不是「放行」就把拒绝原因交回主 agent,让它改用其他合法工具
         // 或向用户说明需手动处理。判定入口是 [ToolPermissionResolver],与会话审批链同一条。
+        val mayExecute = toolExecutionContext?.mayExecute
+        if (mayExecute?.invoke() == false) return withdrawnToolAccess()
         gateToolCall(tc, onApprovalRequired, stepId)?.let { return it }
+        if (mayExecute?.invoke() == false) return withdrawnToolAccess()
+        var deviceWorkflowId: String? = null
+        var deviceWorkflowCompleted = false
+        val onStarted = toolExecutionContext?.onDeviceWorkflowStarted
+        val observedContext = if (tc.name == DEVICE_WORKFLOW_TOOL && toolExecutionContext != null && onStarted != null) {
+            toolExecutionContext.copy(
+                onDeviceWorkflowStarted = { workflowId ->
+                    onStarted(workflowId)
+                    deviceWorkflowId = workflowId
+                },
+                onDeviceWorkflowCompleted = { workflowId -> deviceWorkflowCompleted = workflowId == deviceWorkflowId },
+            )
+        } else {
+            toolExecutionContext
+        }
         return try {
             val route = routeSnapshot?.routeFor(tc.name)
             val executor = skillExecutorProvider?.invoke()
@@ -1125,19 +1201,21 @@ class SubagentRunner(
                 routeGuard.executeFromJson(
                     tc.name,
                     tc.arguments,
-                    executionContext = toolExecutionContext,
+                    snapshot = routeSnapshot.takeIf { requireLocalRoute },
+                    executionContext = observedContext,
                 )
             }
             // P2-22: 成败判定复用生产共享判定器 ToolResultJudge(与任务卡同一实现),
             // 替代本地中文子串清单,避免"子代理判成功、任务卡判失败"的判定漂移
-            val success = ToolResultJudge.isSuccess(result)
-            ToolExecOutcome(result = result, success = success)
+            val success = if (deviceWorkflowId != null) deviceWorkflowCompleted else ToolResultJudge.isSuccess(result)
+            ToolExecOutcome(result, success, deviceWorkflowId = deviceWorkflowId, deviceWorkflowCompleted = deviceWorkflowCompleted)
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
             throw e
         } catch (e: Exception) {
             ToolExecOutcome(
                 result = "Error: ${e.message ?: e.javaClass.simpleName}",
                 success = false,
+                deviceWorkflowId = deviceWorkflowId,
             )
         }
     }
@@ -1245,6 +1323,17 @@ class SubagentRunner(
         val success: Boolean,
         val approvalPending: Boolean = false,
         val approvalFailure: String = "",
+        val deviceWorkflowId: String? = null,
+        val deviceWorkflowCompleted: Boolean = false,
+    )
+
+    private fun withdrawnToolAccess() =
+        ToolExecOutcome("Error: execution authorization was withdrawn", success = false, approvalFailure = "执行授权已撤回")
+
+    private fun deviceWorkflowResumeCall(workflowId: String) = ToolCall(
+        id = "resume_${java.util.UUID.randomUUID().toString().replace("-", "")}",
+        name = DEVICE_WORKFLOW_TOOL,
+        arguments = buildJsonObject { put("run_id", workflowId) }.toString(),
     )
 
     /**
@@ -1415,11 +1504,30 @@ class SubagentRunner(
      * 其前续所有消息(含已配对的 tool 链),因为子 agent 恢复历史是自尾部向前裁剪,
      * 孤儿只可能出现在尾部。
      */
-    private fun dropOrphanToolCalls(messages: List<UIMessage>): List<UIMessage> = messages.filterIndexed { index, msg ->
-        if (msg.role == MessageRole.ASSISTANT && !msg.toolCalls.isNullOrEmpty()) {
-            messages.getOrNull(index + 1)?.role == MessageRole.TOOL
-        } else {
-            true
+    private fun dropOrphanToolCalls(messages: List<UIMessage>): List<UIMessage> = buildList {
+        var index = 0
+        while (index < messages.size) {
+            val message = messages[index++]
+            if (message.role == MessageRole.TOOL) continue
+            val calls = message.toolCalls.orEmpty()
+            if (message.role != MessageRole.ASSISTANT || calls.isEmpty()) {
+                add(message)
+                continue
+            }
+            val ids = calls.mapTo(hashSetOf()) { it.id }
+            val results = linkedMapOf<String, UIMessage>()
+            while (messages.getOrNull(index)?.role == MessageRole.TOOL) {
+                val result = messages[index++]
+                val id = result.toolCallId ?: continue
+                if (id in ids) results.putIfAbsent(id, result)
+            }
+            val completed = calls.filter { it.id in results }
+            if (completed.isNotEmpty()) {
+                add(message.copy(toolCalls = completed))
+                addAll(results.values)
+            } else if (message.content.isNotBlank()) {
+                add(message.copy(toolCalls = null))
+            }
         }
     }
 }

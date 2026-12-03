@@ -64,4 +64,7 @@
     <string name="onboarding_button_open_home">홈 화면 열기</string>
     <string name="onboarding_button_finish">얘기해 볼까요</string>
     <string name="onboarding_step_progress">%1$d / %2$d 단계</string>
+    <string name="onboarding_progress_load_failed">설정 진행 상태를 불러오지 못했습니다. 다시 시도하세요.</string>
+    <string name="onboarding_progress_save_failed">이 단계를 저장하지 못했습니다. 다시 시도하세요.</string>
+    <string name="onboarding_provider_keep_model">확인한 모델 사용</string>
 </resources>

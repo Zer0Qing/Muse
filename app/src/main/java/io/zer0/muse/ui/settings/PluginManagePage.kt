@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -86,12 +87,26 @@ import java.io.File
  * 导入入口统一：自动识别文件类型（ZIP 头 PK → 外部插件；JSON → Provider 插件）。
  */
 @Composable
-fun PluginManagePage(onBack: () -> Unit) {
+fun PluginManagePage(
+    onBack: () -> Unit,
+    onOpenSkills: (() -> Unit)? = null,
+    onOpenMcp: (() -> Unit)? = null,
+    onOpenRuntime: (() -> Unit)? = null,
+) {
     val pluginManager: PluginManager = koinInject()
     val registry: ProviderPluginRegistry = koinInject()
+    val skillRepository: io.zer0.muse.data.skill.SkillRepository = koinInject()
     val settings: SettingsRepository = koinInject()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val skillImporter = remember(context, skillRepository) { io.zer0.muse.data.skill.SkillPackageImporter(context, skillRepository) }
+    var pendingSkill by remember { mutableStateOf<Pair<Uri, io.zer0.muse.data.skill.SkillPackageImporter.Preview>?>(null) }
+    val runtimeState by io.zer0.muse.runtime.RuntimeInstallStatus.state.collectAsStateWithLifecycle()
+    var runtimeAvailable by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(runtimeState, context) {
+        runtimeAvailable = withContext(Dispatchers.IO) { io.zer0.muse.runtime.NodeLauncher.isAvailable(context) }
+    }
 
     var externalPlugins by remember { mutableStateOf(pluginManager.list()) }
     var providerPlugins by remember { mutableStateOf(registry.list()) }
@@ -138,6 +153,8 @@ fun PluginManagePage(onBack: () -> Unit) {
     /** 用户自定义的目录地址；空表示正在使用内置官方目录。 */
     var catalogUrlOverride by remember { mutableStateOf("") }
     var marketEntries by remember { mutableStateOf<List<PluginCatalogEntry>>(emptyList()) }
+    var marketQuery by rememberSaveable { mutableStateOf("") }
+    var marketUninstalledOnly by rememberSaveable { mutableStateOf(false) }
     var marketRefreshing by remember { mutableStateOf(false) }
     var marketError by remember { mutableStateOf<String?>(null) }
     var showMarketSettings by remember { mutableStateOf(false) }
@@ -171,8 +188,9 @@ fun PluginManagePage(onBack: () -> Unit) {
                 when (val result = marketRepository.refresh(url)) {
                     CatalogRefreshResult.NotConfigured -> Unit
                     is CatalogRefreshResult.Updated -> {
-                        marketEntries = result.signedCatalog.payload.entries
-                        marketError = null
+                        marketEntries = result.signedCatalog.payload.installableEntries
+                        val skipped = result.signedCatalog.payload.entries.size - marketEntries.size
+                        marketError = if (skipped > 0) context.getString(R.string.plugin_market_skipped_entries, skipped) else null
                     }
                     is CatalogRefreshResult.Rejected -> marketError = result.reason
                 }
@@ -280,7 +298,7 @@ fun PluginManagePage(onBack: () -> Unit) {
                 )
             } finally {
                 // 未生成计划（下载/审查/校验失败或取消）时清理 staged 包。
-                if (!planCreated) runCatching { staged?.delete() }
+                if (!planCreated) staged?.let { PluginDownloadClient.discardStagedArtifact(it) }
             }
         }
     }
@@ -321,7 +339,8 @@ fun PluginManagePage(onBack: () -> Unit) {
         catalogUrlOverride = marketSettings.catalogUrlOverride()
         val cached = marketRepository.loadCache()
         marketEntries = cached.entries
-        marketError = cached.error
+        val skipped = (cached.signedCatalog?.payload?.entries?.size ?: 0) - marketEntries.size
+        marketError = cached.error ?: if (skipped > 0) context.getString(R.string.plugin_market_skipped_entries, skipped) else null
         if (url.isNotBlank()) refreshMarketCatalog()
     }
 
@@ -338,6 +357,11 @@ fun PluginManagePage(onBack: () -> Unit) {
             }.getOrNull() ?: error(context.getString(R.string.plugin_file_read_failed))
             val isZip = header.size == 2 && header[0] == 'P'.code.toByte() && header[1] == 'K'.code.toByte()
             if (isZip) {
+                val skillPreview = skillImporter.previewUri(uri)
+                if (skillPreview != null) {
+                    withContext(Dispatchers.Main) { pendingSkill = uri to skillPreview }
+                    return@withContext
+                }
                 pluginManager.reviewFromUri(uri)
                     .onSuccess { decision ->
                         withContext(Dispatchers.Main) {
@@ -443,9 +467,8 @@ fun PluginManagePage(onBack: () -> Unit) {
                 icon = MuseIcons.plus,
                 onClick = {
                     importLauncher.launchSafely(
-                        // 不再接受 */*：选到任意文本会在序列化器里报「Expected start of the object」，
-                        // 用户根本看不出是自己选错了文件。只给 JSON 与 zip 两个入口。
-                        arrayOf("application/json", "application/zip"),
+                        // Document providers often label a custom plugin extension as generic binary.
+                        arrayOf("application/json", "application/zip", "application/x-zip-compressed", "application/octet-stream"),
                         context,
                     )
                 },
@@ -522,7 +545,46 @@ fun PluginManagePage(onBack: () -> Unit) {
                 )
             }
         }
+        if (pluginTab != 2 && onOpenRuntime != null && runtimeAvailable == false) {
+            item(key = "plugin_runtime_missing") {
+                CardGroup {
+                    navigationItem(
+                        key = "plugin_runtime_setup",
+                        title = stringResource(R.string.runtime_card_title),
+                        subtitle = stringResource(R.string.plugin_market_runtime_hint),
+                        onClick = onOpenRuntime,
+                    )
+                }
+            }
+        }
         if (pluginTab == 1) {
+            val installedById = externalPlugins.associateBy { it.id }
+            val query = marketQuery.trim()
+            val visibleMarketEntries = marketEntries.filter { entry ->
+                (!marketUninstalledOnly || entry.id !in installedById) &&
+                    (query.isEmpty() || entry.matchesMarketQuery(query))
+            }
+            if (marketEntries.isNotEmpty()) {
+                item(key = "market_filters") {
+                    CardGroup {
+                        content(key = "market_search") {
+                            MuseTextField(
+                                value = marketQuery,
+                                onValueChange = { marketQuery = it },
+                                label = { Text(stringResource(R.string.plugin_market_search)) },
+                                modifier = Modifier.fillMaxWidth().padding(MusePaddings.itemGap),
+                                singleLine = true,
+                            )
+                        }
+                        switchItem(
+                            key = "market_uninstalled_only",
+                            title = stringResource(R.string.plugin_market_uninstalled_only),
+                            checked = marketUninstalledOnly,
+                            onCheckedChange = { marketUninstalledOnly = it },
+                        )
+                    }
+                }
+            }
             // ── 插件市场区（Phase 5）──
             // 刷新与目录设置都是整页级动作，收敛成一张动作卡：并排两个图标按钮
             // 会在窄屏上把标题挤成一列，也让"哪一个是主操作"看不出来。
@@ -540,6 +602,48 @@ fun PluginManagePage(onBack: () -> Unit) {
                         title = stringResource(R.string.muse_plugins_market_configure),
                         onClick = { showMarketSettings = true },
                     )
+                    navigationItem(
+                        key = "market_submit",
+                        title = stringResource(R.string.plugin_market_submit),
+                        subtitle = stringResource(R.string.plugin_market_submit_hint),
+                        onClick = {
+                            try {
+                                uriHandler.openUri("https://github.com/Zer0Qing/Muse/issues/new?template=plugin-submission.yml")
+                            } catch (error: IllegalArgumentException) {
+                                Logger.w("PluginMarket", "无法打开插件投稿表单", error)
+                                MuseToast.show(context.getString(R.string.plugin_market_submit_failed))
+                            }
+                        },
+                    )
+                    navigationItem(
+                        key = "market_submission_status",
+                        title = stringResource(R.string.plugin_market_submission_status),
+                        onClick = {
+                            try {
+                                uriHandler.openUri("https://github.com/Zer0Qing/Muse/issues?q=is%3Aissue%20in%3Atitle%20%22%5BPlugin%5D%22")
+                            } catch (error: IllegalArgumentException) {
+                                Logger.w("PluginMarket", "无法打开插件审核列表", error)
+                                MuseToast.show(context.getString(R.string.plugin_market_submission_status_failed))
+                            }
+                        },
+                    )
+                }
+            }
+            if (onOpenSkills != null && onOpenMcp != null) {
+                item(key = "market_compatible_formats") {
+                    CardGroup {
+                        navigationItem(
+                            key = "market_skill_packages",
+                            title = stringResource(R.string.connection_skills_title),
+                            subtitle = stringResource(R.string.plugin_market_skills_hint),
+                            onClick = onOpenSkills,
+                        )
+                        navigationItem(
+                            key = "market_mcp_servers",
+                            title = stringResource(R.string.mcp_market_title),
+                            onClick = onOpenMcp,
+                        )
+                    }
                 }
             }
             when {
@@ -574,10 +678,23 @@ fun PluginManagePage(onBack: () -> Unit) {
                             MarketErrorRow(reason = reason, onRetry = { refreshMarketCatalog() })
                         }
                     }
+                    if (visibleMarketEntries.isEmpty()) {
+                        item(key = "market_no_matches") {
+                            MuseEmptyState(
+                                icon = MuseIcons.puzzle,
+                                title = stringResource(R.string.plugin_market_no_matches),
+                                actionText = stringResource(R.string.plugin_market_reset_filters),
+                                onAction = {
+                                    marketQuery = ""
+                                    marketUninstalledOnly = false
+                                },
+                            )
+                        }
+                    }
                     // 两列网格：每排两张插件卡，点开进详情页再安装（原大列表太占地方）。
                     // 注意不用 LazyVerticalGrid：它会嵌进当前 LazyColumn 造成无界高度崩溃，
                     // 这里按「每排两格」成对排布，视觉等价且结构安全。
-                    items(marketEntries.chunked(2), key = { "market_row_${it.first().id}" }) { pair ->
+                    items(visibleMarketEntries.chunked(2), key = { "market_row_${it.first().id}" }) { pair ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
@@ -586,7 +703,7 @@ fun PluginManagePage(onBack: () -> Unit) {
                             pair.forEach { entry ->
                                 MarketEntryCell(
                                     entry = entry,
-                                    installedVersion = externalPlugins.firstOrNull { it.id == entry.id }?.version,
+                                    installedVersion = installedById[entry.id]?.version,
                                     phase = marketInstall?.takeIf { it.entryId == entry.id }?.phase,
                                     onClick = { marketDetailEntry = entry },
                                     modifier = Modifier.weight(1f),
@@ -720,7 +837,9 @@ fun PluginManagePage(onBack: () -> Unit) {
                         },
                         onToggle = {
                             scope.launch {
-                                pluginManager.setEnabled(plugin.id, !plugin.enabled)
+                                pluginManager.setEnabled(plugin.id, !plugin.enabled).onFailure {
+                                    MuseToast.show(context.getString(R.string.muse_plugins_operation_failed, it.message.orEmpty()))
+                                }
                                 externalPlugins = pluginManager.list()
                             }
                         },
@@ -1141,7 +1260,9 @@ fun PluginManagePage(onBack: () -> Unit) {
             confirmText = stringResource(R.string.provider_plugins_delete),
             onConfirm = {
                 scope.launch {
-                    pluginManager.uninstall(target.id)
+                    pluginManager.uninstall(target.id).onFailure {
+                        MuseToast.show(context.getString(R.string.muse_plugins_operation_failed, it.message.orEmpty()))
+                    }
                     externalPlugins = pluginManager.list()
                 }
                 pendingDeleteExternal = null
@@ -1174,6 +1295,31 @@ fun PluginManagePage(onBack: () -> Unit) {
         )
     }
 
+    pendingSkill?.let { (uri, preview) ->
+        MuseDialog(
+            title = stringResource(R.string.connection_skills_title),
+            content = { Text(preview.names.joinToString("\n")) },
+            onDismissRequest = { pendingSkill = null },
+            confirmText = stringResource(R.string.plugin_import_skills_action),
+            onConfirm = {
+                pendingSkill = null
+                scope.launch {
+                    when (val result = skillImporter.importConfirmed(uri, preview)) {
+                        is io.zer0.muse.data.skill.SkillPackageImporter.Outcome.Failed -> importErrorMessage = result.reason
+                        is io.zer0.muse.data.skill.SkillPackageImporter.Outcome.Installed -> {
+                            MuseToast.show(context.getString(R.string.skill_imported, result.skill.name))
+                            onOpenSkills?.invoke()
+                        }
+                        is io.zer0.muse.data.skill.SkillPackageImporter.Outcome.InstalledGroup -> {
+                            MuseToast.show(context.getString(R.string.skill_recipe_imported, result.skills.size))
+                            onOpenSkills?.invoke()
+                        }
+                    }
+                }
+            },
+        )
+    }
+
     // 导入失败：留在屏幕上直到用户确认，并附上原始原因便于自查文件格式。
     importErrorMessage?.let { message ->
         MuseDialog(
@@ -1191,3 +1337,7 @@ fun PluginManagePage(onBack: () -> Unit) {
         )
     }
 }
+
+private fun PluginCatalogEntry.matchesMarketQuery(query: String): Boolean =
+    sequenceOf(name, id, description, publisherId).plus(capabilities.asSequence())
+        .any { it.contains(query, ignoreCase = true) }

@@ -2,6 +2,7 @@ package io.zer0.muse.data.skill
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -32,7 +33,9 @@ class SkillPackageImporterUrlTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        importer = SkillPackageImporter(context, mockk(relaxed = true))
+        val repository = mockk<SkillRepository>(relaxed = true)
+        coEvery { repository.getById(any()) } returns null
+        importer = SkillPackageImporter(context, repository)
     }
 
     @After

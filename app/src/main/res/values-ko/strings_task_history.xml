@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_history_title">실행 기록</string>
+    <string name="agent_history_search">실행 기록 검색</string>
+    <string name="agent_history_no_matches">일치하는 기록이 없습니다</string>
+    <string name="agent_history_show_earlier">이전 기록 보기</string>
+    <string name="agent_history_outputs">작업 공간 결과물</string>
+    <string name="agent_history_file_current">작업 공간의 현재 파일</string>
+    <string name="agent_history_read_failed">실행 기록을 불러오지 못했습니다. 작업을 다시 열어 보세요.</string>
+    <string name="agent_history_output_unavailable">결과물을 미리 볼 수 없습니다. 파일이 이동되었거나 폴더 접근 권한이 해제되었을 수 있습니다.</string>
+    <string name="agent_history_planned">계획에 작업 추가</string>
+    <string name="agent_history_instructions_updated">작업 지시 업데이트</string>
+    <string name="agent_history_run_started">%1$d차 실행 시작</string>
+    <string name="agent_history_run_finished">%1$d차 실행: %2$s</string>
+    <string name="agent_history_run_execution_ended">실행 종료</string>
+    <string name="agent_history_step">%1$d차 실행 · %2$d단계</string>
+    <string name="agent_history_review">결과 검토: %1$s</string>
+    <string name="agent_history_usage">입력 토큰 %1$d개, 출력 토큰 %2$d개</string>
+    <string name="agent_history_usage_coverage">모델 응답 %2$d개 중 %1$d개에 사용량이 있습니다</string>
+    <string name="agent_history_approval_requested">승인 요청</string>
+    <string name="agent_history_approved">승인됨</string>
+    <string name="agent_history_denied">거부됨</string>
+    <string name="agent_history_approval_expired">승인 만료</string>
+    <string name="agent_history_approval_invalidated">승인 무효</string>
+    <string name="agent_history_approval_cancelled">승인 취소</string>
+    <string name="agent_history_source_workspace">작업 공간</string>
+    <string name="agent_history_source_knowledge">지식 베이스</string>
+    <string name="agent_history_source_memory">메모리</string>
+    <string name="agent_history_source_web">웹 출처</string>
+    <string name="agent_history_source_phone">휴대전화 화면</string>
+    <string name="agent_history_source_mcp">MCP 서비스</string>
+    <string name="agent_history_source_tool">도구</string>
+</resources>

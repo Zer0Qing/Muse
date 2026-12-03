@@ -1,5 +1,9 @@
 package io.zer0.muse.mcp
 
+import io.zer0.muse.data.SecureKeyCipher
+import io.zer0.muse.data.SecureKeyStore
+import io.zer0.muse.data.SettingsSnapshotPolicy
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -53,6 +57,34 @@ class McpConfigTest {
             headers = mapOf("Authorization" to "Custom abc"),
         )
         assertEquals("Custom abc", config.resolvedHeaders()["Authorization"])
+    }
+
+    @Test
+    fun `lowercase authorization takes precedence over the fallback token`() {
+        val headers = mapOf("authorization" to "Custom abc")
+        val config = McpServerConfig(id = "m1", name = "M1", authToken = "fallback", headers = headers)
+        assertEquals(headers, config.resolvedHeaders())
+    }
+
+    @Test
+    fun `request header values encrypt regardless of their name and old values remain readable`() = runBlocking {
+        val previous = SecureKeyStore.delegate
+        try {
+            SecureKeyStore.delegate = object : SecureKeyCipher {
+                override suspend fun encrypt(plain: String) = if (plain.isBlank()) "" else "fixture:${plain.reversed()}"
+                override suspend fun decrypt(stored: String) =
+                    if (stored.startsWith("fixture:")) stored.removePrefix("fixture:").reversed() else stored
+            }
+            val values = mapOf("X-Key" to "typed-credential", "X-Region" to "east")
+            val config = McpServerConfig(id = "m1", name = "M1", headers = values)
+            val encrypted = config.encrypted()
+            assertTrue(encrypted.headers.values.all { it.startsWith("fixture:") })
+            assertEquals(values, encrypted.decrypted().headers)
+            assertEquals(values, config.decrypted().headers)
+            assertTrue(SettingsSnapshotPolicy.portableMcpConfig(config).headers.isEmpty())
+        } finally {
+            SecureKeyStore.delegate = previous
+        }
     }
 
     @Test

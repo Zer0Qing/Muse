@@ -312,4 +312,5 @@
     <string name="settings_web_search_status_connected">接続済み</string>
     <string name="settings_web_search_status_failed">接続失敗</string>
     <string name="settings_web_search_status_untested">未テスト</string>
+    <string name="diagnostic_export_title">診断 ZIP を共有</string>
 </resources>

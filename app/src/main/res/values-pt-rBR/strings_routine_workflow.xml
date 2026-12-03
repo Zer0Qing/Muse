@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="routine_workflow_mode">Executar etapa por etapa</string>
+    <string name="routine_workflow_steps">Etapas</string>
+    <string name="routine_workflow_step_limit">Digite de 2 a 20 etapas, uma por linha, com até 2.000 caracteres por etapa.</string>
+    <string name="routine_workflow_input">Entrada para esta execução (opcional)</string>
+    <string name="routine_workflow_paused">Pausado</string>
+    <string name="routine_workflow_pausing">Pausa agendada para depois desta etapa</string>
+    <string name="routine_workflow_pause">Pausar depois desta etapa</string>
+    <string name="routine_workflow_stop">Interromper fluxo de trabalho</string>
+    <string name="routine_workflow_stop_message">Interrompe esta etapa e as restantes. As ações já executadas continuam valendo.</string>
+    <string name="routine_workflow_review_message">Confira primeiro o resultado desta etapa. Tentar de novo pode repetir ações já executadas.</string>
+    <string name="routine_workflow_read_failed">Não foi possível carregar as etapas desta execução.</string>
+    <string name="routine_workflow_update_failed">A execução mudou ou não pôde ser atualizada. Abra novamente e tente de novo.</string>
+    <string name="routine_workflow_result">Resultado da execução</string>
+    <string name="routine_workflow_result_entered">Resultado inserido manualmente</string>
+    <string name="routine_workflow_step_skipped">Etapa ignorada</string>
+    <string name="routine_workflow_retry_confirmed">Nova tentativa confirmada</string>
+    <string name="routine_workflow_summary_complete">“%1$s” foi concluída.</string>
+    <string name="routine_workflow_summary_partial">“%1$s” terminou. Etapas ignoradas: %2$d.</string>
+    <string name="routine_workflow_notice_complete">Automação concluída</string>
+    <string name="routine_workflow_notice_partial">Automação encerrada com etapas ignoradas</string>
+    <string name="routine_workflow_result_unavailable">Este registro de execução não está mais disponível.</string>
+    <string name="routine_workflow_find_run">Buscar pelo ID da execução</string>
+    <string name="routine_workflow_lookup_no_match">Nenhuma execução correspondente.</string>
+</resources>

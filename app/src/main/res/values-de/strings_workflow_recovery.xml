@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workflow_recovery_title">Zu prüfende Schritte</string>
+    <string name="workflow_recovery_load_failed">Schritte konnten nicht geladen werden</string>
+    <string name="workflow_recovery_empty">Keine Schritte zur Prüfung</string>
+    <string name="workflow_recovery_run_date">Lauf %1$s · %2$s</string>
+    <string name="workflow_recovery_run_label">Lauf-ID</string>
+    <string name="workflow_recovery_unknown">Prüfe zuerst das Ergebnis auf dem Gerät. Eine Wiederholung kann die Aktion erneut ausführen.</string>
+    <string name="workflow_recovery_incomplete">Der Schritt war nicht erfolgreich. Wähle eine Option und kehre zum ursprünglichen Chat zurück.</string>
+    <string name="workflow_recovery_result_label">Ergebnis erfassen</string>
+    <string name="workflow_recovery_result_hint">Spätere Schritte können diesen Text verwenden.</string>
+    <string name="workflow_recovery_copy_run">Lauf-ID kopieren</string>
+    <string name="workflow_recovery_save">Auswahl speichern</string>
+    <string name="workflow_recovery_saved">Gespeichert. Kehre zum ursprünglichen Chat zurück.</string>
+    <string name="workflow_recovery_stale">Der Prüfpunkt hat sich geändert. Öffne ihn erneut.</string>
+    <string name="workflow_recovery_save_failed">Speichern fehlgeschlagen. Versuche es erneut.</string>
+    <string name="workflow_recovery_step">Schritt %1$d · %2$s</string>
+    <string name="workflow_recovery_skip">Schritt überspringen</string>
+    <string name="workflow_recovery_supply">Ergebnis erfassen</string>
+    <string name="workflow_recovery_retry">Wiederholung bestätigen</string>
+    <string name="workflow_recovery_action_launch">App öffnen</string>
+    <string name="workflow_recovery_action_tap">Tippen</string>
+    <string name="workflow_recovery_action_input">Text eingeben</string>
+    <string name="workflow_recovery_action_read">Bildschirm lesen</string>
+    <string name="workflow_recovery_action_script">Skript ausführen</string>
+    <string name="workflow_recovery_action_wait">Warten</string>
+    <string name="workflow_recovery_action_swipe">Wischen</string>
+    <string name="workflow_recovery_action_device">Geräteaktion</string>
+    <string name="workflow_recovery_review_step">Aktuellen Schritt prüfen</string>
+    <string name="workflow_recovery_task_ready">Du kannst den Ablauf an der letzten Stelle fortsetzen.</string>
+    <string name="workflow_recovery_task_unavailable">Die ursprünglichen Schritte konnten nicht geladen werden. Prüfe das Ergebnis auf dem Gerät.</string>
+    <string name="workflow_recovery_task_checking">Wiederaufnahme wird geprüft…</string>
+    <string name="workflow_recovery_continue">Ablauf fortsetzen</string>
+</resources>

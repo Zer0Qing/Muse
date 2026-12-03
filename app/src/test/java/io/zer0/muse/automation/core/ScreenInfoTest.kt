@@ -1,10 +1,31 @@
 package io.zer0.muse.automation.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScreenInfoTest {
+    @Test
+    fun protectedInputsAreRedactedAndNeverBecomeSemanticTargets() {
+        val protectedInput = UiNode(
+            text = "private sample",
+            viewIdResourceName = "test.app:id/secret_field",
+            isEditable = true,
+            isProtectedInput = true,
+        )
+        val screen = ScreenInfo(nodes = listOf(protectedInput))
+
+        assertTrue(screen.requiresUserAction())
+        assertFalse(screen.toSummary().contains("private sample"))
+        assertFalse(screen.toSummary().contains("secret_field"))
+        assertNull(screen.findBestTextNode("private sample"))
+        assertNull(screen.findBestViewIdNode("secret_field"))
+        assertTrue(ScreenInfo(packageName = "com.android.permissioncontroller").requiresUserAction())
+        assertFalse(ScreenInfo(packageName = "test.app").requiresUserAction())
+    }
+
     @Test
     fun `best text node prefers exact clickable text over decorative duplicate`() {
         val decorative = UiNode(text = "Settings", boundsLeft = 0, boundsTop = 0, boundsRight = 100, boundsBottom = 40)

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_market_approval_unavailable">O catálogo de plugins está indisponível. Tente novamente mais tarde.</string>
+    <string name="plugin_market_approval_prepare_failed">Não foi possível preparar a instalação do plugin. Tente novamente.</string>
+</resources>

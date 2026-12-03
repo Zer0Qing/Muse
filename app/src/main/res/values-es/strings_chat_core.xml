@@ -576,4 +576,18 @@
     <string name="chat_thinking_active_topic">Pensando · %1$s</string>
     <string name="chat_thinking_done_duration">Pensó durante %1$d s</string>
     <string name="chat_thinking_done">Proceso de pensamiento</string>
+    <string name="chat_artifact_file_location_unconfirmed">Es posible que el archivo original se haya movido o modificado. Puedes volver a vincularlo.</string>
+    <string name="chat_artifact_relink">Volver a vincular</string>
+    <string name="chat_artifact_choose_file">Elegir archivo</string>
+    <string name="chat_artifact_choose_empty">Esta carpeta no tiene archivos.</string>
+    <string name="chat_artifact_relink_legacy">Revisa el archivo seleccionado. Al confirmar, la tarjeta abrirá ese archivo.</string>
+    <string name="chat_artifact_relink_unavailable">No se pudo leer el archivo seleccionado. Comprueba el acceso a la carpeta o elige otro archivo.</string>
+    <string name="chat_artifact_relink_mismatch">El archivo no coincide con el original. Elige el archivo original.</string>
+    <string name="chat_artifact_relink_changed">La tarjeta ha cambiado. Vuelve a elegir el archivo.</string>
+    <string name="chat_artifact_relink_failed">No se pudo guardar la ubicación del archivo. Inténtalo de nuevo.</string>
+    <string name="chat_native_link_unavailable">Este enlace ya no está disponible.</string>
+    <string name="chat_media_selection_expired">El borrador original ya no está abierto. Vuelve a seleccionar los archivos.</string>
+    <string name="chat_media_selection_limit">Puedes añadir hasta %1$d fotos o vídeos a la vez.</string>
+    <string name="chat_media_picker_unavailable">No se pudo abrir el selector de fotos. Inténtalo de nuevo.</string>
+    <string name="asr_capture_timeout">Se agotó el tiempo de reconocimiento de voz. Inténtalo de nuevo.</string>
 </resources>

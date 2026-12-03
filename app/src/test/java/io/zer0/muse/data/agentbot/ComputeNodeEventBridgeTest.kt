@@ -19,6 +19,8 @@ import io.zer0.muse.data.computenode.ComputeNodeStatus
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
+import io.zer0.muse.workspace.WorkspaceScriptScope
+import io.zer0.muse.workspace.WorkspaceSessionBindingStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -339,6 +341,46 @@ class ComputeNodeEventBridgeTest {
         assertEquals(null, repo.findRemoteExecOwner("node-2", "remote-run-1"))
         repo.clearRemoteExecOwner("node-1", "remote-run-1")
         assertEquals(null, repo.findRemoteExecOwner("node-1", "remote-run-1"))
+    }
+
+    @Test
+    fun `revoked exec output is acknowledged without publishing after reopening authorization`() = runTest {
+        insertSampleNode()
+        val sessionId = sessionRepo.createAgentSession("default")
+        repo.ensureBinding("default", sessionId)
+        val bindings = WorkspaceSessionBindingStore(context)
+        suspend fun record(runId: String): Boolean =
+            WorkspaceScriptScope.execute(context, sessionId) {
+                repo.recordRemoteExecOwner("node-1", runId, "default", sessionId)
+            } == true
+
+        assertTrue(record("expired-run"))
+        assertTrue(bindings.replaceScope(sessionId, emptySet()))
+        assertTrue(bindings.replaceScope(sessionId, null))
+        assertTrue(record("new-run"))
+        repeat(2) {
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"removed":1}"""))
+        }
+        val resolver = ComputeNodeOutboxOwnerResolver(db.agentWatcherDao(), repo)
+        val bridge = newBridge(resolver::resolve)
+        bridge.handleEvent(
+            ComputeNodeEvent.OutboxReceived(
+                "node-1",
+                listOf(
+                    OutboxEvent(eventId = "late-event", type = "exec", runId = "expired-run", output = "discarded output"),
+                    OutboxEvent(eventId = "new-event", type = "exec", runId = "new-run", output = "authorized output"),
+                ),
+            ),
+        )
+
+        val messages = sessionRepo.getRecentMessages(sessionId, 10)
+        assertEquals(1, messages.size)
+        assertTrue(messages.single().content.contains("authorized output"))
+        assertEquals(1, notified.size)
+        assertTrue(notified.single().second.contains("authorized output"))
+        val ackBodies = List(2) { server.takeRequest(2, TimeUnit.SECONDS)?.body?.readUtf8().orEmpty() }
+        assertTrue(ackBodies[0].contains("late-event"))
+        assertTrue(ackBodies[1].contains("new-event"))
     }
 
     @Test

@@ -24,13 +24,35 @@ data class AgentCard(
     val defaultInputModes: List<String> = listOf("text"),
     val defaultOutputModes: List<String> = listOf("text"),
     val skills: List<AgentSkill> = emptyList(),
+    val supportedInterfaces: List<A2aAgentInterface> = emptyList(),
+    val securitySchemes: Map<String, A2aSecurityScheme> = emptyMap(),
+    val securityRequirements: List<A2aSecurityRequirement> = emptyList(),
 )
+
+@Serializable
+data class A2aAgentInterface(val url: String, val protocolBinding: String, val protocolVersion: String)
+
+@Serializable
+data class A2aSecurityScheme(val httpAuthSecurityScheme: A2aHttpAuthSecurityScheme)
+
+@Serializable
+data class A2aHttpAuthSecurityScheme(val scheme: String, val bearerFormat: String)
+
+@Serializable
+data class A2aSecurityRequirement(val schemes: Map<String, A2aStringList>)
+
+@Serializable
+data class A2aStringList(val list: List<String>)
 
 @Serializable
 data class AgentCapabilities(
     val streaming: Boolean = true,
     val pushNotifications: Boolean = false,
+    val extensions: List<A2aAgentExtension> = emptyList(),
 )
+
+@Serializable
+data class A2aAgentExtension(val uri: String, val description: String, val required: Boolean = false)
 
 @Serializable
 data class AgentSkill(
@@ -79,10 +101,13 @@ data class A2aMessage(
 
 @Serializable
 data class A2aPart(
-    /** 目前支持 "text"。 */
     val kind: String = "text",
     val text: String? = null,
+    val file: A2aFilePart? = null,
 )
+
+@Serializable
+data class A2aFilePart(val name: String, val mimeType: String, val fileWithBytes: String)
 
 @Serializable
 data class A2aTask(
@@ -93,6 +118,7 @@ data class A2aTask(
     val state: String,
     val artifacts: List<A2aArtifact> = emptyList(),
     val error: String? = null,
+    @kotlinx.serialization.Transient val workflowRunId: String? = null,
 )
 
 @Serializable
@@ -112,7 +138,11 @@ const val A2A_PATH = "/a2a"
 /** A2A 任务状态常量。 */
 internal object A2aTaskState {
     const val SUBMITTED = "submitted"
+    const val AUTH_REQUIRED = "auth-required"
+    const val INPUT_REQUIRED = "input-required"
+    const val REJECTED = "rejected"
     const val WORKING = "working"
+    const val COMMITTING = "committing"
     const val COMPLETED = "completed"
     const val FAILED = "failed"
     const val CANCELED = "canceled"
@@ -126,4 +156,13 @@ internal object A2aErrors {
     const val INVALID_PARAMS = -32602
     const val INTERNAL_ERROR = -32603
     const val TASK_NOT_FOUND = -32001
+    const val TASK_NOT_CANCELABLE = -32002
+    const val PUSH_NOT_SUPPORTED = -32003
+    const val UNSUPPORTED_OPERATION = -32004
+    const val CONTENT_TYPE_NOT_SUPPORTED = -32005
+    const val EXTENSION_REQUIRED = -32008
+    const val VERSION_NOT_SUPPORTED = -32009
 }
+
+internal fun String.isA2aInProgress(): Boolean =
+    this == A2aTaskState.SUBMITTED || this == A2aTaskState.WORKING || this == A2aTaskState.COMMITTING

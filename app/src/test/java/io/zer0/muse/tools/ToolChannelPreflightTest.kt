@@ -33,6 +33,15 @@ class ToolChannelPreflightTest {
     }
 
     @Test
+    fun `public Android controls do not require an automation channel`() {
+        for (name in listOf("set_volume", "set_brightness", "list_installed_apps")) {
+            assertEquals(ToolChannelPreflight.Result.Proceed, ToolChannelPreflight.checkPreflightable(name, emptySet()))
+        }
+        assertTrue(!ToolRequirements.isUsable("set_brightness", setOf(Channel.SHELL)))
+        assertTrue(ToolRequirements.isUsable("set_brightness", setOf(Channel.WRITE_SYSTEM_SETTINGS)))
+    }
+
+    @Test
     fun `tool needing a missing channel is blocked`() {
         val result = ToolChannelPreflight.check("screen_tap", availableChannels = emptySet())
 

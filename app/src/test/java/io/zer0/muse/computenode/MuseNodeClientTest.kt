@@ -36,6 +36,19 @@ class MuseNodeClientTest {
 
     private val token = "test-token-placeholder"
 
+    @Test
+    fun stopExecAuthenticatesAndChecksTheExactRunReceipt() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"ok":true,"runId":"run-1","status":"fenced"}"""))
+        server.enqueue(MockResponse().setBody("""{"ok":true,"runId":"other-run","status":"stopping"}"""))
+        client.stopExec(node(), "run-1")
+        val request = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("POST", request.method)
+        assertEquals("/exec/run-1/cancel", request.path)
+        assertEquals("Bearer $token", request.getHeader("Authorization"))
+        val failure = runCatching { client.stopExec(node(), "run-1") }.exceptionOrNull()
+        assertEquals(MuseNodeError.INVALID_RESPONSE, (failure as? MuseNodeException)?.error)
+    }
+
     @Before
     fun setUp() {
         server = MockWebServer()

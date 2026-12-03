@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.channel.ChannelContactMetaStore
 import io.zer0.muse.channel.ChannelConversationStore
@@ -38,6 +39,9 @@ import io.zer0.muse.channel.ChannelInbox
 import io.zer0.muse.channel.ChannelManager
 import io.zer0.muse.channel.ChannelPlatform
 import io.zer0.muse.channel.ChannelRuntimeRegistry
+import io.zer0.muse.channel.ChannelWorkflowTickets
+import io.zer0.muse.channel.replyScope
+import io.zer0.muse.channel.requiresDeliveryReview
 import io.zer0.muse.ui.channel.ChannelTagPill
 import io.zer0.muse.ui.channel.ContactAvatarWithPlatform
 import io.zer0.muse.ui.channel.LiveStatusPill
@@ -55,6 +59,7 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.statusColors
+import kotlinx.coroutines.flow.catch
 import org.koin.compose.koinInject
 import java.util.Date
 
@@ -70,6 +75,14 @@ fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConv
     val conversations by ChannelConversationStore.conversations.collectAsStateWithLifecycle()
     val metas by ChannelContactMetaStore.metas.collectAsStateWithLifecycle()
     val inbox by ChannelInbox.messages.collectAsStateWithLifecycle()
+    val requests: ChannelWorkflowTickets = koinInject()
+    val requestFlow = remember(requests) {
+        requests.records.catch { error ->
+            Logger.w("ChannelWorkflow", "Unable to read request contacts: ${error.javaClass.simpleName}")
+            emit(emptyList())
+        }
+    }
+    val workflowRequests by requestFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
     LaunchedEffect(Unit) {
         manager.refresh()
@@ -79,20 +92,33 @@ fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConv
     }
 
     val channelConfig = channels.firstOrNull { it.id == channelId }
+    val replyScope = channelConfig?.replyScope.orEmpty()
+    val replyRouteId = channelConfig?.replyRouteId
     val platform = channelConfig?.platform ?: ChannelPlatform.FEISHU
     val groupLabel = stringResource(R.string.channel_contact_group_label)
 
-    val entries = remember(conversations, channelId) {
-        conversations
-            .filterKeys { key -> key.startsWith("$channelId|") }
+    val entries = remember(conversations, replyScope, channelConfig, workflowRequests) {
+        val recent = conversations
+            .filterKeys { key -> key.startsWith("$replyScope|") }
             .map { (key, conversation) -> key.substringAfter("|") to conversation }
+            .toMap()
+        val requested = if (channelConfig == null) {
+            emptyMap()
+        } else {
+            val now = System.currentTimeMillis()
+            workflowRequests.filter { it.origin.allows(channelConfig) && (it.canDecide(now) || it.approved) }
+                .groupBy { it.origin.from }
+                .mapValues { (_, tickets) -> ChannelConversationStore.Conversation(updatedAt = tickets.maxOf { it.createdAt }) }
+        }
+        (requested + recent).toList()
             .sortedByDescending { (_, conversation) -> conversation.updatedAt }
     }
-    var resetTarget by remember { mutableStateOf<String?>(null) }
-    val blockedLatest = remember(inbox, channelId) {
+    var resetTarget by remember(replyScope) { mutableStateOf<String?>(null) }
+    val blockedLatest = remember(inbox, channelId, replyRouteId) {
         inbox
             .filter {
                 it.sourceChannelId == channelId &&
+                    it.replyRouteId == replyRouteId &&
                     it.dispatchState == ChannelInbox.DispatchState.BLOCKED &&
                     it.dispatchErrorCode.isNotBlank()
             }
@@ -153,7 +179,12 @@ fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConv
                 if (blockedLatest != null) {
                     item(key = "last_failure") {
                         FailureBanner(
-                            message = blockedLatest.dispatchErrorCode,
+                            message = if (blockedLatest.requiresDeliveryReview) {
+                                stringResource(R.string.channel_reply_delivery_unknown)
+                            } else {
+                                blockedLatest.dispatchErrorCode
+                            },
+                            canRetry = !blockedLatest.requiresDeliveryReview,
                             onRetry = {
                                 if (ChannelInbox.retryBlocked(blockedLatest.dispatchId)) {
                                     MuseToast.show(context.getString(R.string.channel_retry_enqueued))
@@ -166,8 +197,8 @@ fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConv
                     item(key = "empty") { EmptyHint() }
                 }
                 items(entries, key = { (from, _) -> from }) { (from, conversation) ->
-                    val meta = metas[ChannelContactMetaStore.key(channelId, from)]
-                    val resolvedName = ChannelContactMetaStore.resolvedName(channelId, from, groupLabel)
+                    val meta = metas[ChannelContactMetaStore.key(replyScope, from)]
+                    val resolvedName = ChannelContactMetaStore.resolvedName(replyScope, from, groupLabel)
                     val isGroup = meta?.isGroup == true || from.startsWith("group:")
                     ConversationCard(
                         displayName = resolvedName,
@@ -186,7 +217,7 @@ fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConv
     ResetContextDialog(
         target = resetTarget,
         onConfirm = { from ->
-            ChannelConversationStore.clear(channelId, from)
+            ChannelConversationStore.clear(replyScope, from)
             resetTarget = null
         },
         onDismiss = { resetTarget = null },
@@ -301,7 +332,7 @@ internal fun prettifyContactLabel(raw: String, groupLabel: String = "Group"): St
 }
 
 @Composable
-private fun FailureBanner(message: String, onRetry: () -> Unit) {
+private fun FailureBanner(message: String, canRetry: Boolean, onRetry: () -> Unit) {
     val colors = MaterialTheme.statusColors
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -321,13 +352,15 @@ private fun FailureBanner(message: String, onRetry: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            MuseCapsuleButton(
-                text = stringResource(R.string.channel_card_retry_now),
-                onClick = onRetry,
-                variant = IosCapsuleButtonVariant.Text,
-                fillWidth = false,
-                size = MuseButtonSize.Compact,
-            )
+            if (canRetry) {
+                MuseCapsuleButton(
+                    text = stringResource(R.string.channel_card_retry_now),
+                    onClick = onRetry,
+                    variant = IosCapsuleButtonVariant.Text,
+                    fillWidth = false,
+                    size = MuseButtonSize.Compact,
+                )
+            }
         }
     }
 }

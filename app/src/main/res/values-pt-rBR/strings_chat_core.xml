@@ -571,4 +571,18 @@
     <string name="chat_thinking_active_topic">Pensando · %1$s</string>
     <string name="chat_thinking_done_duration">Pensou por %1$d s</string>
     <string name="chat_thinking_done">Processo de pensamento</string>
+    <string name="chat_artifact_file_location_unconfirmed">O arquivo original pode ter sido movido ou alterado. Você pode vinculá-lo novamente.</string>
+    <string name="chat_artifact_relink">Vincular novamente</string>
+    <string name="chat_artifact_choose_file">Escolher arquivo</string>
+    <string name="chat_artifact_choose_empty">Esta pasta não contém arquivos.</string>
+    <string name="chat_artifact_relink_legacy">Confira o arquivo escolhido. Depois de confirmar, o cartão abrirá esse arquivo.</string>
+    <string name="chat_artifact_relink_unavailable">Não foi possível ler o arquivo escolhido. Verifique o acesso à pasta ou escolha outro arquivo.</string>
+    <string name="chat_artifact_relink_mismatch">O arquivo não corresponde ao original. Escolha o arquivo original.</string>
+    <string name="chat_artifact_relink_changed">O cartão foi atualizado. Escolha o arquivo novamente.</string>
+    <string name="chat_artifact_relink_failed">Não foi possível salvar a localização do arquivo. Tente novamente.</string>
+    <string name="chat_native_link_unavailable">Este link não está mais disponível.</string>
+    <string name="chat_media_selection_expired">O rascunho original não está mais aberto. Selecione os arquivos novamente.</string>
+    <string name="chat_media_selection_limit">Você pode adicionar até %1$d fotos ou vídeos por vez.</string>
+    <string name="chat_media_picker_unavailable">Não foi possível abrir o seletor de fotos. Tente novamente.</string>
+    <string name="asr_capture_timeout">O reconhecimento de voz demorou demais. Tente novamente.</string>
 </resources>

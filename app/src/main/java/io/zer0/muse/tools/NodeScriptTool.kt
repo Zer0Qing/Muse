@@ -1,5 +1,6 @@
 package io.zer0.muse.tools
 
+import io.zer0.muse.workspace.WorkspaceScriptScope
 import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.muse.computenode.ComputeTarget
@@ -62,6 +63,15 @@ object NodeScriptTool {
         context: Context,
         args: Map<String, String>,
         onRemoteExecStarted: (suspend (nodeId: String, remoteRunId: String) -> Unit)? = null,
+        workspaceSessionId: String? = null,
+    ): String = WorkspaceScriptScope.execute(context, workspaceSessionId) {
+        executeAdmitted(context, args, onRemoteExecStarted)
+    } ?: errorJson(WorkspaceScriptScope.EXTERNAL_OUTPUT_REFUSED)
+
+    private suspend fun executeAdmitted(
+        context: Context,
+        args: Map<String, String>,
+        onRemoteExecStarted: (suspend (nodeId: String, remoteRunId: String) -> Unit)?,
     ): String {
         val code = args["code"].orEmpty()
         val timeoutMs = args["timeout_ms"]?.toLongOrNull()?.coerceIn(1L, MAX_TIMEOUT_MS) ?: DEFAULT_TIMEOUT_MS
@@ -144,8 +154,13 @@ object NodeScriptTool {
             .getOrNull()
 
     /** Shared execution path for the direct script tool and durable phone-agent workflows. */
-    suspend fun evaluate(context: Context, code: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): SkillEngineResult {
-        return when {
+    suspend fun evaluate(
+        context: Context,
+        code: String,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        workspaceSessionId: String? = null,
+    ): SkillEngineResult = WorkspaceScriptScope.execute(context, workspaceSessionId) {
+        when {
             code.isBlank() -> SkillEngineResult.Error("参数 code 缺失或为空")
             code.length > MAX_SCRIPT_CHARS -> SkillEngineResult.Error("脚本超过最大长度($MAX_SCRIPT_CHARS 字符)")
             !NodeLauncher.isAvailable(context) -> SkillEngineResult.Error(RuntimeMissing.toJson())
@@ -157,7 +172,7 @@ object NodeScriptTool {
                     pluginConfigJson = null,
                 )
         }
-    }
+    } ?: SkillEngineResult.Error(WorkspaceScriptScope.REFUSED)
 
     fun formatResultJson(result: SkillEngineResult): String = when (result) {
         is SkillEngineResult.Success -> resultJson(result.valueJson, result.consoleLogs, null)

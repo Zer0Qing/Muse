@@ -185,6 +185,55 @@ class RagStreamedIndexTest {
     }
 
     @Test
+    fun `segmented reindex keeps old chunks if a later embedding batch fails`() = runBlocking {
+        val chunkDao = mockk<KnowledgeChunkDao>(relaxed = true)
+        val ftsDao = mockk<KnowledgeChunkFtsDao>(relaxed = true)
+        val working = FakeEmbeddingProvider()
+        val provider = object : EmbeddingProvider by working {
+            override suspend fun embed(texts: List<String>): List<FloatArray> {
+                if (texts.any { it == "later batch fails" }) error("provider unavailable")
+                return working.embed(texts)
+            }
+        }
+        val service = buildService(chunkDao, mockk(relaxed = true), ftsDao, provider)
+        val segments = (1..300).map { "paragraph $it" to "p${it}s1" } + ("later batch fails" to "p301s1")
+
+        val failure = runCatching { service.indexDocumentSegmented("old-doc", segments, RagConfig()) }.exceptionOrNull()
+
+        assertEquals("provider unavailable", failure?.message)
+        assertTrue(working.batches.isNotEmpty())
+        coVerify(exactly = 0) { chunkDao.deleteByDoc("old-doc") }
+        coVerify(exactly = 0) { ftsDao.deleteByDoc("old-doc") }
+    }
+
+    @Test
+    fun `segmented index persists each block page and section locator`() = runBlocking {
+        val storedChunks = mutableListOf<KnowledgeChunkEntity>()
+        val chunkDao = mockk<KnowledgeChunkDao>(relaxed = true)
+        val docDao = mockk<KnowledgeDocDao>(relaxed = true)
+        val ftsDao = mockk<KnowledgeChunkFtsDao>(relaxed = true)
+        coEvery { chunkDao.getFirstIndexedEmbeddingDim() } returns null
+        coEvery { chunkDao.insertAll(any()) } coAnswers { storedChunks.addAll(firstArg<List<KnowledgeChunkEntity>>()) }
+        val service = buildService(chunkDao, docDao, ftsDao, FakeEmbeddingProvider())
+
+        val count = service.indexDocumentSegmented(
+            docId = "doc-locator",
+            segments = listOf("第一章正文" to "p1s1", "第二章正文" to "p2s3"),
+            ragConfig = RagConfig(chunkSize = 200, chunkOverlap = 20, markdownAware = false),
+        )
+
+        assertEquals(2, count)
+        assertEquals("第一章正文第二章正文", storedChunks.joinToString("") { it.content })
+        assertTrue("第一页定位必须进入 chunk 元数据", storedChunks.any { it.metadataJson.contains("p1s1") })
+        assertTrue("第二页定位必须进入 chunk 元数据", storedChunks.any { it.metadataJson.contains("p2s3") })
+        assertTrue("每段定位不得串到别的块", storedChunks.all {
+            val hasFirst = it.metadataJson.contains("p1s1")
+            val hasSecond = it.metadataJson.contains("p2s3")
+            hasFirst != hasSecond
+        })
+    }
+
+    @Test
     fun `streamed index does not truncate beyond legacy 500K char limit`() = runBlocking {
         val storedChunks = mutableListOf<KnowledgeChunkEntity>()
         val chunkDao = mockk<KnowledgeChunkDao>(relaxed = true)

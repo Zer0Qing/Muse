@@ -313,6 +313,6 @@
     <string name="settings_web_search_status_failed">Error de conexión</string>
     <string name="settings_web_search_status_untested">Sin probar</string>
 
-    <string name="diagnostic_export_title">Exportar diagnóstico</string>
+    <string name="diagnostic_export_title">Compartir ZIP de diagnóstico</string>
     <string name="diagnostic_export_subject">Diagnóstico de Muse</string>
 </resources>

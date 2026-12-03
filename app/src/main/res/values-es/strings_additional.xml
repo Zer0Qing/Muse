@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="restore_isolation_title">Restauración pendiente de reintento</string>
+    <string name="restore_isolation_message">La restauración local no terminó. Se conserva la copia de seguridad y las escrituras están bloqueadas en esta sesión. Reinicia la app para volver a intentarlo.</string>
+    <string name="restore_isolation_restart_hint">Reiniciar para reintentar</string>
+    <string name="tool_reminder_status_undelivered">Vencido pero no entregado. Comprueba el permiso de notificaciones o trátalo manualmente.</string>
+    <string name="agent_follow_up_watcher_notify_paused">Alerta en pausa: la programación en segundo plano está desactivada. Actívala para reanudar la entrega.</string>
+</resources>

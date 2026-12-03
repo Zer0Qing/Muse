@@ -3,6 +3,7 @@ package io.zer0.muse.ui.settings
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,8 +21,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.memory.fact.MemoryAuditSource
 import io.zer0.muse.R
+import io.zer0.muse.diagnostic.DiagnosticExporter
 import io.zer0.muse.diagnostics.DiagnosticsSnapshot
 import io.zer0.muse.diagnostics.MainThreadJankTracker
 import io.zer0.muse.ui.common.feedback.MuseToast
@@ -32,6 +37,7 @@ import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.CardGroupScope
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.util.ShareIntentHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,7 +49,7 @@ import java.util.Locale
 /**
  * v2.6.23(S4): 运行诊断子页。
  *
- * 展示 [DiagnosticsSnapshot] 的各分区并支持「复制脱敏 JSON / 导出缓存文件」。
+ * 展示 [DiagnosticsSnapshot] 的各分区，提供 JSON 与诊断 ZIP 的分享入口。
  * 页面本身只读:不注册任务、不清缓存、不改任何配置 —— 诊断工具在排查现场时
  * 不该成为现场的修改者。
  */
@@ -56,6 +62,7 @@ fun SettingsDiagnosticsPage(onBack: () -> Unit) {
     val memoryAudit = koinInject<MemoryAuditSource>()
     var snapshot by remember { mutableStateOf<DiagnosticsSnapshot?>(null) }
     var reload by remember { mutableStateOf(0) }
+    var sharing by remember { mutableStateOf(false) }
     LaunchedEffect(reload) {
         // 28: LaunchedEffect 默认在 Main 派发，采集（读库/审计/文件）留在主线程就是打开卡顿。
         // 页面已有 data == null 的加载态，挪到 IO 不改变可见行为，只去掉卡帧。
@@ -105,7 +112,7 @@ fun SettingsDiagnosticsPage(onBack: () -> Unit) {
                     headlineContent = {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
                         ) {
                             Text(
                                 text = stringResource(R.string.settings_diagnostics_export_hint),
@@ -114,28 +121,43 @@ fun SettingsDiagnosticsPage(onBack: () -> Unit) {
                             )
                             MuseCapsuleButton(
                                 text = stringResource(R.string.settings_diagnostics_copy_json),
+                                enabled = data != null,
                                 onClick = {
-                                    val json = data?.sanitizedJson().orEmpty()
-                                    if (json.isEmpty()) return@MuseCapsuleButton
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    val json = data?.sanitizedJson() ?: return@MuseCapsuleButton
+                                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                        ?: return@MuseCapsuleButton
                                     clipboard.setPrimaryClip(ClipData.newPlainText("MuseDiagnostics", json))
                                     MuseToast.show(context.getString(R.string.settings_diagnostics_copied))
                                 },
                             )
                             MuseCapsuleButton(
                                 text = stringResource(R.string.settings_diagnostics_export_file),
+                                enabled = data != null && !sharing,
                                 onClick = {
                                     val current = data ?: return@MuseCapsuleButton
-                                    scope.launch(Dispatchers.IO) {
-                                        val file = current.exportToCache(context)
-                                        val ok = file.exists() && file.length() > 0L
-                                        val msg = if (ok) {
-                                            context.getString(R.string.settings_diagnostics_exported)
-                                        } else {
-                                            context.getString(R.string.settings_diagnostics_export_failed)
+                                    if (sharing) return@MuseCapsuleButton
+                                    sharing = true
+                                    scope.launch {
+                                        try {
+                                            shareDiagnosticJson(context, current)
+                                        } finally {
+                                            sharing = false
                                         }
-                                        // 2026-11-20(P2-26):Toast 必须在主线程弹,否则偶发不显示
-                                        withContext(Dispatchers.Main) { MuseToast.show(msg) }
+                                    }
+                                },
+                            )
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.diagnostic_export_title),
+                                enabled = !sharing,
+                                onClick = {
+                                    if (sharing) return@MuseCapsuleButton
+                                    sharing = true
+                                    scope.launch {
+                                        try {
+                                            DiagnosticExporter.share(context)
+                                        } finally {
+                                            sharing = false
+                                        }
                                     }
                                 },
                             )
@@ -152,6 +174,22 @@ fun SettingsDiagnosticsPage(onBack: () -> Unit) {
             }
         }
     }
+}
+
+private suspend fun shareDiagnosticJson(context: Context, snapshot: DiagnosticsSnapshot) {
+    val uri = resultOf {
+        val file = snapshot.exportToCache(context) ?: return@resultOf null
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    }.onError { _, _ -> Logger.w("DeviceDiagnostics", "Could not create a diagnostic JSON sharing URI") }.getOrNull()
+    if (uri == null) {
+        MuseToast.show(context.getString(R.string.settings_diagnostics_export_failed))
+        return
+    }
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "application/json"
+        putExtra(Intent.EXTRA_STREAM, uri)
+    }
+    ShareIntentHelper.startChooserSafely(context, intent, context.getString(R.string.settings_diagnostics_export_file))
 }
 
 @Composable

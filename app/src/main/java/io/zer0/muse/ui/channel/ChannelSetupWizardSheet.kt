@@ -57,6 +57,7 @@ import io.zer0.muse.channel.ChannelManager
 import io.zer0.muse.channel.ChannelPlatform
 import io.zer0.muse.channel.ChannelPolicy
 import io.zer0.muse.channel.ChannelRuntimeRegistry
+import io.zer0.muse.channel.channelReplyScope
 import io.zer0.muse.channel.ChannelRuntimeStatus
 import io.zer0.muse.channel.WeClawClient
 import io.zer0.muse.channel.buildCredentials
@@ -226,18 +227,18 @@ internal fun ChannelSetupWizardSheet(
             groupTriggerMode = ChannelConfig.GROUP_TRIGGER_MENTION,
         )
         manager.upsert(cfg)
+        val recorded = manager.channels.value.firstOrNull { it.id == cfg.id } ?: return
         onRestartReceiver(targetPlatform)
-        savedChannel = cfg
+        savedChannel = recorded
         step3StartedAt = System.currentTimeMillis()
         step = 3
         authChecking = true
-        val res = manager.validateStructured(cfg)
+        val res = manager.validateStructured(recorded)
         authOk = res.ok
         authSummary = if (res.ok) res.summary.ifBlank { res.botName } else res.errorDetail
         if (res.ok && res.botName.isNotBlank()) {
-            val withBotName = cfg.copy(botDisplayName = res.botName)
-            manager.upsert(withBotName)
-            savedChannel = withBotName
+            val withBotName = recorded.copy(botDisplayName = res.botName)
+            if (manager.upsertIfRouteCurrent(withBotName)) savedChannel = withBotName
         }
         authChecking = false
     }
@@ -246,6 +247,7 @@ internal fun ChannelSetupWizardSheet(
         val cfg = savedChannel ?: return@remember null
         inbox.firstOrNull {
             it.sourceChannelId == cfg.id &&
+                it.replyRouteId == cfg.replyRouteId &&
                 it.timestamp >= wizardStartedAt &&
                 it.from.isNotBlank()
         }
@@ -345,15 +347,23 @@ internal fun ChannelSetupWizardSheet(
                                 policyMode = ChannelPolicy.MODE_ALLOWLIST,
                                 policyTargets = listOf(inbound.from),
                             )
-                            manager.upsert(updated)
-                            savedChannel = updated
-                            manager.sendManualReply(
-                                channelId = updated.id,
-                                targetId = inbound.from,
-                                text = welcomeText,
-                            )
-                            claimedConfirmed = true
-                            claiming = false
+                            try {
+                                if (manager.upsertIfRouteCurrent(updated)) {
+                                    savedChannel = updated
+                                    val result = manager.sendManualReply(
+                                        channelId = updated.id,
+                                        targetId = inbound.from,
+                                        text = welcomeText,
+                                        expectedReplyRouteId = inbound.replyRouteId,
+                                    )
+                                    claimedConfirmed = result.ok
+                                    if (!result.ok) MuseToast.show(result.detail)
+                                } else {
+                                    MuseToast.show(context.getString(R.string.channel_reply_route_changed))
+                                }
+                            } finally {
+                                claiming = false
+                            }
                         }
                     }
                 },
@@ -694,7 +704,7 @@ private fun WizardDiagnosticsChecks(
             state.firstClaimInbound != null -> {
                 val inbound = state.firstClaimInbound
                 val senderLabel = ChannelContactMetaStore.resolvedName(
-                    channelId = inbound.sourceChannelId,
+                    channelId = channelReplyScope(inbound.sourceChannelId, inbound.replyRouteId),
                     contactId = inbound.from,
                     groupPrefix = stringResource(R.string.channel_contact_group_label),
                 )

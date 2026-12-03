@@ -1,15 +1,17 @@
 package io.zer0.muse.data.agentbot
 
+import io.zer0.muse.tools.ToolDataPrivacy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 
 /**
  * 示范学习（Teach Mode）录制器。
  *
  * 用户开启示范模式后，记录其在手机或对话中演示的关键步骤（点击应用、输入动作或口述步骤），
- * 结束时自动整理成结构化的惯例模板，交由 [AgentRoutineEngine] 持久化为可复用 Routine。
+ * 结束时整理成结构化草稿，供用户核对后保存为技能与惯例。
  */
 class AgentTeachRecorder {
 
@@ -23,6 +25,8 @@ class AgentTeachRecorder {
         val resourceIdHint: String = "",
         val actionKind: String = "",
         val timestamp: Long = System.currentTimeMillis(),
+        val appVersion: TeachAppVersion? = null,
+        val selectorMatchCount: Int? = null,
     )
 
     data class State(
@@ -65,20 +69,26 @@ class AgentTeachRecorder {
         contentDesc: String = "",
         resourceIdHint: String = "",
         actionKind: String = "",
+        appVersion: TeachAppVersion? = null,
+        selectorMatchCount: Int? = null,
     ) {
-        val cleaned = action.trim()
+        val cleaned = ToolDataPrivacy.redactText(action.trim())
         if (cleaned.isBlank()) return
         _state.update { current ->
-            if (!current.recording) return@update current
+            if (!current.recording || current.steps.size >= TeachEventSanitizer.MAX_STEPS ||
+                System.currentTimeMillis() - current.startedAt >= TeachEventSanitizer.MAX_DURATION_MS
+            ) return@update current
             val next = RecordedStep(
                 index = current.steps.size + 1,
                 action = cleaned.take(180),
                 targetApp = targetApp.trim().take(60),
                 targetPackage = targetPackage.trim().take(120),
-                targetText = targetText.trim().take(80),
-                contentDesc = contentDesc.trim().take(80),
+                targetText = ToolDataPrivacy.redactText(targetText.trim()).take(80),
+                contentDesc = ToolDataPrivacy.redactText(contentDesc.trim()).take(80),
                 resourceIdHint = resourceIdHint.trim().take(120),
                 actionKind = actionKind.trim().take(40),
+                appVersion = appVersion,
+                selectorMatchCount = selectorMatchCount,
             )
             current.copy(steps = current.steps + next)
         }
@@ -94,8 +104,7 @@ class AgentTeachRecorder {
 
     /** 结束录制并产出可供惯例引擎直接保存的摘要与目标模板。 */
     fun finish(): FinishedDraft? {
-        val current = _state.value
-        _state.value = State()
+        val current = _state.getAndUpdate { State() }
         if (!current.recording || current.steps.isEmpty()) return null
         val title = current.titleDraft.ifBlank {
             current.steps.firstOrNull()?.action?.take(24).orEmpty().ifBlank { "自动流程" }
@@ -117,6 +126,7 @@ class AgentTeachRecorder {
             title = title,
             goalPrompt = goalPrompt,
             stepsSummary = summary,
+            steps = current.steps,
         )
     }
 
@@ -138,5 +148,6 @@ class AgentTeachRecorder {
         val title: String,
         val goalPrompt: String,
         val stepsSummary: String,
+        val steps: List<RecordedStep> = emptyList(),
     )
 }

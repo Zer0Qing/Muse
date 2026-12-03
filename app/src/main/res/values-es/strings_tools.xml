@@ -68,7 +68,7 @@
 
     <!-- I18N-01 batch2: ToolCallVisuals 摘要/标签 -->
     <string name="tool_summary_add_calendar_event">Añadió un evento de calendario</string>
-    <string name="tool_summary_add_contact">Añadió un contacto</string>
+    <string name="tool_summary_add_contact">Abrió el formulario de nuevo contacto</string>
     <string name="tool_summary_calculator">Calculó</string>
     <string name="tool_summary_calendar_today">Consultó el calendario</string>
     <string name="tool_summary_cancel_reminder">Canceló un recordatorio</string>

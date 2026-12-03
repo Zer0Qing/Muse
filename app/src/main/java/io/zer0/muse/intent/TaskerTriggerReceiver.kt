@@ -66,17 +66,14 @@ class TaskerTriggerReceiver : BroadcastReceiver() {
                 // AUD-20261011-TASKER-ABUSE: 三道防线 —— 开关默认关闭 + 长度上限 + 限频。
                 // 本 Receiver 是 exported 且无 permission 的入口,任意应用都能发;
                 // 不设防即可循环触发计费 LLM(已验证无法间接触发工具执行,故缺口是成本滥用)。
-                val decision = TaskerTriggerGuard.evaluate(
+                val decision = TaskerTriggerGuard.claimFromProcess(
                     enabled = settings?.taskerTriggerEnabledFlow?.first() ?: false,
                     promptLength = prompt.length,
-                    nowMs = System.currentTimeMillis(),
-                    lastAcceptedAtMs = lastAcceptedAt,
                 )
                 if (decision != TaskerTriggerGuard.Decision.ACCEPTED) {
                     Logger.w(TAG, "Tasker 触发被拒绝: $decision")
                     return@launch
                 }
-                lastAcceptedAt = System.currentTimeMillis()
                 runTrigger(context.applicationContext, prompt)
             } catch (e: Exception) {
                 Logger.e(TAG, "Tasker 触发执行失败: ${e.message}", e)
@@ -159,13 +156,8 @@ class TaskerTriggerReceiver : BroadcastReceiver() {
         private const val LLM_TIMEOUT_MS = 120_000L
 
         /**
-         * AUD-20261011-TASKER-ABUSE: 上次放行时刻(进程内限频基准)。
-         *
-         * Receiver 每次 onReceive 都可能是新实例(manifest 静态注册),
-         * 因此限频状态放在 companion;进程重启后重置属可接受口径
-         * (配合默认关闭的持久化开关,不构成绕过)。
+         * 进程重启后限频状态重置属可接受口径（配合默认关闭的持久化开关）。
+         * 进程内的限频时间戳与占用已统一由 [TaskerTriggerGuard] 原子持有。
          */
-        @Volatile
-        private var lastAcceptedAt: Long? = null
     }
 }

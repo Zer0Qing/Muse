@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="restore_isolation_title">Восстановление требует повтора</string>
+    <string name="restore_isolation_message">Локальное восстановление не завершено. Защитная копия сохранена, запись в этом сеансе заблокирована. Перезапустите приложение, чтобы повторить попытку.</string>
+    <string name="restore_isolation_restart_hint">Перезапустить и повторить</string>
+    <string name="tool_reminder_status_undelivered">Срок истёк, но уведомление не доставлено. Проверьте разрешение на уведомления или обработайте вручную.</string>
+    <string name="agent_follow_up_watcher_notify_paused">Уведомление приостановлено: фоновая планировка отключена. Включите её для возобновления доставки.</string>
+</resources>

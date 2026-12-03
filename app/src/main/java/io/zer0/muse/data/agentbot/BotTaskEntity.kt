@@ -54,6 +54,7 @@ data class BotTaskEntity(
     @ColumnInfo(defaultValue = "0") val priority: Int = 0,
     @ColumnInfo(defaultValue = "0") val createdAt: Long = 0L,
     @ColumnInfo(defaultValue = "0") val updatedAt: Long = 0L,
+    @ColumnInfo(name = "scoped_skill_space_id", defaultValue = "''") val scopedSkillSpaceId: String = "",
 )
 
 /**

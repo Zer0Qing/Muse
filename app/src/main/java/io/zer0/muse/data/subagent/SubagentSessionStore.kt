@@ -11,6 +11,7 @@ import io.zer0.muse.util.TokenEstimator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 
 /**
  * v1.0.53: 子 agent 会话历史 JSONL 持久化。
@@ -44,7 +45,11 @@ class SubagentSessionStore(
      * 追加一批消息到 thread 的会话文件(增量写)。
      * 文件不存在时自动创建。
      */
-    suspend fun append(threadId: String, messages: List<UIMessage>): io.zer0.common.Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun append(
+        threadId: String,
+        messages: List<UIMessage>,
+        sync: Boolean = false,
+    ): io.zer0.common.Result<Unit> = withContext(Dispatchers.IO) {
         resultOf {
             if (messages.isEmpty()) return@resultOf
             val file = pathOf(threadId)
@@ -55,7 +60,10 @@ class SubagentSessionStore(
                     append(persistenceCipher.encrypt(plain)).append('\n')
                 }
             }
-            file.appendText(encoded)
+            FileOutputStream(file, true).use { output ->
+                output.write(encoded.toByteArray(Charsets.UTF_8))
+                if (sync) output.fd.sync()
+            }
         }
     }
 

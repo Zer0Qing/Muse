@@ -19,6 +19,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 
+internal class CoverImageProviderUnavailableException : IllegalStateException("Image generation model is not configured")
+
 /**
  * v1.0.53: AI 封面生成服务(封面工作流的生图链路)。
  *
@@ -134,7 +136,7 @@ class CoverGenerator(
 
                 // 2. 生图
                 val service = imageService
-                    ?: error("未配置绘图模型")
+                    ?: throw CoverImageProviderUnavailableException()
                 val urls = service.generate(
                     prompt = coverPrompt,
                     params = ImageGenParams(

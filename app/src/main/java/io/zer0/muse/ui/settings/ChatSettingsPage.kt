@@ -18,12 +18,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.assistant.SpeechGuideStore
+import io.zer0.muse.data.assistant.SpeechGuideStyle
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.tools.SessionPermissionMode
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.MuseChip
@@ -95,6 +99,28 @@ fun ChatSettingsPage(
         .collectAsStateWithLifecycle(initialValue = SessionPermissionMode.ASK)
 
     SettingsSubPageScaffold(title = stringResource(R.string.settings_chat_title), onBack = onBack) {
+        item(key = "chat_speech_guide") {
+            val context = LocalContext.current
+            val guide = remember(context) { SpeechGuideStore.of(context) }
+            val style by guide.snapshot.collectAsStateWithLifecycle()
+            CardGroup {
+                switchItem(
+                    key = "speech_guide_enabled",
+                    title = stringResource(R.string.speech_guide_section),
+                    subtitle = stringResource(R.string.global_speech_guide_hint),
+                    checked = style == SpeechGuideStyle.CONVERSATIONAL,
+                    onCheckedChange = { enabled ->
+                        scope.launch {
+                            guide.set(if (enabled) SpeechGuideStyle.CONVERSATIONAL else SpeechGuideStyle.OFF)
+                                .onError { _, _ ->
+                                    MuseToast.show(context.getString(R.string.output_setting_save_failed), 2500)
+                                }
+                        }
+                    },
+                )
+            }
+        }
+
         // ── 0. 工具调用批准（摘要跳转至工具设置页，避免两页重复配置同一策略）──
         item(key = "chat_tool_approval") {
             val (modeLabelRes, modeDescRes) = when (permissionMode) {

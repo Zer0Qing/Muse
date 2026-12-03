@@ -239,8 +239,8 @@ class TerminalExecCommandBoundaryTest {
             workspaceDir,
             File(tempFolder.root, "tool_outputs"),
         )
-        assertTrue("应返回拦截说明:$output", output.contains("安全边界"))
-        assertTrue("应带上可解释的原因:$output", output.contains("私有数据"))
+        assertTrue("应返回拦截说明:$output", output.content.contains("安全边界"))
+        assertTrue("应带上可解释的原因:$output", output.content.contains("私有数据"))
     }
 
     @Test
@@ -251,7 +251,7 @@ class TerminalExecCommandBoundaryTest {
                 workspaceDir,
                 File(tempFolder.root, "tool_outputs"),
             )
-            assertFalse("$command 不该被工具自己的边界拦下:$output", output.contains("安全边界"))
+            assertFalse("$command 不该被工具自己的边界拦下:$output", output.content.contains("安全边界"))
         }
     }
 

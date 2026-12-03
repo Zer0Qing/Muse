@@ -42,7 +42,12 @@
     <string name="settings_unsaved_discard">Desechar</string>
     <string name="settings_provider_new">Nuevo proveedor</string>
     <!-- v2.4: standalone connection test result messages (short, distinct from fetchModels error grading) -->
-    <string name="settings_provider_test_success_count">Conexión correcta · %1$d modelos</string>
+    <string name="settings_provider_probe_alternative">Dirección disponible %1$s (%2$s)</string>
+    <string name="settings_provider_probe_save_alternative">Guardar esta configuración</string>
+    <string name="settings_provider_probe_quota">Consulta el saldo o la cuota de tu cuenta con el proveedor.</string>
+    <string name="settings_provider_probe_model">Este modelo no respondió a la prueba de texto. Prueba otro modelo de chat.</string>
+    <string name="settings_provider_probe_failed">No se pudo comprobar la conexión. Revisa la configuración y vuelve a intentarlo.</string>
+    <string name="settings_provider_test_success_count">Se encontraron %1$d modelos. Falta comprobar el chat.</string>
     <string name="settings_provider_test_error_auth">Clave API no válida</string>
     <string name="settings_provider_test_error_404">URL no compatible</string>
     <string name="settings_provider_test_error_timeout">Se agotó el tiempo de conexión</string>
@@ -151,6 +156,17 @@
     <string name="settings_backup_plaintext_export_title">¿Exportar una copia sin cifrar?</string>
     <string name="settings_backup_plaintext_export_message">Este archivo de copia local no está cifrado y cualquiera que lo tenga podrá leerlo. El archivo solo se crea si continúas.</string>
     <string name="settings_backup_plaintext_export_action">Exportar sin cifrar</string>
+    <string name="settings_backup_preview_check">Comprobar copia</string>
+    <string name="settings_backup_preview_reading">Leyendo la copia de seguridad…</string>
+    <string name="settings_backup_preview_title">Vista previa de restauración</string>
+    <string name="settings_backup_preview_date">Copia del %1$s</string>
+    <string name="settings_backup_preview_has_settings">Incluye los ajustes de la aplicación</string>
+    <string name="settings_backup_preview_snapshot_chats">Conversaciones y datos de la aplicación</string>
+    <string name="settings_backup_preview_snapshot_summaries">Resúmenes de conversaciones</string>
+    <string name="settings_backup_preview_snapshot_facts">Entradas de memoria</string>
+    <string name="settings_backup_preview_declared">Las cantidades proceden de la copia de seguridad.</string>
+    <string name="settings_backup_preview_legacy">Esta copia antigua solo se puede restaurar sobrescribiendo los datos.</string>
+    <string name="settings_backup_preview_password_error">Comprueba la contraseña de la copia y vuelve a intentarlo.</string>
     <string name="settings_backup_import">Importar copia de seguridad</string>
     <string name="settings_backup_export_success">Exportación exitosa: %1$d sesiones / %2$d mensajes</string>
     <string name="settings_backup_export_failed">Error al exportar: %1$s</string>
@@ -394,9 +410,8 @@
     <string name="settings_provider_clear_keys">Borrar todo</string>
     <string name="settings_provider_keys_count">%1$d claves configuradas</string>
     <string name="settings_provider_remove_key">Eliminar esta clave</string>
-    <string name="settings_provider_test_connection_endpoint">Probar y detectar</string>
-    <string name="settings_provider_test_connection_endpoint_sub">Prueba cada protocolo y guarda el que funcione</string>
-    <string name="settings_provider_test_success_chat_ok">Conexión correcta · %1$s respondió</string>
+    <string name="settings_provider_test_connection_endpoint">Comprobar conexión</string>
+    <string name="settings_provider_test_success_chat_ok">%1$s respondió</string>
     <string name="settings_rag_config_read_failed">No se pudo leer la configuración</string>
     <string name="settings_provider_clear_models">Borrar todo</string>
     <string name="settings_mcp_add_action">Añadir servidor</string>

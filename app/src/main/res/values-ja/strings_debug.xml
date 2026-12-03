@@ -50,7 +50,7 @@
     <string name="debug_export_failed_no_crash_logs">エクスポートに失敗しました: クラッシュ ログはありません</string>
     <string name="debug_share_crash_zip_chooser">クラッシュログのZIPを共有する</string>
     <string name="debug_share_failed_no_uri">共有に失敗しました: ファイル URI を取得できません</string>
-    <string name="debug_share_crash_log_chooser">クラッシュログを共有する</string>
+    <string name="debug_share_crash_log_chooser">クラッシュの概要を共有</string>
 
     <!-- Local analytics panel (AnalyticsSheet) -->
     <string name="debug_analytics_title">ローカル分析</string>

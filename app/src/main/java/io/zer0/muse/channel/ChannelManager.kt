@@ -2,6 +2,7 @@ package io.zer0.muse.channel
 
 import android.content.Context
 import io.zer0.common.Logger
+import io.zer0.muse.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -10,6 +11,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 /**
  * v1.0.92: 渠道管理器 — 配置 CRUD + 发送分发。
@@ -19,6 +21,7 @@ import java.io.File
  */
 class ChannelManager(context: Context) {
 
+    private val appContext = context.applicationContext
     private val store = ChannelStore(File(context.filesDir, "channel_configs.json"))
     private val mutex = Mutex()
 
@@ -50,22 +53,33 @@ class ChannelManager(context: Context) {
 
     /** 新增/更新配置并持久化。 */
     suspend fun upsert(config: ChannelConfig) {
-        mutex.withLock {
-            val updated = _channels.value.filterNot { it.id == config.id } + config
-            store.save(updated)
-            _channels.value = updated
-        }
+        writeConfig(config, expectedRouteId = null)
+    }
+
+    internal suspend fun upsertIfRouteCurrent(config: ChannelConfig): Boolean =
+        writeConfig(config, expectedRouteId = config.replyRouteId)
+
+    private suspend fun writeConfig(config: ChannelConfig, expectedRouteId: String?): Boolean = mutex.withLock {
+        val previous = _channels.value.firstOrNull { it.id == config.id }
+        if (expectedRouteId != null && previous?.replyRouteId != expectedRouteId) return@withLock false
+        val recorded = config.withReplyRouteFrom(previous)
+        val updated = _channels.value.filterNot { it.id == config.id } + recorded
+        store.save(updated)
+        _channels.value = updated
+        true
     }
 
     /** 删除配置并清理运行时状态与联系人元数据。 */
     suspend fun remove(id: String) {
-        mutex.withLock {
+        val removedScope = mutex.withLock {
+            val scope = _channels.value.firstOrNull { it.id == id }?.replyScope
             val updated = _channels.value.filterNot { it.id == id }
             store.save(updated)
             _channels.value = updated
+            scope
         }
         ChannelRuntimeRegistry.remove(id)
-        ChannelContactMetaStore.removeForChannel(id)
+        ChannelContactMetaStore.removeForChannel(removedScope ?: id)
     }
 
     /**
@@ -90,6 +104,8 @@ class ChannelManager(context: Context) {
         val config = _channels.value.firstOrNull { it.id == channelId }
         val sender = config?.let { senders[it.platform] }
         val result = when {
+            options.expectedReplyRouteId != null && !config.acceptsReplyRoute(options.expectedReplyRouteId, options.automaticReply) ->
+                ChannelSendResult(false, appContext.getString(R.string.channel_reply_route_changed), replyRouteChanged = true)
             config == null -> ChannelSendResult(false, "渠道不存在: $channelId")
             !config.enabled -> ChannelSendResult(false, "渠道已停用: ${config.name.ifBlank { channelId }}")
             text.isBlank() -> ChannelSendResult(false, "发送内容为空")
@@ -110,24 +126,78 @@ class ChannelManager(context: Context) {
             ).fold(
                 onSuccess = { ChannelSendResult(true, "已发送到 ${config.name.ifBlank { config.platform.name }}") },
                 onFailure = { error ->
+                    if (error is kotlinx.coroutines.CancellationException) throw error
                     Logger.w(TAG, "渠道发送失败: ${error.message}")
-                    ChannelSendResult(false, error.message ?: "发送失败")
+                    ChannelSendResult(
+                        false,
+                        error.message ?: "发送失败",
+                        deliveryUncertain = error.isUncertainChannelDelivery(),
+                    )
                 },
             )
         }
         return result
     }
 
+    internal suspend fun sendWorkflowFile(
+        channelId: String,
+        routeId: String,
+        file: ChannelOutgoingFile,
+        canSend: suspend () -> Boolean,
+    ): ChannelSendResult {
+        val config = _channels.value.firstOrNull { it.id == channelId }
+        suspend fun current(): Boolean {
+            val live = _channels.value.firstOrNull { it.id == channelId }
+            return live != null && live.platform == config?.platform && live.acceptsReplyRoute(routeId, automatic = true) &&
+                ChannelPolicy.allows(live, file.target) && canSend()
+        }
+        val routeError = appContext.getString(R.string.channel_reply_route_changed)
+        if (config == null || !current()) return ChannelSendResult(false, routeError, replyRouteChanged = true)
+        val sender = senders[config.platform]
+        val result = when (sender) {
+            is FeishuChannelSender -> if (isFeishuWorkflowOpenId(file.target)) {
+                sender.sendWorkflowFile(config, file, ::current)
+            } else {
+                Result.failure(IllegalArgumentException("Feishu workflow files require a personal Open ID"))
+            }
+            is WeClawChannelSender -> WeClawClient.sendWorkflowFile(config, file, ::current)
+            else -> Result.failure(IllegalArgumentException("Channel does not support workflow files"))
+        }
+        return result.fold(
+            onSuccess = { ChannelSendResult(true, "") },
+            onFailure = { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                Logger.w(TAG, "Workflow file send failed: ${error.javaClass.simpleName}")
+                val routeChanged = error is ChannelWorkflowFileRouteChanged
+                ChannelSendResult(
+                    false,
+                    if (routeChanged) routeError else appContext.getString(R.string.channel_workflow_file_send_failed),
+                    replyRouteChanged = routeChanged,
+                    deliveryUncertain = error.isUncertainChannelDelivery(),
+                )
+            },
+        )
+    }
+
     /**
      * 人工接管回发（文本或本地图片）：走同一出站策略与发送管线，成功后同步记入会话台账与防回声账本。
      */
-    suspend fun sendManualReply(channelId: String, targetId: String, text: String, localImagePath: String = ""): ChannelSendResult {
+    suspend fun sendManualReply(
+        channelId: String,
+        targetId: String,
+        text: String,
+        localImagePath: String = "",
+        expectedReplyRouteId: String? = null,
+    ): ChannelSendResult {
         val cleanedText = text.trim()
         if (cleanedText.isBlank() && localImagePath.isBlank()) {
             return ChannelSendResult(false, "发送内容为空")
         }
         val config = _channels.value.firstOrNull { it.id == channelId }
             ?: return ChannelSendResult(false, "渠道不存在: $channelId")
+        if (expectedReplyRouteId != null && !config.acceptsReplyRoute(expectedReplyRouteId, automatic = false)) {
+            return ChannelSendResult(false, appContext.getString(R.string.channel_reply_route_changed), replyRouteChanged = true)
+        }
         val target = targetId.trim().ifBlank { config.targetId.trim() }
         if (target.isBlank() && !config.platform.capabilities.requiresRecentInbound) {
             return ChannelSendResult(false, "未指定发送目标")
@@ -141,9 +211,13 @@ class ChannelManager(context: Context) {
             if (!mediaResult.ok) return mediaResult
         }
         if (cleanedText.isNotBlank()) {
-            val textResult = sendText(channelId, cleanedText, targetOverride = target.ifBlank { null })
+            val textResult = sendTextWithOptions(
+                channelId,
+                cleanedText,
+                ChannelSendOptions(targetOverride = target.ifBlank { null }, expectedReplyRouteId = config.replyRouteId),
+            )
             if (!textResult.ok) return textResult
-            ChannelRelayLedger.recordSent(channelId, cleanedText, System.currentTimeMillis())
+            ChannelRelayLedger.recordSent(config.replyScope, cleanedText, System.currentTimeMillis())
         }
 
         val compactBase64 = if (localImagePath.isNotBlank()) {
@@ -157,7 +231,7 @@ class ChannelManager(context: Context) {
         }
         if (target.isNotBlank()) {
             ChannelConversationStore.appendTurn(
-                channelId = channelId,
+                channelId = config.replyScope,
                 from = target,
                 turn = ChannelConversationStore.Turn(
                     role = "assistant",
@@ -266,4 +340,59 @@ internal data class ChannelSendOptions(
     val contextTokenOverride: String? = null,
     val sourceEventIdOverride: String? = null,
     val sourceEventSequenceOverride: Int? = null,
+    val expectedReplyRouteId: String? = null,
+    val automaticReply: Boolean = false,
 )
+
+internal fun ChannelConfig.withReplyRouteFrom(previous: ChannelConfig?): ChannelConfig {
+    val routeId = if (previous != null && previous.platform == platform && previous.credentials == credentials) {
+        previous.replyRouteId
+    } else {
+        UUID.randomUUID().toString()
+    }
+    return copy(replyRouteId = routeId)
+}
+
+internal fun ChannelConfig?.acceptsReplyRoute(routeId: String, automatic: Boolean): Boolean =
+    this != null && enabled && (!automatic || autoReply) && replyRouteId == routeId
+
+internal class ChannelTokenRequestFailed(cause: Throwable) : IllegalStateException(cause.message, cause)
+
+internal data class ChannelOutgoingFile(
+    val target: String,
+    val name: String,
+    val bytes: ByteArray,
+    val dispatchId: String,
+    val replyContextToken: String?,
+)
+
+internal class ChannelWorkflowFileRouteChanged : IllegalStateException("Workflow file route no longer authorized")
+
+internal class ChannelWorkflowFilePreparationFailed(cause: Throwable) : IllegalStateException("Workflow file upload failed", cause)
+
+internal inline fun <T> workflowFilePreparation(action: () -> T): T = try {
+    action()
+} catch (error: Exception) {
+    if (error is kotlinx.coroutines.CancellationException || error is ChannelWorkflowFileRouteChanged) throw error
+    throw ChannelWorkflowFilePreparationFailed(error)
+}
+
+internal class ChannelDeliveryUnconfirmed(cause: Throwable? = null) :
+    IllegalStateException("Channel did not return a readable delivery receipt", cause)
+
+internal fun channelDeliveryObject(body: String): kotlinx.serialization.json.JsonObject =
+    runCatching { io.zer0.common.AppJson.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject }
+        .getOrElse { throw ChannelDeliveryUnconfirmed(it) } ?: throw ChannelDeliveryUnconfirmed()
+
+internal fun Throwable.isUncertainChannelDelivery(): Boolean {
+    val chain = generateSequence(this) { it.cause }.take(8).toList()
+    if (chain.any { it is ChannelTokenRequestFailed || it is ChannelWorkflowFilePreparationFailed }) return false
+    if (chain.any { it is java.net.ConnectException || it is java.net.UnknownHostException ||
+            it is javax.net.ssl.SSLHandshakeException
+        }
+    ) return false
+    return chain.any {
+        val status = it.message?.takeIf { message -> message.startsWith("HTTP ") }?.drop(5)?.take(3)?.toIntOrNull()
+        it is java.io.IOException || it is ChannelDeliveryUnconfirmed || status == 408 || (status != null && status in 500..599)
+    }
+}

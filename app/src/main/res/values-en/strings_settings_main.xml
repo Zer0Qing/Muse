@@ -42,7 +42,12 @@
     <string name="settings_unsaved_discard">Discard</string>
     <string name="settings_provider_new">New Provider</string>
     <!-- v2.4: standalone connection test result messages (short, distinct from fetchModels error grading) -->
-    <string name="settings_provider_test_success_count">Connection OK · %1$d models</string>
+    <string name="settings_provider_probe_alternative">Working address %1$s (%2$s)</string>
+    <string name="settings_provider_probe_save_alternative">Save this setup</string>
+    <string name="settings_provider_probe_quota">Check your account balance or quota with the provider.</string>
+    <string name="settings_provider_probe_model">This model couldn’t answer a text check. Try another chat model.</string>
+    <string name="settings_provider_probe_failed">Connection check failed. Review the setup and try again.</string>
+    <string name="settings_provider_test_success_count">Listed %1$d models. Chat is unverified.</string>
     <string name="settings_provider_test_error_auth">API Key invalid</string>
     <string name="settings_provider_test_error_404">URL not supported</string>
     <string name="settings_provider_test_error_timeout">Connection timed out</string>
@@ -151,6 +156,17 @@
     <string name="settings_backup_plaintext_export_title">Export an unencrypted backup?</string>
     <string name="settings_backup_plaintext_export_message">This local backup file is unencrypted, and anyone with the file can read it. The file is created only after you continue.</string>
     <string name="settings_backup_plaintext_export_action">Export unencrypted</string>
+    <string name="settings_backup_preview_check">Check backup</string>
+    <string name="settings_backup_preview_reading">Reading backup…</string>
+    <string name="settings_backup_preview_title">Restore preview</string>
+    <string name="settings_backup_preview_date">Backed up on %1$s</string>
+    <string name="settings_backup_preview_has_settings">Includes app settings</string>
+    <string name="settings_backup_preview_snapshot_chats">Conversations and app data</string>
+    <string name="settings_backup_preview_snapshot_summaries">Conversation summaries</string>
+    <string name="settings_backup_preview_snapshot_facts">Memory entries</string>
+    <string name="settings_backup_preview_declared">Counts come from the backup.</string>
+    <string name="settings_backup_preview_legacy">This older backup supports overwrite restore only.</string>
+    <string name="settings_backup_preview_password_error">Check the password for this backup and try again.</string>
     <string name="settings_backup_import">Import Backup</string>
     <string name="settings_backup_export_success">Export succeeded: %1$d sessions / %2$d messages</string>
     <string name="settings_backup_export_failed">Export failed: %1$s</string>
@@ -419,9 +435,8 @@
     <string name="settings_provider_clear_keys">Clear all</string>
     <string name="settings_provider_keys_count">%1$d keys configured</string>
     <string name="settings_provider_remove_key">Delete this key</string>
-    <string name="settings_provider_test_connection_endpoint">Test and auto-detect</string>
-    <string name="settings_provider_test_connection_endpoint_sub">Tries each protocol and saves the one that works</string>
-    <string name="settings_provider_test_success_chat_ok">Connected · %1$s answered</string>
+    <string name="settings_provider_test_connection_endpoint">Check connection</string>
+    <string name="settings_provider_test_success_chat_ok">%1$s responded</string>
 
     <!-- 补齐 strict=en 门禁缺口 -->
     <string name="settings_backup_export_session">Export a single conversation</string>

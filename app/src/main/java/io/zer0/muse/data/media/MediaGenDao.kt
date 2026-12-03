@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 @Suppress("TooManyFunctions")
 interface MediaGenDao {
-    @Query("SELECT * FROM media_gen_tasks ORDER BY createdAt DESC LIMIT 100")
+    @Query("SELECT * FROM media_gen_tasks WHERE status != 'DISMISSED' ORDER BY createdAt DESC LIMIT 100")
     fun observeAllTasks(): Flow<List<MediaGenTaskEntity>>
 
     @Query("SELECT * FROM media_gen_tasks WHERE status IN ('QUEUED', 'RUNNING') ORDER BY createdAt DESC")
@@ -40,6 +40,14 @@ interface MediaGenDao {
     @Query("SELECT * FROM media_gen_tasks WHERE id = :id")
     suspend fun getTaskById(id: String): MediaGenTaskEntity?
 
+    @Transaction
+    @Query("SELECT * FROM media_gen_tasks WHERE id = :id")
+    fun observeTaskWithAssets(id: String): Flow<MediaTaskWithAssets?>
+
+    @Transaction
+    @Query("SELECT * FROM media_gen_tasks WHERE id = :id")
+    suspend fun getTaskWithAssets(id: String): MediaTaskWithAssets?
+
     @Query("SELECT * FROM media_gen_assets WHERE id = :id")
     suspend fun getAssetById(id: String): MediaGenAssetEntity?
 
@@ -54,6 +62,9 @@ interface MediaGenDao {
 
     @Query("UPDATE media_gen_tasks SET paramsJson = :paramsJson, updatedAt = :updatedAt WHERE id = :id AND status = 'RUNNING'")
     suspend fun updateRunningTaskParams(id: String, paramsJson: String, updatedAt: Long): Int
+
+    @Query("UPDATE media_gen_tasks SET paramsJson = :paramsJson, updatedAt = :updatedAt WHERE id = :id AND kind = 'VIDEO' AND status IN ('RUNNING', 'CANCELLED')")
+    suspend fun checkpointVideoTask(id: String, paramsJson: String, updatedAt: Long): Int
 
     @Query("UPDATE media_gen_tasks SET status = :status, errorMessage = :errorMessage, updatedAt = :updatedAt WHERE id = :id AND status = 'RUNNING'")
     suspend fun finishRunningTask(id: String, status: String, errorMessage: String?, updatedAt: Long): Int

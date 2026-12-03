@@ -1,5 +1,7 @@
 package io.zer0.muse.workspace
 
+import io.zer0.common.Hashing
+
 import kotlinx.serialization.Serializable
 
 /**
@@ -32,6 +34,10 @@ enum class MountCapability {
     WRITE,
 }
 
+internal fun WorkspaceMount.artifactMoveIdentity(): String = Hashing.sha256Hex(
+    listOf(id, provider.name, rootPath.orEmpty(), treeUri.orEmpty(), createdAt.toString()).joinToString("\u0000"),
+)
+
 /**
  * 一块被授权给 AI 使用的目录。
  *
@@ -59,6 +65,8 @@ data class WorkspaceMount(
     val system: Boolean = false,
     val createdAt: Long = 0L,
     val lastUsedAt: Long = 0L,
+    /** 由本挂载获取的系统授权位。旧版本目录的授权由工作区统一管理。 */
+    val ownedGrantModes: Int? = null,
 ) {
     /** 是否允许列出目录。 */
     val canList: Boolean get() = MountCapability.LIST in capabilities

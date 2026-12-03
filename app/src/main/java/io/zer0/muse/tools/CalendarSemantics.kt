@@ -1,9 +1,16 @@
 package io.zer0.muse.tools
 
 import android.provider.CalendarContract
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 import java.util.TimeZone
 
 /**
@@ -17,6 +24,125 @@ import java.util.TimeZone
  *     静默写进"第一个"等于把内容放进了错误的日程表 —— 这比报错难查得多。
  */
 object CalendarSemantics {
+    internal const val MAX_DAYS_AHEAD = 365
+    internal const val MAX_INSTANCES = 200
+    private const val HOUR_MS = 3_600_000L
+    private const val DAY_MS = 24 * HOUR_MS
+    private val isoDate = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
+    private val legacyDuration = Regex("P[0-9]+S")
+    private val weekDuration = Regex("P([0-9]+)W")
+    private val legacyFormats = listOf("uuuu-MM-dd HH:mm:ss", "uuuu-MM-dd HH:mm", "uuuu/MM/dd HH:mm")
+        .map { DateTimeFormatter.ofPattern(it).withResolverStyle(ResolverStyle.STRICT) }
+
+    internal data class EventTime(val epochMillis: Long, val date: LocalDate, val time: LocalTime) {
+        fun exclusiveDate(): LocalDate = if (time == LocalTime.MIDNIGHT) date else date.plusDays(1)
+
+        fun isAfterOnCalendar(other: EventTime): Boolean =
+            date > other.date || date == other.date && time > other.time
+    }
+
+    internal data class EventWindow(
+        val start: Long,
+        val end: Long,
+        val allDay: Boolean,
+    ) {
+        fun recurringDuration(): String? {
+            val millis = end - start
+            return when {
+                allDay -> "P${millis / DAY_MS}D"
+                millis % 1_000 == 0L -> "PT${millis / 1_000}S"
+                else -> null
+            }
+        }
+    }
+
+    internal data class ReadWindow(val date: LocalDate, val daysAhead: Int, val zone: ZoneId) {
+        private val endDate = date.plusDays(daysAhead.toLong() + 1)
+        private val localStart = date.atStartOfDay(zone).toInstant().toEpochMilli()
+        private val localEnd = endDate.atStartOfDay(zone).toInstant().toEpochMilli()
+        private val utcStart = utcMidnight(date)
+        private val utcEnd = utcMidnight(endDate)
+        val queryStart: Long get() = minOf(localStart, utcStart)
+        val queryEnd: Long get() = maxOf(localEnd, utcEnd)
+
+        fun includes(start: Long, end: Long, allDay: Boolean): Boolean {
+            val low = if (allDay) utcStart else localStart
+            val high = if (allDay) utcEnd else localEnd
+            return if (end <= start) start in low until high else start < high && end > low
+        }
+    }
+
+    internal fun date(raw: String): LocalDate? = raw.trim().takeIf(isoDate::matches)
+        ?.let { runCatching { LocalDate.parse(it) }.getOrNull()?.takeIf { date -> date.year > 0 } }
+
+    internal fun parseTime(raw: String, zone: ZoneId, allowDateOnly: Boolean = false): EventTime? {
+        val text = raw.trim().takeIf { it.length in 1..64 } ?: return null
+        if (allowDateOnly) {
+            date(text)?.let { return EventTime(utcMidnight(it), it, LocalTime.MIDNIGHT) }
+        }
+        runCatching { OffsetDateTime.parse(text) }.getOrNull()?.takeIf { it.year in 1..9999 }?.let {
+            return EventTime(it.toInstant().toEpochMilli(), it.toLocalDate(), it.toLocalTime())
+        }
+        val local = sequenceOf(DateTimeFormatter.ISO_LOCAL_DATE_TIME).plus(legacyFormats)
+            .firstNotNullOfOrNull { runCatching { LocalDateTime.parse(text, it) }.getOrNull()?.takeIf { local -> local.year in 1..9999 } }
+            ?: return null
+        val offset = zone.rules.getValidOffsets(local).singleOrNull() ?: return null
+        return EventTime(local.toInstant(offset).toEpochMilli(), local.toLocalDate(), local.toLocalTime())
+    }
+
+    internal fun utcMidnight(date: LocalDate): Long = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+
+    internal fun createWindow(start: EventTime, end: EventTime?, allDay: Boolean): EventWindow? =
+        if (allDay) {
+            if (end != null && !end.isAfterOnCalendar(start)) null
+            else allDayWindow(start.date, end?.exclusiveDate() ?: start.date.plusDays(1))
+        } else {
+            eventWindow(start.epochMillis, end?.epochMillis ?: (start.epochMillis + HOUR_MS), allDay = false)
+        }
+
+    internal fun changeWindow(
+        original: EventWindow,
+        start: EventTime?,
+        end: EventTime?,
+        allDay: Boolean,
+        zone: ZoneId,
+    ): EventWindow? {
+        val originalZone = if (original.allDay) ZoneOffset.UTC else zone
+        val originalStart = Instant.ofEpochMilli(original.start).atZone(originalZone)
+        val originalEnd = Instant.ofEpochMilli(original.end).atZone(originalZone)
+        if (allDay) {
+            if (start != null && end != null && !end.isAfterOnCalendar(start)) return null
+            val newStart = start?.date ?: originalStart.toLocalDate()
+            val exclusiveDate = if (originalEnd.toLocalTime() == LocalTime.MIDNIGHT) {
+                originalEnd.toLocalDate()
+            } else {
+                originalEnd.toLocalDate().plusDays(1)
+            }
+            val dayCount = (exclusiveDate.toEpochDay() - originalStart.toLocalDate().toEpochDay()).coerceAtLeast(1)
+            val newEnd = end?.exclusiveDate() ?: newStart.plusDays(dayCount)
+            return allDayWindow(newStart, newEnd)
+        }
+        val oldStart = if (original.allDay) originalStart.toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli() else original.start
+        val oldEnd = if (original.allDay) originalEnd.toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli() else original.end
+        val newStart = start?.epochMillis ?: oldStart
+        val newEnd = end?.epochMillis ?: (newStart + (oldEnd - oldStart))
+        return eventWindow(newStart, newEnd, allDay = false)
+    }
+
+    internal fun eventWindow(start: Long, end: Long, allDay: Boolean): EventWindow? =
+        EventWindow(start, end, allDay).takeIf { end > start }
+
+    private fun allDayWindow(start: LocalDate, end: LocalDate): EventWindow? =
+        eventWindow(utcMidnight(start), utcMidnight(end), allDay = true)
+
+    internal fun durationMillis(raw: String?): Long? {
+        val value = raw?.takeIf { it.length in 1..32 } ?: return null
+        val normalized = if (legacyDuration.matches(value)) "PT${value.drop(1)}" else value
+        return runCatching {
+            val weeks = weekDuration.matchEntire(normalized)?.groupValues?.get(1)?.toLong()
+            if (weeks != null) Duration.ofDays(Math.multiplyExact(weeks, 7)).toMillis() else Duration.parse(normalized).toMillis()
+        }.getOrNull()?.takeIf { it > 0 }
+    }
 
     /** 实例查询列。带 EVENT_ID 是为了后续能按对象更新/删除。 */
     val INSTANCE_PROJECTION: Array<String> = arrayOf(

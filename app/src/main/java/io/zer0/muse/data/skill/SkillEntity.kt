@@ -45,4 +45,9 @@ data class SkillEntity(
     @ColumnInfo(defaultValue = "custom") val category: String = "custom",
     @ColumnInfo(defaultValue = "0") val createdAt: Long = System.currentTimeMillis(),
     @ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(name = "teach_profile", defaultValue = "''") val teachProfileJson: String = "",
+    @ColumnInfo(name = "owner_assistant_id", defaultValue = "''") val ownerAssistantId: String = "",
+    @ColumnInfo(name = "owner_space_id", defaultValue = "''") val ownerSpaceId: String = "",
+    @ColumnInfo(name = "source_session_id", defaultValue = "''") val sourceSessionId: String = "",
+    @ColumnInfo(name = "source_message_id", defaultValue = "''") val sourceMessageId: String = "",
 )

@@ -68,7 +68,7 @@
 
     <!-- I18N-01 batch2: ToolCallVisuals 摘要/标签 -->
     <string name="tool_summary_add_calendar_event">カレンダーに予定を追加しました</string>
-    <string name="tool_summary_add_contact">連絡先を追加しました</string>
+    <string name="tool_summary_add_contact">新規連絡先の入力画面を開きました</string>
     <string name="tool_summary_calculator">計算しました</string>
     <string name="tool_summary_calendar_today">カレンダーを確認しました</string>
     <string name="tool_summary_cancel_reminder">リマインダーをキャンセルしました</string>

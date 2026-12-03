@@ -50,7 +50,7 @@
     <string name="debug_export_failed_no_crash_logs">Falha na exportação: não há registros de falhas</string>
     <string name="debug_share_crash_zip_chooser">Compartilhar ZIP do registro de falhas</string>
     <string name="debug_share_failed_no_uri">Falha no compartilhamento: não é possível obter o URI do arquivo</string>
-    <string name="debug_share_crash_log_chooser">Compartilhar registro de falhas</string>
+    <string name="debug_share_crash_log_chooser">Compartilhar resumo da falha</string>
 
     <!-- Local analytics panel (AnalyticsSheet) -->
     <string name="debug_analytics_title">Análise local</string>

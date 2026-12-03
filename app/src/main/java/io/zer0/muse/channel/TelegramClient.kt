@@ -175,9 +175,12 @@ internal object TelegramClient {
                 "POST",
                 "https://api.telegram.org/bot$token/sendMessage",
                 body,
+                delivery = true,
             ).getOrThrow()
-            val obj = AppJson.parseToJsonElement(resp).jsonObject
-            if (obj["ok"]?.jsonPrimitive?.booleanOrNull == false) {
+            val obj = channelDeliveryObject(resp)
+            val ok = (obj["ok"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull
+                ?: throw ChannelDeliveryUnconfirmed()
+            if (!ok) {
                 error(
                     "Telegram 发送失败: " +
                         obj["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
@@ -202,11 +205,11 @@ internal object TelegramClient {
         }
     }
 
-    private fun request(method: String, url: String, body: String? = null): Result<String> = runCatching {
+    private fun request(method: String, url: String, body: String? = null, delivery: Boolean = false): Result<String> = runCatching {
         val builder = Request.Builder().url(url)
         when (method) {
             "GET" -> builder.get()
-            else -> builder.post((body ?: "{}").toRequestBody(JSON_MEDIA))
+            else -> builder.post((body ?: "{}").toRequestBody(JSON_MEDIA).forChannelDelivery(delivery))
         }
         HTTP.newCall(builder.build()).execute().use { resp ->
             val text = resp.body.string()

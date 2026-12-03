@@ -23,9 +23,14 @@ internal fun parseWebhookPayload(body: String): JsonObject? = resultOf {
     AppJson.parseToJsonElement(body).jsonObject
 }.getOrNull()
 
-internal fun recordWebhookInbound(source: ChannelInbox.Source, text: String?, rawPayload: String): Boolean? {
+internal fun recordWebhookInbound(
+    source: ChannelInbox.Source,
+    text: String?,
+    rawPayload: String,
+    media: ChannelInbox.Media = ChannelInbox.Media(),
+): Boolean? {
     return runCatching {
-        ChannelInbox.record(source, text, rawPayload)
+        ChannelInbox.record(source, text, rawPayload, media)
     }.onFailure { error ->
         Logger.e("ChannelWebhookRoutes", "渠道 webhook 入站记录失败", error)
     }.getOrNull()

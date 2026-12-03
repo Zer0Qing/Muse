@@ -96,6 +96,7 @@ class MuseApp : Application(), ImageLoaderFactory {
     /** 经验库统一数据源：旧表一次性导入。 */
     private val experienceLegacyImporter: io.zer0.muse.data.experience.ExperienceLegacyImporter by inject()
     private val notificationManager: MuseNotificationManager by inject()
+    private val workspaceManager: io.zer0.muse.workspace.WorkspaceManager by inject()
 
     /** 插件定时任务的检查间隔：一分钟一次足够（任务间隔下限是 15 分钟）。 */
     private val scheduleTickMs = 60_000L
@@ -193,6 +194,13 @@ class MuseApp : Application(), ImageLoaderFactory {
     private val _startupReady = MutableStateFlow(false)
     val startupReady: StateFlow<Boolean> = _startupReady.asStateFlow()
 
+    /** 恢复隔离状态：UI 可据此显示可重试提示，且不写入持久安全模式。 */
+    private val _restoreStartupState = MutableStateFlow<io.zer0.muse.backup.RestoreStartupCoordinator.StartupState>(
+        io.zer0.muse.backup.RestoreStartupCoordinator.StartupState.Ready,
+    )
+    val restoreStartupState: StateFlow<io.zer0.muse.backup.RestoreStartupCoordinator.StartupState> =
+        _restoreStartupState.asStateFlow()
+
     /** 同一进程只触发一次 app_resume 巡检，避免 HomeScreen 重组重复调用决策 LLM。 */
     private val resumePatrolTriggered = AtomicBoolean(false)
 
@@ -212,6 +220,7 @@ class MuseApp : Application(), ImageLoaderFactory {
         io.zer0.muse.chat.PendingToolCallStore.init(applicationContext)
         // Phase 11.3: 文件日志(便于真机验证后回捞,cacheDir 卸载自动清理)
         Logger.initFileLog(this)
+        appScope.launch { io.zer0.muse.backup.BackupPreviewFiles.removeInterrupted(cacheDir) }
         // v2.6.23(S4): 主线程卡顿计数(诊断卡数据源)。Printer 只做时间戳差值,
         // 不在消息路径上分配对象;安装必须在首帧之前,否则窗口统计缺头部消息。
         io.zer0.muse.diagnostics.MainThreadJankTracker.install()
@@ -377,23 +386,25 @@ class MuseApp : Application(), ImageLoaderFactory {
                     .onError { msg, t -> Logger.w("MuseApp", "清理孤儿子 agent 线程失败: ${t?.message ?: msg}") }
             }
 
-            // v2.x 遗留收尾: 启动时保守清理微信渠道媒体目录(filesDir/channel_media/),
-            // 防止入站视频/文件长期累积撑爆私有目录(30 天 TTL + 512MB LRU)。
+            // 从已恢复的会话取引用后再清理，给正在派发的媒体和历史附件正确的保留优先级。
             appScope.launch {
                 resultOf {
-                    // Attach stores before cleanup so media still referenced by inbox/conversation history is protected.
                     io.zer0.muse.channel.ChannelInbox.attach(this@MuseApp)
                     io.zer0.muse.channel.ChannelConversationStore.attach(this@MuseApp)
+                    val inbound = io.zer0.muse.channel.ChannelInbox.journal.snapshot()
+                    io.zer0.muse.channel.ChannelConversationStore.recoverAttachmentReferences(inbound)
+                    val conversations = io.zer0.muse.channel.ChannelConversationStore.conversations.value.values
                     val protectedMedia = buildSet {
-                        io.zer0.muse.channel.ChannelInbox.journal.snapshot()
-                            .mapNotNullTo(this) { it.mediaPath.takeIf(String::isNotBlank) }
-                        io.zer0.muse.channel.ChannelConversationStore.conversations.value.values
+                        inbound.mapNotNullTo(this) { it.mediaPath.takeIf(String::isNotBlank) }
+                        conversations
                             .flatMap { it.turns }
                             .mapNotNullTo(this) { it.mediaPath.takeIf(String::isNotBlank) }
                     }
                     io.zer0.muse.channel.ChannelMediaCleaner.cleanup(
-                        java.io.File(filesDir, "channel_media"),
+                        java.io.File(filesDir, io.zer0.muse.channel.CHANNEL_MEDIA_DIRECTORY),
                         protectedPaths = protectedMedia,
+                        archivedPaths = conversations.asSequence().flatMap { it.archivedAttachments.asSequence() }
+                            .map { it.path }.toSet(),
                     )
                 }.onError { msg, t -> Logger.w("MuseApp", "channel_media 清理失败: $msg", t) }
             }
@@ -414,22 +425,15 @@ class MuseApp : Application(), ImageLoaderFactory {
                 appScope.launch {
                     resultOf { botTaskScheduler.reconcileAfterRestart() }
                         .onError { msg, t -> Logger.w("MuseApp", "中枢任务对账失败: ${t?.message ?: msg}", t) }
+                    resultOf { botModeReconciler.reconcileOnEnable("default") }
+                        .onError { msg, t -> Logger.w("MuseApp", "中枢审批对账失败: ${t?.message ?: msg}", t) }
                     resultOf { botTaskScheduler.resumeRuntimeMissingTasks() }
                         .onError { msg, t -> Logger.w("MuseApp", "运行环境任务续跑失败: ${t?.message ?: msg}", t) }
+                    botTaskScheduler.start()
                 }
-                // 领任务、巡检超时、扫过期审批。
-                // 之前 tick()/sweepOverdue() 都实现完整但没有调用方，队列里的任务永远不会被领走。
-                botTaskScheduler.start()
                 // 后台收件箱消费者：用户离开 Agent 页后，任务结果照样要发出来。
                 // 只写进对话还不够——应用在后台时也要有一条通知。
                 botBackgroundDriver.start(appScope)
-                // 把上次关闭前留下的死租约、过期审批、未消费事件归位。
-                appScope.launch {
-                    resultOf { botModeReconciler.reconcileOnEnable("default") }
-                        .onError { msg, t ->
-                            Logger.w("MuseApp", "中枢关开对账失败: ${t?.message ?: msg}", t)
-                        }
-                }
                 // 冷启动消费云端电脑事件，并按用户真实配置按需注册夜间整理与持续跟进/小应用巡检。
                 appScope.launch {
                     val koin = org.koin.java.KoinJavaComponent.getKoin()
@@ -1040,13 +1044,16 @@ class MuseApp : Application(), ImageLoaderFactory {
             // AutomationInitializer 等同步调用,任一抛错都会让异常逃出 Application.onCreate
             // —— 用户看到的是"打开就闪退",而且不会进 SafeMode(标记只在 uncaughtException 写)。
             // 与下方恢复分支保持同一等级:任何错误都不阻塞启动,失败降级成 SafeMode。
-            val initError = runCatching { initializeRuntime() }.exceptionOrNull()
-            if (initError != null) {
-                Logger.e("MuseApp", "启动初始化失败，标记 Safe Mode 并继续启动", initError)
-                resultOf { MuseCrashHandler.markSafeMode(applicationContext) }
-                    .onError { msg, t -> Logger.w("MuseApp", "标记 Safe Mode 失败: ${t?.message ?: msg}", t) }
+            when (val state = io.zer0.muse.backup.RestoreStartupCoordinator.runNormalInit { initializeRuntime() }) {
+                is io.zer0.muse.backup.RestoreStartupCoordinator.StartupState.NormalInitFailed -> {
+                    _restoreStartupState.value = state
+                    Logger.e("MuseApp", "启动初始化失败，标记 Safe Mode 并继续启动", state.cause)
+                    resultOf { MuseCrashHandler.markSafeMode(applicationContext) }
+                        .onError { msg, t -> Logger.w("MuseApp", "标记 Safe Mode 失败: ${t?.message ?: msg}", t) }
+                }
+                else -> _restoreStartupState.value = io.zer0.muse.backup.RestoreStartupCoordinator.StartupState.Ready
             }
-            _startupReady.value = true
+            markRuntimeStartupReady()
         } else {
             Logger.w(
                 "MuseApp",
@@ -1062,32 +1069,35 @@ class MuseApp : Application(), ImageLoaderFactory {
                     }
                     true
                 } == true
-                if (!acquired) {
-                    // 闸门被长期占用时不能把应用永久卡在闪屏：记录后照常启动，
-                    // 本次回滚留到下次启动再试。
-                    Logger.e("MuseApp", "启动恢复等待写入闸门超时，跳过回滚并继续启动")
-                    _startupReady.value = true
-                    return@launch
-                }
-                // 回滚会因数据库不一致、副本缺失、反序列化失败等多种原因抛错。
-                // 此前异常无人接管，_startupReady 永远为 false —— 用户只看到闪屏，
-                // 且除清除数据外无自救路径。这里必须兑底到「任何错误都不阻塞启动」。
-                // 用 runCatching 而不是 catch(Throwable)：语义相同，但不吞协程取消信号。
-                try {
-                    val rollbackError = runCatching {
+                val state = io.zer0.muse.backup.RestoreStartupCoordinator.runRestore(
+                    acquireGate = { acquired },
+                    recoverAndInitialize = {
                         backupService.recoverIncompleteRestore(gateAlreadyHeld = true)
                         this@MuseApp.initializeRuntime()
-                    }.exceptionOrNull()
-                    if (rollbackError != null) {
-                        Logger.e("MuseApp", "启动恢复回滚失败，放弃该恢复点继续启动", rollbackError)
-                        resultOf { backupService.abandonIncompleteRestore(rollbackError) }
-                            .onError { msg, t -> Logger.w("MuseApp", "标记恢复点失效失败: ${t?.message ?: msg}", t) }
-                    }
-                } finally {
-                    io.zer0.common.ProcessWriteGate.end()
-                    // 无论回滚成功与否，都必须让启动界面退场。
-                    _startupReady.value = true
+                    },
+                    lockWrites = { io.zer0.common.ProcessWriteGate.lockAfterFailedRecovery() },
+                )
+                _restoreStartupState.value = state
+                when (state) {
+                    is io.zer0.muse.backup.RestoreStartupCoordinator.StartupState.RestoreGateTimeout ->
+                        Logger.e("MuseApp", "启动恢复等待写入闸门超时，下次启动重试")
+                    is io.zer0.muse.backup.RestoreStartupCoordinator.StartupState.RestoreIsolated ->
+                        Logger.e("MuseApp", "启动恢复失败，保留副本并隔离本进程；下次启动重试", state.cause)
+                    else -> Unit
                 }
+                io.zer0.common.ProcessWriteGate.end()
+                // 无论恢复成功与否，都必须让启动界面退场，由可重试的恢复提示承接。
+                markRuntimeStartupReady()
+            }
+        }
+    }
+
+    private fun markRuntimeStartupReady() {
+        _startupReady.value = true
+        if (_restoreStartupState.value == io.zer0.muse.backup.RestoreStartupCoordinator.StartupState.Ready) {
+            appScope.launch(Dispatchers.IO) {
+                resultOf { workspaceManager.recoverFileReferences() }
+                    .onError { _, error -> Logger.w("MuseApp", "无法恢复工作区产物引用", error) }
             }
         }
     }

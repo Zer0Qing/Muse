@@ -6,6 +6,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 
 /**
@@ -31,6 +32,8 @@ object AutomationConfig {
 
             /** v1.0.17: 电量阈值条件,config["minLevel"] 为最低电量百分比(默认 20)。 */
             const val BATTERY_LEVEL = "battery_level"
+            const val BATTERY_CHANGE = "battery_change"
+            const val DEFAULT_BATTERY_CHANGE_POINTS = 10
 
             /** v1.0.17: 充电状态条件,config["mustCharging"] 为是否必须充电(默认 true)。 */
             const val CHARGING = "charging"
@@ -56,6 +59,12 @@ object AutomationConfig {
     } catch (e: Exception) {
         Logger.w("AutomationConfig", "Condition encode failed: ${e.message}")
         ""
+    }
+
+    internal fun Condition.batteryChangeThreshold(): Int? {
+        if (type != Condition.BATTERY_CHANGE) return null
+        val configured = config["changePoints"] ?: return Condition.DEFAULT_BATTERY_CHANGE_POINTS
+        return (configured as? JsonPrimitive)?.content?.toIntOrNull()?.takeIf { it in 1..100 }
     }
 
     fun String.toCondition(): Condition = if (this.isBlank()) {

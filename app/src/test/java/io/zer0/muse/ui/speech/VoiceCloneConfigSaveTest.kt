@@ -24,26 +24,33 @@ class VoiceCloneConfigSaveTest {
     }
 
     @Test
-    fun `跟随供应商时不写手填 key`() {
-        val current = MediaConfig(
-            ttsEngine = "openai",
-            ttsVoice = "alloy",
-            ttsApiKey = "from-provider",
-            ttsFollowProvider = true,
+    fun voiceCloningDoesNotReuseAProxyApiKey() {
+        val config = MediaConfig(
+            ttsEngine = "elevenlabs",
+            ttsEndpoint = "https://example.test/v1",
+            ttsApiKey = "proxy-key",
         )
-
-        val saved = current.afterVoiceClone(engine = "elevenlabs", voiceId = "voice-abc", apiKey = "sk-abc")
-
-        assertEquals("elevenlabs", saved.ttsEngine)
-        assertEquals("voice-abc", saved.ttsVoice)
-        assertEquals("跟随模式下 key 来自供应商，不能被手填值覆盖", "from-provider", saved.ttsApiKey)
+        assertEquals("", config.keyForVoiceCloning("elevenlabs", emptyList()))
+        assertEquals("proxy-key", config.copy(ttsEndpoint = "").keyForVoiceCloning("elevenlabs", emptyList()))
     }
 
     @Test
-    fun `跟随供应商且原本没有 key 时保持为空`() {
-        val saved = MediaConfig(ttsFollowProvider = true)
-            .afterVoiceClone(engine = "fish", voiceId = "ref-1", apiKey = "sk-abc")
+    fun selectingACloneReplacesAnUnrelatedProviderConnection() {
+        val current = MediaConfig(
+            ttsEngine = "openai",
+            ttsVoice = "alloy",
+            ttsApiKey = "previous-key",
+            ttsEndpoint = "https://example.test/v1",
+            ttsModel = "tts-1",
+            ttsFollowProvider = true,
+        )
+        val saved = current.afterVoiceClone(engine = "fish", voiceId = "ref-1", apiKey = "fish-key")
 
-        assertEquals("", saved.ttsApiKey)
+        assertEquals("fish", saved.ttsEngine)
+        assertEquals("ref-1", saved.ttsVoice)
+        assertEquals("fish-key", saved.ttsApiKey)
+        assertEquals("", saved.ttsEndpoint)
+        assertEquals("", saved.ttsModel)
+        assertEquals(false, saved.ttsFollowProvider)
     }
 }

@@ -83,6 +83,8 @@ internal fun ChatInputBar(
     val dimens = MiniPhoneTheme.dimens
     val typography = MiniPhoneTheme.typography
     val context = LocalContext.current
+    val micPermissionNotice = stringResource(MIC_PERMISSION_NOTICE_RES)
+    val voiceUnsupportedNotice = stringResource(VOICE_UNSUPPORTED_NOTICE_RES)
     var text by rememberSaveable { mutableStateOf("") }
     var stickerPanelOpen by rememberSaveable { mutableStateOf(false) }
     val canSend = text.isNotBlank()
@@ -103,7 +105,7 @@ internal fun ChatInputBar(
     val voiceState by voice.state.collectAsState()
     val askMic = rememberMicPermissionRequest(
         onGranted = voice::start,
-        onDenied = { context.toast(context.getString(MIC_PERMISSION_NOTICE_RES)) },
+        onDenied = { context.toast(micPermissionNotice) },
     )
     Column(
         modifier = modifier
@@ -181,7 +183,7 @@ internal fun ChatInputBar(
                 onClick = {
                     when {
                         // 引擎不支持录音输入:键是灰的,点了只解释一句,不弹权限框也不开采集
-                        !voiceInputEnabled -> context.toast(context.getString(VOICE_UNSUPPORTED_NOTICE_RES))
+                        !voiceInputEnabled -> context.toast(voiceUnsupportedNotice)
                         voiceState is MpVoiceInputState.Recording -> voice.stop()
                         voiceState == MpVoiceInputState.Transcribing -> Unit
                         else -> askMic()
@@ -213,14 +215,15 @@ private fun rememberVoiceInput(
     val currentTranscript = rememberUpdatedState(onTranscript)
     val currentNotice = rememberUpdatedState(onNotice)
     val currentEnabled = rememberUpdatedState(voiceInputEnabled)
-    val context = LocalContext.current
+    val emptyTranscriptNotice = rememberUpdatedState(stringResource(EMPTY_TRANSCRIPT_NOTICE_RES))
+    val startFailedNotice = rememberUpdatedState(stringResource(START_FAILED_NOTICE_RES))
     val controller = remember(recorder) {
         MpVoiceInputController(
             recorder = recorder,
             transcribe = { wav -> currentTranscribe.value(wav) },
             onTranscript = { transcript -> currentTranscript.value(transcript) },
-            onEmptyTranscript = { currentNotice.value(context.getString(EMPTY_TRANSCRIPT_NOTICE_RES)) },
-            onStartFailed = { currentNotice.value(context.getString(START_FAILED_NOTICE_RES)) },
+            onEmptyTranscript = { currentNotice.value(emptyTranscriptNotice.value) },
+            onStartFailed = { currentNotice.value(startFailedNotice.value) },
             canRecord = { currentEnabled.value },
             scope = scope,
         )

@@ -5,14 +5,19 @@ import android.net.Uri
 import io.zer0.common.AppDispatchers
 import io.zer0.common.FileSizeFormatter
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
+import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.doc.DocumentParser
+import io.zer0.muse.intent.hasExternalShareGrant
 import io.zer0.muse.rag.SessionAttachmentService
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.workspace.WorkspaceManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.core.context.GlobalContext
 
 /**
@@ -42,6 +47,9 @@ class ChatDocumentCoordinator(
     private val accessor: ChatStateAccessor,
     private val documentParser: DocumentParser,
     private val settings: SettingsRepository,
+    private val workspaceProvider: () -> WorkspaceManager? = {
+        runCatching { GlobalContext.get().get<WorkspaceManager>() }.getOrNull()
+    },
 ) {
 
     private val tag = "ChatVM"
@@ -73,39 +81,75 @@ class ChatDocumentCoordinator(
     /**
      * 选取文件后：原件导入工作区，消息里只留一行引用。
      *
-     * 音频/视频保持原有链路（保留 Uri + MIME 原样发给多模态模型），不走工作区引用。
+     * 音视频保存原件供重新打开。视频额外附上可发给模型的关键帧。
      */
     fun pickDocument(uri: Uri, context: Context, reportError: (String) -> Unit) {
         if (accessor.snapshot.isStreaming) return
         accessor.coroutineScope.launch(AppDispatchers.io) {
-            runCatching { importAttachment(uri, context, reportError) }
-                .onFailure { t ->
-                    Logger.e(tag, "attachment import failed", t)
-                    reportError(context.getString(R.string.chat_attachment_import_failed, t.message ?: ""))
-                }
+            try {
+                importAttachment(uri, context, reportError)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Logger.e(tag, "attachment import failed", error)
+                reportError(context.getString(R.string.chat_attachment_import_failed, error.message.orEmpty()))
+            }
         }
     }
 
+    internal suspend fun importSharedDraft(text: String, uris: List<Uri>, context: Context): SharedChatDraft =
+        withContext(AppDispatchers.io) {
+            val generation = ProcessWriteGate.generation
+            val workspace = workspaceProvider()
+            val documents = uris.mapNotNull { uri ->
+                if (workspace == null || ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) {
+                    return@mapNotNull null
+                }
+                resultOf {
+                    if (!context.hasExternalShareGrant(uri)) return@resultOf null
+                    val displayName = queryDisplayName(context, uri) ?: context.getString(R.string.chat_doc_default_name)
+                    val mimeType = resultOf { context.contentResolver.getType(uri) }
+                        .onError { _, error -> Logger.w(tag, "Could not read shared file type", error) }
+                        .getOrNull().orEmpty()
+                    val stored = storeOriginal(workspace, uri, displayName, context) {
+                        Logger.w(tag, "Could not copy a shared attachment")
+                    } ?: return@resultOf null
+                    PendingDocument(
+                        name = stored.relativePath.substringAfterLast('/'),
+                        content = context.getString(
+                            R.string.chat_attachment_workspace_ref,
+                            stored.relativePath,
+                            FileSizeFormatter.format(stored.bytes),
+                        ),
+                        charCount = 0,
+                        mimeType = mimeType,
+                        sizeBytes = stored.bytes,
+                        workspacePath = stored.relativePath,
+                        persistWithDraft = true,
+                    )
+                }.onError { _, error ->
+                    Logger.w(tag, "Could not read shared attachment: " + error?.javaClass?.simpleName)
+                }.getOrNull()
+            }
+            SharedChatDraft(ChatInputDraft(text, documents), failedFiles = uris.size - documents.size)
+        }
+
     /** 附件导入的具体步骤（拆出 [pickDocument] 以降低圈复杂度）。 */
-    private suspend fun importAttachment(uri: Uri, context: Context, reportError: (String) -> Unit) {
+    internal suspend fun importAttachment(uri: Uri, context: Context, reportError: (String) -> Unit) {
         val fileName = queryDisplayName(context, uri) ?: context.getString(R.string.chat_doc_default_name)
         val mime = context.contentResolver.getType(uri).orEmpty()
-        val sizeBytes = queryFileSize(context, uri)
-
-        // v2.6.6: 音频/视频不再强行解析成文本。
-        //
-        // 音频/视频没有可提取文本，解析只会报「空或不支持」，用户根本发不出去。
-        // 二进制多媒体保留原始 Uri + MIME，随消息原样发给支持多模态的模型。
         if (mime.startsWith("audio/") || mime.startsWith("video/")) {
-            // 二进制多媒体保留原始 Uri 给支持多模态的模型，同时必须留一行占位说明：
-            // 不支持视频的模型（目前是绠大多数）拿不到任何内容，
-            // 于是用户看到的是「我发了文件」，模型看到的是「只说了个这」——两边对不上。
-            val kindLabel = if (mime.startsWith("video/")) "[视频]" else "[音频]"
-            val sizeLabel = if (sizeBytes > 0L) {
-                " · " + FileSizeFormatter.format(sizeBytes)
-            } else {
-                ""
+            val workspace = workspaceProvider()
+            if (workspace == null) {
+                reportError(context.getString(R.string.chat_attachment_import_failed, "workspace unavailable"))
+                return
             }
+            val stored = storeOriginal(workspace, uri, fileName, context, reportError) ?: return
+            val reference = context.getString(
+                R.string.chat_attachment_workspace_ref,
+                stored.relativePath,
+                FileSizeFormatter.format(stored.bytes),
+            )
             // 视频额外抽几张关键帧当图片一起发：能把视频传给模型的供应商本来就少，
             // 抽帧是让「大多数模型」也能看到内容的唯一办法。抽不出来也不阻断发送。
             val frames = if (mime.startsWith("video/")) {
@@ -119,7 +163,7 @@ class ChatDocumentCoordinator(
                 emptyList()
             }
             val frameNote = if (frames.isNotEmpty()) "（已附 ${frames.size} 张关键帧）" else ""
-            val placeholder = "$kindLabel $fileName$sizeLabel$frameNote"
+            val placeholder = reference + frameNote
             accessor.update {
                 it.copy(
                     pendingImages = it.pendingImages + frames,
@@ -129,7 +173,8 @@ class ChatDocumentCoordinator(
                         charCount = placeholder.length,
                         uri = uri.toString(),
                         mimeType = mime,
-                        sizeBytes = sizeBytes,
+                        sizeBytes = stored.bytes,
+                        workspacePath = stored.relativePath,
                     ),
                 )
             }
@@ -146,7 +191,7 @@ class ChatDocumentCoordinator(
         mime: String,
         reportError: (String) -> Unit,
     ) {
-        val workspace = resolveWorkspace()
+        val workspace = workspaceProvider()
         val stored = workspace?.let { storeOriginal(it, uri, fileName, context, reportError) }
         if (workspace == null) {
             reportError(context.getString(R.string.chat_attachment_import_failed, "workspace unavailable"))
@@ -235,7 +280,7 @@ class ChatDocumentCoordinator(
         val fileName = context.getString(R.string.chat_pasted_doc_name, stamp)
         accessor.coroutineScope.launch(AppDispatchers.io) {
             try {
-                val workspace = resolveWorkspace()
+                val workspace = workspaceProvider()
                 if (workspace == null) {
                     // 工作区不可用时退回旧行为：正文直接进消息，至少不让用户白粘贴。
                     val fallback = text.take(DOC_MAX_CHARS)
@@ -283,25 +328,12 @@ class ChatDocumentCoordinator(
         }
     }
 
-    /** 工作区管理器：Koin 单例；测试/降级环境拿不到时返回 null。 */
-    private fun resolveWorkspace(): WorkspaceManager? = runCatching {
-        GlobalContext.get().get<WorkspaceManager>()
-    }.getOrNull()
-
     /** 是否纯文本类附件（决定要不要读正文做字数与检索）。 */
     private fun isPlainText(mime: String, fileName: String): Boolean {
         if (mime.startsWith("text/")) return true
         val ext = fileName.substringAfterLast('.', "").lowercase()
         return ext in PLAIN_TEXT_EXTENSIONS
     }
-
-    /** 从 SAF URI 查询显示名(ContentResolver.query)。 */
-    /**
-     * 读取文件大小（字节）。读不到返回 0（仅用于展示，不影响发送）。
-     */
-    private fun queryFileSize(context: Context, uri: Uri): Long = runCatching {
-        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
-    }.getOrNull() ?: 0L
 
     private fun queryDisplayName(context: Context, uri: Uri): String? {
         return runCatching {
@@ -313,6 +345,8 @@ class ChatDocumentCoordinator(
     }
 }
 
+internal data class SharedChatDraft(val input: ChatInputDraft, val failedFiles: Int)
+
 /**
  * v1.136 T10: 待发送附件。
  *
@@ -321,13 +355,14 @@ class ChatDocumentCoordinator(
  * 去读 [workspacePath]；压缩包不会被解压，二进制不会被当文本灌进上下文。
  *
  * @param name 文件名(如 "report.pdf")
- * @param content 发送时拼进消息的内容（普通附件 = 引用行；音频/视频 = 空串）
+ * @param content 发送时拼进消息的工作区引用或文本回退。
  * @param charCount 纯文本附件的字符数（仅展示；未读正文时为 0）
- * @param uri 原始文件 Uri（字符串形式）。仅音频/视频保留，用于原样传给多模态模型。
+ * @param uri 选择音视频时收到的原始 Uri。跨进程读取使用 [workspacePath]。
  * @param mimeType MIME 类型。未知时为空串。
  * @param sizeBytes 原始文件字节数；未知时为 0。
- * @param workspacePath 原件在工作区内的相对路径；不在工作区（多媒体）时为 null。
+ * @param workspacePath 原件在工作区内的相对路径。
  */
+@kotlinx.serialization.Serializable
 data class PendingDocument(
     val name: String,
     val content: String,
@@ -336,8 +371,16 @@ data class PendingDocument(
     val mimeType: String = "",
     val sizeBytes: Long = 0L,
     val workspacePath: String? = null,
+    val persistWithDraft: Boolean = false,
 ) {
-    /** 是否为二进制附件（音频/视频）——这类不走文本注入，需要原样直传。 */
+    /** 音视频原件可从工作区打开。 */
     val isBinary: Boolean
         get() = mimeType.startsWith("audio/") || mimeType.startsWith("video/")
 }
+
+internal fun PendingDocument.toAttachmentRef() = io.zer0.ai.core.AttachmentRef(
+    name = name,
+    mimeType = mimeType.ifBlank { "application/octet-stream" },
+    size = sizeBytes,
+    workspacePath = workspacePath,
+)

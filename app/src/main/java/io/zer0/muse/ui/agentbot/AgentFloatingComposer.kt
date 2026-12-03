@@ -145,6 +145,12 @@ fun AgentFloatingComposer(
     onCycleDeepThinkingLevel: () -> Unit = {},
     onOpenKnowledgePicker: () -> Unit = {},
     onPreviewPendingImage: (Int) -> Unit = {},
+    replyPreference: String? = null,
+    onOpenReplyPreference: (() -> Unit)? = null,
+    onClearReplyPreference: () -> Unit = {},
+    selectedSkillName: String? = null,
+    onClearSelectedSkill: () -> Unit = {},
+    onOpenWorkspaceScope: (() -> Unit)? = null,
 ) {
     var showToolSheet by rememberSaveable { mutableStateOf(false) }
     var showFullscreenEditor by rememberSaveable { mutableStateOf(false) }
@@ -202,6 +208,49 @@ fun AgentFloatingComposer(
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(horizontal = MusePaddings.contentGap),
             )
+        }
+
+        if (replyPreference != null && onOpenReplyPreference != null) {
+            MuseIsland(modifier = Modifier.fillMaxWidth(), backgroundAlpha = 1f) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(MusePaddings.bubbleInner),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.agent_reply_preference_preview, replyPreference),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).clickable(onClick = onOpenReplyPreference),
+                    )
+                    MuseTactileButton(
+                        icon = MuseIcons.x,
+                        contentDescription = stringResource(R.string.agent_reply_preference_remove),
+                        onClick = onClearReplyPreference,
+                    )
+                }
+            }
+        }
+        selectedSkillName?.let { skillName ->
+            MuseIsland(modifier = Modifier.fillMaxWidth(), backgroundAlpha = 1f) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(MusePaddings.bubbleInner),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.agent_chat_skill_selected, skillName),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MuseTactileButton(
+                        icon = MuseIcons.x,
+                        contentDescription = stringResource(R.string.agent_chat_skill_remove_from_draft),
+                        onClick = onClearSelectedSkill,
+                    )
+                }
+            }
         }
 
         val editingActive = !composer.editingMessageId.isNullOrBlank()
@@ -429,7 +478,7 @@ fun AgentFloatingComposer(
 
                 // 右侧按钮与 Chat InputBar 同优先级：生成中无输入 → 48dp 停止；有文字/图片 → 发送；否则 → 语音
                 when {
-                    (busy.sending || isStreaming) && !canSend -> {
+                    (busy.sending || isStreaming) && !canSend && !isRecording -> {
                         Box(
                             modifier = Modifier
                                 .size(MuseIconSizes.touchTarget)
@@ -460,7 +509,7 @@ fun AgentFloatingComposer(
                             }
                         }
                     }
-                    canSend -> {
+                    canSend && !isRecording -> {
                         Box(
                             modifier = Modifier
                                 .size(MuseIconSizes.touchTarget)
@@ -491,7 +540,7 @@ fun AgentFloatingComposer(
                             }
                         }
                     }
-                    showMic && onStartRecording != null && onStopRecording != null && onCancelRecording != null -> {
+                    (isRecording || showMic) && onStartRecording != null && onStopRecording != null && onCancelRecording != null -> {
                         val pulseScale by animateFloatAsState(
                             targetValue = if (isRecording && !reducedMotion) 1.25f else 1f,
                             animationSpec = if (isRecording && !reducedMotion) {
@@ -746,6 +795,34 @@ fun AgentFloatingComposer(
                     },
                 ),
             )
+            if (onOpenWorkspaceScope != null) {
+                add(
+                    ToolEntry(
+                        icon = MuseIcons.folder,
+                        title = stringResource(R.string.workspace_session_scope),
+                        titleRes = R.string.workspace_session_scope,
+                        onClick = {
+                            MuseHaptics.light(hapticFeedback)
+                            showToolSheet = false
+                            onOpenWorkspaceScope()
+                        },
+                    ),
+                )
+            }
+            if (onOpenReplyPreference != null) {
+                add(
+                    ToolEntry(
+                        icon = MuseIcons.sliders,
+                        title = stringResource(R.string.agent_reply_preference_title),
+                        titleRes = R.string.agent_reply_preference_title,
+                        onClick = {
+                            MuseHaptics.light(hapticFeedback)
+                            showToolSheet = false
+                            onOpenReplyPreference()
+                        },
+                    ),
+                )
+            }
             add(
                 ToolEntry(
                     icon = MuseIcons.handFinger,

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_market_approval_unavailable">플러그인 마켓을 사용할 수 없습니다. 나중에 다시 시도하세요.</string>
+    <string name="plugin_market_approval_prepare_failed">플러그인 설치를 준비할 수 없습니다. 다시 시도하세요.</string>
+</resources>

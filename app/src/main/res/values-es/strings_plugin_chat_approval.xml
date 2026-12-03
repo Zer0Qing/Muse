@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_chat_install_identity">Versión %1$s · Editor %2$s · %3$s</string>
+    <string name="plugin_chat_install_trust_effect">Al aprobar, se añade este editor a la lista de confianza del dispositivo. Huella: %1$s</string>
+    <string name="plugin_chat_install_review_more">Ver detalles de instalación</string>
+    <string name="plugin_market_skipped_entries">Se omitieron %1$d entradas incompatibles.</string>
+    <string name="plugin_market_runtime_hint">Los complementos de scripts necesitan el entorno de ejecución. Los temas y las configuraciones pueden usarse sin él.</string>
+    <string name="plugin_market_skills_hint">Importa paquetes de habilidades SKILL.md.</string>
+    <string name="plugin_market_mcp_hint">Importa una configuración MCP o conecta un servidor.</string>
+</resources>

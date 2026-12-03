@@ -238,125 +238,6 @@ class PhoneToolsImpl(private val context: Context) {
         )
     }
 
-    /** 获取通讯录联系人数量:需 READ_CONTACTS 运行时权限。支持按名称 filter 过滤后计数。 */
-    suspend fun execGetContactsCount(args: Map<String, String>): String {
-        val hasPermission =
-            androidx.core.content.ContextCompat.checkSelfPermission(
-                context, android.Manifest.permission.READ_CONTACTS,
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (!hasPermission) {
-            return context.getString(R.string.tool_contacts_no_permission)
-        }
-        val filter = args["filter"]?.takeIf { it.isNotBlank() }
-        // M-TR3: 转义 LIKE 通配符(% _ \),加 ESCAPE '\' 子句,防止 filter 含 % _ 时误匹配
-        val selection =
-            if (filter != null) {
-                "${android.provider.ContactsContract.Contacts.DISPLAY_NAME} LIKE ? ESCAPE '\\'"
-            } else {
-                null
-            }
-        val selectionArgs =
-            if (filter != null) {
-                val escaped = filter.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                arrayOf("%$escaped%")
-            } else {
-                null
-            }
-        // M-TR1: 改用 resultOf{}(正确重抛 CancellationException)
-        return resultOf {
-            val cursor =
-                context.contentResolver.query(
-                    android.provider.ContactsContract.Contacts.CONTENT_URI,
-                    null, selection, selectionArgs, null,
-                )
-            val count = cursor?.use { it.count } ?: 0
-            if (filter != null) {
-                context.getString(R.string.tool_contacts_count_filtered, filter, count)
-            } else {
-                context.getString(R.string.tool_contacts_count, count)
-            }
-        }.onError { msg, _ -> Logger.w("ToolRegistry", "读取联系人失败: $msg") }
-            .getOrNull() ?: context.getString(R.string.tool_contacts_read_failed)
-    }
-
-    /**
-     * 获取联系人列表(增强版):每行返回 "name | phone"。
-     * 需 READ_CONTACTS 运行时权限;支持按名称 filter 过滤、limit 限制返回数量。
-     */
-    suspend fun execGetContactsList(args: Map<String, String>): String {
-        val hasPermission =
-            androidx.core.content.ContextCompat.checkSelfPermission(
-                context, android.Manifest.permission.READ_CONTACTS,
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (!hasPermission) {
-            return context.getString(R.string.tool_contacts_no_permission)
-        }
-        val filter = args["filter"]?.takeIf { it.isNotBlank() }
-        val limit = args["limit"]?.toIntOrNull()?.takeIf { it > 0 } ?: 20
-        // M-TR1: 改用 resultOf{}(正确重抛 CancellationException)
-        return resultOf {
-            val projection =
-                arrayOf(
-                    android.provider.ContactsContract.Contacts._ID,
-                    android.provider.ContactsContract.Contacts.DISPLAY_NAME,
-                    android.provider.ContactsContract.Contacts.HAS_PHONE_NUMBER,
-                )
-            // M-TR3: 转义 LIKE 通配符(% _ \),加 ESCAPE '\' 子句
-            val selection =
-                if (filter != null) {
-                    "${android.provider.ContactsContract.Contacts.DISPLAY_NAME} LIKE ? ESCAPE '\\'"
-                } else {
-                    null
-                }
-            val selectionArgs =
-                if (filter != null) {
-                    val escaped = filter.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                    arrayOf("%$escaped%")
-                } else {
-                    null
-                }
-            val sortOrder = "${android.provider.ContactsContract.Contacts.DISPLAY_NAME} ASC"
-            val sb = StringBuilder()
-            var count = 0
-            context.contentResolver.query(
-                android.provider.ContactsContract.Contacts.CONTENT_URI,
-                projection, selection, selectionArgs, sortOrder,
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndexOrThrow(android.provider.ContactsContract.Contacts._ID)
-                val nameIdx = cursor.getColumnIndexOrThrow(android.provider.ContactsContract.Contacts.DISPLAY_NAME)
-                val hasPhoneIdx = cursor.getColumnIndexOrThrow(android.provider.ContactsContract.Contacts.HAS_PHONE_NUMBER)
-                while (cursor.moveToNext() && count < limit) {
-                    val id = cursor.getLong(idIdx)
-                    val name = cursor.getString(nameIdx) ?: context.getString(R.string.tool_no_name)
-                    val phone =
-                        if (cursor.getInt(hasPhoneIdx) > 0) {
-                            // 查询该联系人的电话号码(取第一个)
-                            // M-TR1: 改用 resultOf{}(正确重抛 CancellationException)
-                            resultOf {
-                                context.contentResolver.query(
-                                    android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                                    arrayOf(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER),
-                                    "${android.provider.ContactsContract.CommonDataKinds.Phone.CONTACT_ID} = ?",
-                                    arrayOf(id.toString()),
-                                    null,
-                                )?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: ""
-                            }.getOrNull() ?: ""
-                        } else {
-                            ""
-                        }
-                    sb.appendLine("$name | $phone")
-                    count++
-                }
-            }
-            if (count == 0) {
-                if (filter != null) context.getString(R.string.tool_contacts_not_found_filtered, filter) else context.getString(R.string.tool_contacts_empty)
-            } else {
-                sb.toString().trimEnd()
-            }
-        }.onError { msg, _ -> Logger.w("ToolRegistry", "读取联系人列表失败: $msg") }
-            .getOrNull() ?: context.getString(R.string.tool_contacts_list_read_failed)
-    }
-
     /**
      * 发送短信:有 SEND_SMS 权限且 message 非空时直接发送,否则打开系统短信应用预填。
      * slot 参数为双卡预留(本期不实现 SubscriptionManager 调度)。
@@ -410,11 +291,13 @@ class PhoneToolsImpl(private val context: Context) {
      * 新建联系人:通过 Intent.ACTION_INSERT 打开系统新建联系人表单,
      * 预填姓名/电话/邮箱。无需运行时权限(由系统通讯录应用承接)。
      */
-    suspend fun execAddContact(args: Map<String, String>): String {
+    suspend fun execAddContact(args: Map<String, String>): ToolOutcome {
         val name =
             args["name"]?.takeIf { it.isNotBlank() }
-                ?: return context.getString(R.string.tool_missing_param_name)
-        // M-TR1: 改用 resultOf{}(正确重抛 CancellationException)
+                ?: return ToolOutcome.error(
+                    context.getString(R.string.tool_missing_param_name),
+                    mapOf("errorType" to "invalid_arguments"),
+                )
         return resultOf {
             val intent =
                 android.content.Intent(android.content.Intent.ACTION_INSERT).apply {
@@ -429,9 +312,13 @@ class PhoneToolsImpl(private val context: Context) {
                     addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
             context.startActivity(intent)
-            context.getString(R.string.tool_contact_form_opened, name)
-        }.onError { msg, _ -> Logger.w("ToolRegistry", "打开新建联系人表单失败: $msg") }
-            .getOrNull() ?: context.getString(R.string.tool_contact_form_open_failed)
+            ToolOutcome.ok(context.getString(R.string.tool_contact_form_opened, name), mapOf("state" to "form_opened"))
+        }.onError { _, cause ->
+            Logger.w("ToolRegistry", "Contact form could not start: ${cause?.javaClass?.simpleName}")
+        }.getOrNull() ?: ToolOutcome.error(
+            context.getString(R.string.tool_contact_form_open_failed),
+            mapOf("errorType" to "contact_form_failed"),
+        )
     }
 
 /** 打开系统拨号界面并预填手机号。 */

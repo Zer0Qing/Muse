@@ -29,15 +29,20 @@ class TransitionResultHonoredTest {
         )
         assertTrue(
             "执行结果应通过仓储事务写入审核队列",
-            scheduler.contains("repository.finishExecution(task.taskId, run.runId, run.taskRevision, payload)"),
+            scheduler.contains(
+                "repository.finishExecution(task.taskId, run.runId, run.taskRevision, payload, restoreGeneration)",
+            ),
         )
         assertTrue(repository.contains("db.withTransaction { operation() }"))
     }
 
     @Test
     fun `review recovery reads durable result events for reviewing tasks`() {
-        assertTrue(scheduler.contains("reconcileReviewingResults()"))
+        assertTrue(scheduler.contains("reconcileReviewingResults(generation)"))
         assertTrue(scheduler.contains("repository.reviewingTasks()"))
+        // 恢复只认持久化的「结果事件」：任务处于审核态但没有对应事件时转人工核对，
+        // 不拿别的 run 的结果顶替。
+        assertTrue(scheduler.contains("repository.interruptedReviewReceipt(task)"))
         assertTrue(scheduler.contains("reviewer.recover(task, run, resultEvent.payloadRef)"))
         assertTrue("未转入审核的候选要清理", scheduler.contains("if (!artifacts.transferred) artifacts.refs.forEach"))
     }

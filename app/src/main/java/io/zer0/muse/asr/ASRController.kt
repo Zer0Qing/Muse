@@ -26,7 +26,7 @@ interface ASRController {
 
     /**
      * 开始录音+识别。
-     * @param onTranscriptChange 识别文本变化回调(主线程),每次有新结果(中间或最终)都回调
+     * @param onTranscriptChange 识别文本变化回调，调用线程由识别引擎决定。最终状态中的 transcript 包含本段结果。
      */
     fun start(onTranscriptChange: ((String) -> Unit)? = null)
 

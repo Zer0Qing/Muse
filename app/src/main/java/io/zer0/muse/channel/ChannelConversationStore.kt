@@ -56,6 +56,9 @@ object ChannelConversationStore {
         val source: String = "auto",
     )
 
+    @Serializable
+    data class AttachmentRef(val path: String, val receivedAt: Long)
+
     /** 单个对话:滚动摘要 + 最近轮次。 */
     @Serializable
     data class Conversation(
@@ -64,6 +67,7 @@ object ChannelConversationStore {
         val updatedAt: Long = 0L,
         /** 保留近期派发轮次身份,即使摘要压缩已经从 turns 中移除原始轮次。 */
         val recentDispatchTurnIds: List<String> = emptyList(),
+        val archivedAttachments: List<AttachmentRef> = emptyList(),
     )
 
     private const val TAG = "ChannelConversations"
@@ -79,6 +83,7 @@ object ChannelConversationStore {
 
     /** 单对话轮次硬上限(压缩逻辑之上再加一层安全带)。 */
     private const val MAX_TURNS = 200
+    private const val MAX_ARCHIVED_ATTACHMENTS = 200
     private const val MAX_DISPATCH_TURN_IDS = 1_000
 
     private val _conversations = MutableStateFlow<Map<String, Conversation>>(emptyMap())
@@ -196,19 +201,34 @@ object ChannelConversationStore {
     }
 
     @Synchronized
-    fun appendTurn(channelId: String, from: String, turn: Turn) {
+    fun appendTurn(channelId: String, from: String, turn: Turn, extendConfirmedReply: Boolean = false) {
         val key = key(channelId, from)
         val current = _conversations.value[key] ?: Conversation()
         val dispatchTurnKey = channelDispatchTurnIdentity(turn.dispatchId, turn.role)
-        if (dispatchTurnKey != null && dispatchTurnKey in current.recentDispatchTurnIds) return
-        val turns = (current.turns + turn).takeLast(MAX_TURNS)
-        val dispatchTurnIds = dispatchTurnKey
-            ?.let { (current.recentDispatchTurnIds + it).takeLast(MAX_DISPATCH_TURN_IDS) }
-            ?: current.recentDispatchTurnIds
+        val known = dispatchTurnKey != null && dispatchTurnKey in current.recentDispatchTurnIds
+        val untrimmedTurns = if (known) {
+            if (!extendConfirmedReply || turn.role != "assistant") return
+            val index = current.turns.indexOfFirst { it.role == turn.role && it.dispatchId == turn.dispatchId }
+            val previous = current.turns.getOrNull(index) ?: return
+            if (!turn.text.startsWith(previous.text + "\n")) return
+            current.turns.toMutableList().also { it[index] = previous.copy(text = turn.text) }
+        } else {
+            current.turns + turn
+        }
+        val turns = untrimmedTurns.takeLast(MAX_TURNS)
+        val dispatchTurnIds = if (!known && dispatchTurnKey != null) {
+            (current.recentDispatchTurnIds + dispatchTurnKey).takeLast(MAX_DISPATCH_TURN_IDS)
+        } else {
+            current.recentDispatchTurnIds
+        }
         val updated = current.copy(
             turns = turns,
             updatedAt = System.currentTimeMillis(),
             recentDispatchTurnIds = dispatchTurnIds,
+            archivedAttachments = retainAttachmentReferences(
+                current.archivedAttachments,
+                untrimmedTurns.take(untrimmedTurns.size - turns.size).mapNotNull { it.inboundAttachmentRef() },
+            ),
         )
         val merged = _conversations.value + (key to updated)
         val trimmed = merged.entries
@@ -236,8 +256,8 @@ object ChannelConversationStore {
      * 本方法的语义:
      *  - 仅当对话摘要仍是压缩前读到的那份([snapshotSummary])才写入 —— 否则说明另一次压缩
      *    已抢先更新摘要,本次结果作废(下次触发时重试);
-     *  - 仅摘除 [drainedTurns] 这一段(按边界轮次身份校验),压缩期间新 append 的轮次原样保留;
-     *  - 边界轮次对不上(列表被 clear/裁剪重建)时放弃写入,宁可下轮重压也不误删新轮次。
+     *  - 仅摘除 [drainedTurns] 这一段，压缩期间追加的轮次原样保留。
+     *  - 被压缩段有变化时放弃写入，避免把新轮次及其附件并入旧摘要。
      *
      * @return true = 已写入;false = 放弃(调用方仅记日志)
      */
@@ -252,6 +272,10 @@ object ChannelConversationStore {
                     summary = summary,
                     turns = current.turns.drop(drainedTurns.size),
                     updatedAt = System.currentTimeMillis(),
+                    archivedAttachments = retainAttachmentReferences(
+                        current.archivedAttachments,
+                        current.turns.take(drainedTurns.size).mapNotNull { it.inboundAttachmentRef() },
+                    ),
                 )
             val map = _conversations.value + (key to updated)
             if (!persistConversation(key, updated)) return false
@@ -260,20 +284,47 @@ object ChannelConversationStore {
         return applicable
     }
 
-    /**
-     * 压缩结果是否仍可写回。三条前提(任一不满足即放弃,宁可下轮重压也不误删新轮次):
-     *  1. 对话还在;
-     *  2. 摘要仍是压缩前读到的那份 —— 否则说明另一次压缩已抢先写入;
-     *  3. 边界轮次仍是同一条(时间戳 + 文本)—— 否则列表被 clear/裁剪重建过。
-     */
-    private fun compressionApplicable(current: Conversation?, snapshotSummary: String, drainedTurns: List<Turn>): Boolean {
-        val boundary = drainedTurns.lastOrNull()
-        val currentBoundary = current?.turns?.getOrNull(drainedTurns.size - 1)
-        val sameSummary = current != null && current.summary == snapshotSummary
-        val sameBoundary =
-            boundary != null && currentBoundary != null &&
-                currentBoundary.at == boundary.at && currentBoundary.text == boundary.text
-        return sameSummary && sameBoundary
+    private fun compressionApplicable(current: Conversation?, snapshotSummary: String, drainedTurns: List<Turn>): Boolean =
+        current != null && current.summary == snapshotSummary && drainedTurns.isNotEmpty() &&
+            current.turns.take(drainedTurns.size) == drainedTurns
+
+    private fun retainAttachmentReferences(previous: List<AttachmentRef>, added: List<AttachmentRef>): List<AttachmentRef> {
+        if (added.isEmpty()) return previous
+        return (added.asReversed() + previous.asReversed()).distinctBy(AttachmentRef::path).sortedByDescending { it.receivedAt }
+            .take(MAX_ARCHIVED_ATTACHMENTS).asReversed()
+    }
+
+    /** 已压缩旧轮次仍可通过该会话的已写入派发 ID 找回，清空后的新会话没有这些 ID。 */
+    @Synchronized
+    internal fun recoverAttachmentReferences(inbound: List<ChannelInbox.Inbound>) {
+        val filesDir = boundFilesDir ?: return
+        val snapshot = _conversations.value
+        val updated = snapshot.toMutableMap()
+        val byConversation = inbound.asSequence()
+            .filter { it.sourceChannelId.isNotBlank() && it.from.isNotBlank() && it.mediaPath.isNotBlank() }
+            .groupBy { key(channelReplyScope(it.sourceChannelId, it.replyRouteId), it.from) }
+        for ((key, entries) in byConversation) {
+            val current = snapshot[key] ?: continue
+            val existingPaths = current.attachmentReferences().mapTo(mutableSetOf()) { it.path }
+            val writtenTurns = current.recentDispatchTurnIds.toSet()
+            val activeDispatches = current.turns.filter { it.role == "user" }.mapTo(mutableSetOf()) { it.dispatchId }
+            val recovered = entries.mapNotNull { entry ->
+                val turnId = channelDispatchTurnIdentity(entry.dispatchId, "user")
+                if (turnId == null || turnId !in writtenTurns || entry.dispatchId in activeDispatches ||
+                    entry.mediaPath in existingPaths
+                ) return@mapNotNull null
+                val file = runCatching { resolveChannelAttachment(filesDir, entry.mediaPath) }
+                    .onFailure { Logger.w(TAG, "Could not verify a previously received attachment: ${it.javaClass.simpleName}") }
+                    .getOrNull()
+                    ?: return@mapNotNull null
+                AttachmentRef(file.path, entry.timestamp)
+            }
+            val archive = retainAttachmentReferences(current.archivedAttachments, recovered)
+            if (archive == current.archivedAttachments) continue
+            val restored = current.copy(archivedAttachments = archive)
+            if (persistConversation(key, restored)) updated[key] = restored
+        }
+        _conversations.value = updated
     }
 
     /** 清空单个对话。删分片成功才更新内存,保证界面与磁盘一致。 */

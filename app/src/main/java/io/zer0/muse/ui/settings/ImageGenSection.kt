@@ -38,8 +38,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
-import io.zer0.ai.core.ProviderType
 import io.zer0.muse.R
+import io.zer0.muse.data.media.MediaGenerationRoute
+import io.zer0.muse.data.media.MediaGenerationRouting
 import io.zer0.muse.data.ImageGenConfig
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.ui.common.form.MuseChip
@@ -48,6 +49,7 @@ import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
@@ -68,27 +70,24 @@ fun ImageGenSection(settings: SettingsRepository = koinInject(), scope: Coroutin
     var localConfig by remember(config) { mutableStateOf(config) }
     var showModelSelector by remember { mutableStateOf(false) }
     val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = null)
+    val activeProviderId by settings.activeProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
 
-    val imageProviders = remember(providers) {
-        providers?.filter {
-            it.enabled && (it.type == ProviderType.OPENAI || it.type == ProviderType.GEMINI)
-        } ?: emptyList()
+    val imageProviders = remember(providers) { providers.orEmpty().filter(MediaGenerationRouting::imageCandidate) }
+    val route = remember(providers, activeProviderId, localConfig.providerId, localConfig.modelId) {
+        MediaGenerationRouting.resolveImage(providers.orEmpty(), activeProviderId, localConfig.providerId, localConfig.modelId)
     }
-    val selectedProvider = remember(localConfig.providerId, imageProviders) {
-        imageProviders.firstOrNull { it.id == localConfig.providerId }
-    }
-    val selectedModel = remember(localConfig.modelId, selectedProvider) {
-        selectedProvider?.models?.firstOrNull { it.id == localConfig.modelId }
+    val ready = route as? MediaGenerationRoute.Ready
+    val selectedProvider = ready?.provider ?: providers?.firstOrNull { it.id == localConfig.providerId }
+    val selectedModelName = ready?.let { current ->
+        current.provider.models.firstOrNull { it.id == current.modelId }?.name ?: current.modelId
     }
 
     fun update(change: (ImageGenConfig) -> ImageGenConfig) {
-        localConfig = change(localConfig)
-        scope.launch { settings.saveImageGenConfig(localConfig) }
+        val updated = change(localConfig)
+        localConfig = updated
+        scope.launch { settings.saveImageGenConfig(updated) }
     }
 
-    val selectProviderText = stringResource(R.string.settings_image_gen_select_provider)
-    val selectModelText = stringResource(R.string.settings_image_gen_select_model)
-    val selectDefaultText = stringResource(R.string.settings_image_gen_select_default)
 
     CardGroup(title = { Text(stringResource(R.string.settings_image_gen_section)) }) {
         if (providers == null) {
@@ -115,15 +114,18 @@ fun ImageGenSection(settings: SettingsRepository = koinInject(), scope: Coroutin
                 },
                 headlineContent = {
                     Text(
-                        text = when {
-                            selectedProvider == null -> selectProviderText
-                            selectedModel == null -> selectModelText
-                            else -> selectedModel.name
-                        },
+                        selectedModelName?.takeIf { it.isNotBlank() }
+                            ?: stringResource(if (ready != null) R.string.media_creation_service_default else R.string.settings_image_gen_select_model),
                     )
                 },
                 supportingContent = {
-                    Text(text = selectedProvider?.displayName ?: selectDefaultText)
+                    val status = when (route) {
+                        is MediaGenerationRoute.Ready -> {
+                            route.provider.displayName
+                        }
+                        is MediaGenerationRoute.Unavailable -> stringResource(route.issue.messageRes)
+                    }
+                    Text(status)
                 },
                 trailingContent = { ChevronRight() },
             )
@@ -198,6 +200,10 @@ private fun ImageModelSelectorDialog(
         title = stringResource(R.string.settings_image_gen_select_model),
         onDismissRequest = onDismiss,
     ) {
+        MuseListItem(
+            onClick = { onSelect("", "") },
+            headlineContent = { Text(stringResource(R.string.media_creation_follow_active)) },
+        )
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -235,10 +241,9 @@ private fun ImageModelSelectorDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (models.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.settings_image_gen_no_model),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    MuseListItem(
+                        onClick = { onSelect(provider.id, "") },
+                        headlineContent = { Text(stringResource(R.string.media_creation_service_default)) },
                     )
                 } else {
                     LazyVerticalGrid(

@@ -36,6 +36,12 @@ sealed interface MuseNotificationTarget {
         override val requestKey: String = "agent-decision:$sessionId:$taskId"
     }
 
+    data class RoutineWorkflowResult(val sessionId: String, val runId: String) : MuseNotificationTarget {
+        override val deepLink: Uri = Uri.parse("muse://session/${Uri.encode(sessionId)}")
+            .buildUpon().appendQueryParameter("routineWorkflowRunId", runId).build()
+        override val requestKey: String = "routine-workflow:$sessionId:$runId"
+    }
+
     data class ProactiveOutcome(val sessionId: String, val outcomeId: String) : MuseNotificationTarget {
         override val deepLink: Uri =
             Uri.parse("muse://session/${Uri.encode(sessionId)}")
@@ -50,9 +56,11 @@ sealed interface MuseNotificationTarget {
         override val requestKey: String = "scheduled-tasks"
     }
 
-    data class ScheduledTask(val taskId: String) : MuseNotificationTarget {
-        override val deepLink = Uri.parse("muse://scheduled-task/${Uri.encode(taskId)}")
-        override val requestKey: String = "scheduled-task:$taskId"
+    data class ScheduledTask(val taskId: String, val executionId: String? = null) : MuseNotificationTarget {
+        override val deepLink: Uri = Uri.parse("muse://scheduled-task/${Uri.encode(taskId)}").let { taskUri ->
+            if (executionId == null) taskUri else taskUri.buildUpon().appendQueryParameter("executionId", executionId).build()
+        }
+        override val requestKey: String = if (executionId == null) "scheduled-task:$taskId" else "scheduled-task:$taskId:$executionId"
     }
 
     data object QuickNotes : MuseNotificationTarget {

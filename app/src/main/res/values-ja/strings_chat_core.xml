@@ -569,4 +569,18 @@
     <string name="chat_thinking_active_topic">思考中 · %1$s</string>
     <string name="chat_thinking_done_duration">%1$d 秒間思考</string>
     <string name="chat_thinking_done">思考プロセス</string>
+    <string name="chat_artifact_file_location_unconfirmed">元のファイルが移動または変更された可能性があります。再リンクできます。</string>
+    <string name="chat_artifact_relink">再リンク</string>
+    <string name="chat_artifact_choose_file">ファイルを選択</string>
+    <string name="chat_artifact_choose_empty">このフォルダにファイルはありません。</string>
+    <string name="chat_artifact_relink_legacy">選んだファイルを確認してください。確定すると、カードからそのファイルを開けます。</string>
+    <string name="chat_artifact_relink_unavailable">選んだファイルを読み取れません。フォルダのアクセス権を確認するか、別のファイルを選んでください。</string>
+    <string name="chat_artifact_relink_mismatch">元のファイルと一致しません。元のファイルを選んでください。</string>
+    <string name="chat_artifact_relink_changed">カードが更新されました。ファイルを選び直してください。</string>
+    <string name="chat_artifact_relink_failed">ファイルの場所を保存できませんでした。もう一度お試しください。</string>
+    <string name="chat_native_link_unavailable">このリンクは利用できなくなりました。</string>
+    <string name="chat_media_selection_expired">元の下書きは閉じられました。写真や動画を選び直してください。</string>
+    <string name="chat_media_selection_limit">一度に追加できる写真や動画は %1$d 件までです。</string>
+    <string name="chat_media_picker_unavailable">写真選択画面を開けませんでした。もう一度お試しください。</string>
+    <string name="asr_capture_timeout">音声認識がタイムアウトしました。もう一度お試しください。</string>
 </resources>

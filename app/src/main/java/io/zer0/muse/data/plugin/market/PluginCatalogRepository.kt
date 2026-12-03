@@ -217,7 +217,7 @@ internal class PluginCatalogRepository(
         } else {
             CatalogSnapshot(
                 signedCatalog = current,
-                entries = current.payload.entries,
+                entries = current.payload.installableEntries,
                 error = null,
             )
         }

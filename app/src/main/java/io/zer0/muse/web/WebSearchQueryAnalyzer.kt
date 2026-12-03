@@ -71,6 +71,8 @@ object WebSearchQueryAnalyzer {
 
     /** 单独一个 token 形如 key:value 才算操作符；含 :// 的是 URL，直接跳过。 */
     private val OPERATOR_TOKEN = Regex("^([a-zA-Z]+):(\\S+)$")
+    private val WHITESPACE = Regex("\\s+")
+    private val TOPIC_DELIMITERS = Regex("[\\s,，。、;；:：!！?？()（）\\[\\]\"'“”‘’/]+")
 
     /** 词权重：数字/ASCII 专名 > 长词 > 通用短词。近似 IDF，仅用于排序相对次序。 */
     private fun weightOf(term: String): Double {
@@ -106,7 +108,7 @@ object WebSearchQueryAnalyzer {
         val titleContains = mutableListOf<String>()
         val unsupported = mutableListOf<String>()
         val keptTokens = mutableListOf<String>()
-        original.split(Regex("\\s+")).filter { it.isNotBlank() }.forEach { token ->
+        original.split(WHITESPACE).filter { it.isNotBlank() }.forEach { token ->
             if (token.contains("://")) {
                 keptTokens += token // URL 不是操作符
                 return@forEach
@@ -149,7 +151,7 @@ object WebSearchQueryAnalyzer {
         val fillers = ZH_STOP_WORDS + ZH_WEAK_WORDS.filter { it.length >= 2 }
         val zhCleaned = fillers.fold(topicSource) { acc, word -> acc.replace(word, " ") }
         val candidates = zhCleaned
-            .split(Regex("[\\s,，。、;；:：!！?？()（）\\[\\]\"'“”‘’/]+"))
+            .split(TOPIC_DELIMITERS)
             .map { it.trim() }
             .filter { it.isNotBlank() }
 

@@ -34,6 +34,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,7 +50,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -70,6 +73,9 @@ import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.common.markdown.FrontmatterParser
 import io.zer0.muse.perf.MarkdownParseCache
+import io.zer0.muse.tools.NativeChatDestination
+import io.zer0.muse.ui.navigation.LocalNativeChatLinkOpener
+import io.zer0.muse.ui.navigation.LocalNativeChatLinkSource
 import io.zer0.muse.ui.chat.ChatScreen
 import io.zer0.muse.ui.chat.MessageBubble
 import io.zer0.muse.ui.common.feedback.MuseToast
@@ -612,6 +618,38 @@ private fun LinkableText(
         return
     }
     val context = LocalContext.current
+    val nativeSource by rememberUpdatedState(LocalNativeChatLinkSource.current)
+    val nativeOpener by rememberUpdatedState(LocalNativeChatLinkOpener.current)
+
+    fun openNativeUrl(url: String): Boolean {
+        if (!NativeChatDestination.isNativeUrl(url)) return false
+        val destination = NativeChatDestination.parse(url)
+        val source = nativeSource
+        val opener = nativeOpener
+        if (destination != null && source != null && opener != null) {
+            opener(source, destination)
+        } else {
+            MuseToast.show(context.getString(R.string.chat_native_link_unavailable))
+        }
+        return true
+    }
+
+    val nativeLinks = remember(annotatedText) {
+        annotatedText.getStringAnnotations("URL", 0, annotatedText.length)
+            .filter { NativeChatDestination.parse(it.item) != null }
+            .distinctBy { it.item }
+    }
+    val accessibleModifier = if (nativeLinks.isNotEmpty() && nativeSource != null && nativeOpener != null) {
+        modifier.semantics {
+            customActions = nativeLinks.map { link ->
+                CustomAccessibilityAction(annotatedText.subSequence(link.start, link.end).text) {
+                    openNativeUrl(link.item)
+                }
+            }
+        }
+    } else {
+        modifier
+    }
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     // v1.97: 待确认的 URL(null 表示无待确认链接)
     var pendingUrl by remember { mutableStateOf<String?>(null) }
@@ -634,7 +672,7 @@ private fun LinkableText(
         style = style,
         color = color,
         onTextLayout = { layoutResult = it },
-        modifier = modifier.pointerInput(annotatedText) {
+        modifier = accessibleModifier.pointerInput(annotatedText) {
             detectTapGestures(
                 // v1.97: 长按直接打开(跳过确认,同时自动开启"本会话不再确认")
                 onLongPress = { offset ->
@@ -647,6 +685,7 @@ private fun LinkableText(
                         onLongPressOutside?.invoke()
                         return@detectTapGestures
                     }
+                    if (NativeChatDestination.isNativeUrl(url)) return@detectTapGestures
                     if (!url.startsWith("http://") && !url.startsWith("https://")) {
                         MuseToast.show(context.getString(R.string.markdown_only_http))
                         return@detectTapGestures
@@ -660,6 +699,7 @@ private fun LinkableText(
                     val pos = layout.getOffsetForPosition(offset)
                     val url = annotatedText.getStringAnnotations("URL", pos, pos)
                         .firstOrNull()?.item ?: return@detectTapGestures
+                    if (openNativeUrl(url)) return@detectTapGestures
                     if (!url.startsWith("http://") && !url.startsWith("https://")) {
                         MuseToast.show(context.getString(R.string.markdown_only_http))
                         return@detectTapGestures

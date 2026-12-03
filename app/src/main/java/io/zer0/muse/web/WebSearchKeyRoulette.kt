@@ -13,10 +13,11 @@ import io.zer0.ai.util.KeyRoulette
 object WebSearchKeyRoulette {
 
     private val roulette = KeyRoulette()
+    private val KEY_DELIMITERS = Regex("[,，;；\\r\\n]+")
 
     /** 批量粘贴解析：逗号、换行、中文逗号/分号都当分隔符，去重且保序。 */
     fun parse(raw: String): List<String> = raw
-        .split(Regex("[,，;；\\r\\n]+"))
+        .split(KEY_DELIMITERS)
         .map { it.trim() }
         .filter { it.isNotBlank() }
         .distinct()

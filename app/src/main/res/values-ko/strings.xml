@@ -70,9 +70,21 @@
 <string name="voice_reconnecting">네트워크 오류가 발생했습니다. 다시 연결하는 중…</string>
 
 <!-- 前端修复 (i18n-6): stop button a11y label on voice message bar -->
-<string name="voice_stop_recording">Stop recording</string>
+<string name="voice_stop_recording">녹음 중지</string>
     <string name="voice_conversation_cd_idle">탭하여 대화 시작</string>
-    <string name="voice_conversation_cd_listening">녹음 중, 탭하여 중단</string>
+    <string name="voice_conversation_open">음성 대화</string>
+    <string name="voice_conversation_recognition_local">이 기기에서 음성을 텍스트로 변환해요</string>
+    <string name="voice_conversation_recognition_cloud">녹음은 선택한 온라인 음성 인식 서비스로 전송돼요</string>
+    <string name="voice_conversation_recognition_setup">음성 설정에서 기기 내 인식 또는 온라인 인식을 선택하세요</string>
+    <string name="voice_conversation_transcript">변환된 텍스트</string>
+    <string name="voice_conversation_record_more">녹음 계속</string>
+    <string name="voice_conversation_finishing">음성을 텍스트로 변환하는 중…</string>
+    <string name="voice_conversation_send_failed">보낼 수 없어요. 다시 시도해 주세요.</string>
+    <string name="voice_conversation_reply_failed">응답을 받지 못했어요. 채팅에서 확인해 주세요.</string>
+    <string name="voice_conversation_playback_failed">응답을 읽어 줄 수 없어요. 채팅에서 확인해 주세요.</string>
+    <string name="voice_conversation_idle_tap_hint">변환된 텍스트를 확인한 뒤 보내면 응답을 읽어 드려요.</string>
+    <string name="voice_conversation_listening_finish_hint">말을 마치면 탭하여 변환된 텍스트를 확인하세요.</string>
+    <string name="voice_conversation_cd_listening">녹음 중이에요. 탭하여 끝내세요.</string>
     <string name="voice_conversation_cd_thinking">AI 생각 중, 탭하여 중단</string>
     <string name="voice_conversation_cd_speaking">읽는 중, 탭하여 중단</string>
 

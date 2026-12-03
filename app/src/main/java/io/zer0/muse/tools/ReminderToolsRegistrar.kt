@@ -146,6 +146,7 @@ class ReminderToolsRegistrar(
      * 一条提醒的可读状态：让用户分得清「排上了会准时」「只能不准时地响」「可能根本不会响」。
      */
     private fun statusText(entry: ReminderEntry): String = when {
+        entry.deliveryFailed -> context.getString(R.string.tool_reminder_status_undelivered)
         entry.scheduleError != null -> context.getString(R.string.tool_reminder_status_unscheduled)
         entry.alarmLive && entry.scheduledExact -> context.getString(R.string.tool_reminder_status_scheduled)
         entry.alarmLive -> context.getString(R.string.tool_reminder_status_inexact)

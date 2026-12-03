@@ -140,8 +140,17 @@ object WorkspaceLocation {
     /** 真正搬：先复制，完整成功之后才删源目录；失败时清掉目标并退回私有目录。 */
     private fun moveTree(context: Context, source: File, target: File): Migration = runCatching {
         target.ensureDir()
-        val copied = copyTree(source, target)
-        if (!source.deleteRecursively()) {
+        val children = source.listFiles().orEmpty().filterNot { it.name == "skills" }
+        var copied = 0
+        for (child in children) {
+            val destination = File(target, child.name)
+            if (child.isDirectory) {
+                check(destination.isDirectory || destination.mkdirs()) { "无法创建目标目录" }
+                copied += copyTree(child, destination)
+            }
+            else { child.copyTo(destination, overwrite = false); copied++ }
+        }
+        if (children.any { !it.deleteRecursively() }) {
             Logger.w(TAG, "源目录未完全删除，保留原样: ${source.absolutePath}")
         }
         setPrefersDownloads(context, true)

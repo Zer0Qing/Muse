@@ -44,6 +44,9 @@ class AutomationWorkflowVirtualDisplayLeaseTest {
                 displayLeases = leases,
             )
 
+            // 断点日志只接受「在原计划末尾续跑」：同一 run 换掉已记录步骤会被拒绝
+            // （重放保护）。所以先让两个 run 各自 ensure 拿到同一块屏，再各自续跑 close，
+            // 这样才真正测到「两个 owner 同时持有」时的释放顺序。
             assertFalse(
                 first.run(
                     listOf(AutomationWorkflowStep(action = "virtual_ensure")),
@@ -57,19 +60,25 @@ class AutomationWorkflowVirtualDisplayLeaseTest {
                 ).isError,
             )
 
-            assertTrue(
+            assertFalse(
                 first.run(
-                    listOf(AutomationWorkflowStep(action = "virtual_close", displayId = 42)),
+                    listOf(
+                        AutomationWorkflowStep(action = "virtual_ensure"),
+                        AutomationWorkflowStep(action = "virtual_close", displayId = 42),
+                    ),
                     runId = "run-a",
-                ).isError.not(),
+                ).isError,
             )
             coVerify(exactly = 0) { client.destroy(42) }
 
-            assertTrue(
+            assertFalse(
                 second.run(
-                    listOf(AutomationWorkflowStep(action = "virtual_close", displayId = 42)),
+                    listOf(
+                        AutomationWorkflowStep(action = "virtual_ensure"),
+                        AutomationWorkflowStep(action = "virtual_close", displayId = 42),
+                    ),
                     runId = "run-b",
-                ).isError.not(),
+                ).isError,
             )
             coVerify(exactly = 1) { client.destroy(42) }
         } finally {

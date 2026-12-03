@@ -14,7 +14,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -225,17 +224,19 @@ class McpClient(
     private val _oauthStatus = MutableStateFlow(McpOAuthStatus.IDLE)
     val oauthStatus: StateFlow<McpOAuthStatus> = _oauthStatus.asStateFlow()
 
-    /** 当前 SSE 连接(用于 close 时取消)。 */
-    @Volatile
-    private var eventSource: EventSource? = null
+    private class SseAttempt {
+        val endpoint = Channel<String>(capacity = 1)
+        var receivedEndpoint = false
+        var source: EventSource? = null
+        var postUrl: String? = null
+    }
+
+    // 先登记连接再创建 EventSource，回调可能在 newEventSource 返回前抵达。
+    private var sseAttempt: SseAttempt? = null
 
     /** P1-A: stdio 传输(本地子进程)。 */
     @Volatile
     private var stdioTransport: McpStdioTransport? = null
-
-    /** SSE 传输模式下的 POST endpoint(server 通过 endpoint 事件告知)。 */
-    @Volatile
-    private var postEndpoint: String? = null
 
     /**
      * Streamable HTTP 会话 ID。
@@ -300,6 +301,9 @@ class McpClient(
     @Volatile
     private var pendingPkce: McpOAuthFlow.PkcePair? = null
     private val oauthCompletionMutex = Mutex()
+    private val oauthStoreMutex = Mutex()
+    private val oauthRefreshMutex = Mutex()
+    private val oauthGeneration = java.util.concurrent.atomic.AtomicLong()
 
     /** Sanitized reason the most recent OAuth attempt needs user action. */
     @Volatile
@@ -361,6 +365,8 @@ class McpClient(
             ) {
                 return
             }
+            reconnectAttempts = 0
+            _state.value = McpConnectionState.CONNECTING
             scope.launch { connect() }
         }
     }
@@ -388,14 +394,14 @@ class McpClient(
             throw ce
         } catch (_: Exception) {
             Logger.e(TAG, "[${config.name}] MCP 连接流程异常,已转入重连/失败状态")
-            if (!closed && _state.value != McpConnectionState.FAILED) {
+            synchronized(this) {
+                stopSseAttempt()
                 scheduleReconnect()
             }
         }
     }
 
     private suspend fun connectInternal() {
-        _state.value = McpConnectionState.CONNECTING
         // 每次新建 Streamable HTTP 连接都必须从 initialize 重新取得会话 ID。
         streamableSessionId = null
         negotiatedProtocolVersion = PROTOCOL_VERSION
@@ -406,7 +412,9 @@ class McpClient(
         // Phase 10.4: OAuth 模式下先校验 token
         if (oauthEnabled && !ensureValidToken()) {
             Logger.w(TAG, "[${config.name}] OAuth token 无效或未授权,转 NEEDS_AUTH")
-            _state.value = McpConnectionState.NEEDS_AUTH
+            synchronized(this) {
+                if (!closed) _state.value = McpConnectionState.NEEDS_AUTH
+            }
             return
         }
         if (config.feishuAuth.enabled && !ensureFeishuTenantToken()) {
@@ -421,20 +429,25 @@ class McpClient(
             McpTransportType.STDIO -> connectStdio()
         }
 
-        if (connected) {
-            val wasReconnect = reconnectAttempts > 0
+        val wasReconnect = synchronized(this) {
+            if (closed) return
+            if (!connected || (config.transportType == McpTransportType.SSE && sseAttempt == null) ||
+                _state.value != McpConnectionState.CONNECTING
+            ) {
+                stopSseAttempt()
+                Logger.w(TAG, "[${config.name}] 连接失败")
+                scheduleReconnect()
+                return
+            }
+            val retrying = reconnectAttempts > 0
             reconnectAttempts = 0
             _state.value = McpConnectionState.CONNECTED
             Logger.i(TAG, "[${config.name}] 已连接,server=${serverInfo?.name}:${serverInfo?.version}")
-            // P2-24: 重连成功后通知 Registry 同步状态并刷新工具(首次连接走 connectServer 的 registerTools)
-            if (wasReconnect) {
-                runCatching { onReconnected?.invoke() }
-                    .onFailure { Logger.w(TAG, "[${config.name}] onReconnected 回调异常") }
-            }
-        } else {
-            if (_state.value == McpConnectionState.NEEDS_AUTH) return
-            Logger.w(TAG, "[${config.name}] 连接失败")
-            scheduleReconnect()
+            retrying
+        }
+        if (wasReconnect) {
+            runCatching { onReconnected?.invoke() }
+                .onFailure { Logger.w(TAG, "[${config.name}] onReconnected 回调异常") }
         }
     }
 
@@ -444,33 +457,29 @@ class McpClient(
      * 确保 OAuth token 有效:加载缓存 → 检查过期 → refresh。
      * @return true 表示当前有有效 token;false 表示未授权 / refresh 失败(需重新授权)
      */
-    private suspend fun ensureValidToken(forceRefresh: Boolean = false): Boolean {
+    internal suspend fun ensureValidToken(forceRefresh: Boolean = false): Boolean = oauthRefreshMutex.withLock {
+        refreshTokenIfNeeded(forceRefresh)
+    }
+
+    private suspend fun refreshTokenIfNeeded(forceRefresh: Boolean): Boolean {
         if (!oauthEnabled) return true
-        // 首次加载:从 DataStore 读缓存
-        if (oauthToken == null) {
-            oauthToken = settings?.getMcpToken(config.id)
+        val generation = oauthGeneration.get()
+        val token = oauthStoreMutex.withLock {
+            if (generation != oauthGeneration.get()) return@withLock null
+            if (oauthToken == null) oauthToken = settings?.getMcpToken(config.id)
+            oauthToken
+        } ?: return false
+        if (!forceRefresh && token.isValid()) return generation == oauthGeneration.get()
+        val refreshed = if (token.canRefresh()) {
+            McpOAuthFlow.refreshAccessToken(config.oauthConfig, token.refreshToken)
+        } else null
+        return oauthStoreMutex.withLock {
+            if (generation != oauthGeneration.get()) return@withLock false
+            if (refreshed == null) settings?.clearMcpToken(config.id)
+            else settings?.saveMcpToken(config.id, refreshed)
+            oauthToken = refreshed
+            refreshed != null
         }
-        val token = oauthToken ?: return false // 未授权
-        // M-MCP2: forceRefresh=true 时强制 refresh(用于请求收到 401 后重试)
-        if (!forceRefresh && token.isValid()) return true
-        // 过期 → 尝试 refresh
-        if (!token.canRefresh()) {
-            settings?.clearMcpToken(config.id)
-            oauthToken = null
-            return false
-        }
-        Logger.d(TAG, "[${config.name}] OAuth token 过期,尝试 refresh")
-        val newToken = McpOAuthFlow.refreshAccessToken(config.oauthConfig, token.refreshToken)
-        if (newToken == null) {
-            Logger.w(TAG, "[${config.name}] OAuth refresh 失败,需重新授权")
-            settings?.clearMcpToken(config.id)
-            oauthToken = null
-            return false
-        }
-        oauthToken = newToken
-        settings?.saveMcpToken(config.id, newToken)
-        Logger.i(TAG, "[${config.name}] OAuth token refreshed,新有效期至 ${newToken.expiresAt}")
-        return true
     }
 
     /**
@@ -512,9 +521,11 @@ class McpClient(
     private fun resolvedAuthHeaders(): Map<String, String> {
         val headers = config.resolvedHeaders().toMutableMap()
         oauthToken?.takeIf { it.accessToken.isNotBlank() }?.let { token ->
+            headers.keys.removeAll { it.equals("Authorization", ignoreCase = true) }
             headers["Authorization"] = "Bearer ${token.accessToken}"
         }
         feishuTenantToken?.takeIf { it.accessToken.isNotBlank() }?.let { token ->
+            headers.keys.removeAll { it.equals("X-Lark-MCP-TAT", ignoreCase = true) }
             headers["X-Lark-MCP-TAT"] = token.accessToken
         }
         return headers
@@ -527,6 +538,7 @@ class McpClient(
      */
     fun startOAuthFlow(): String? {
         if (!oauthEnabled) return null
+        oauthGeneration.incrementAndGet()
         authFailure = null
         _oauthStatus.value = McpOAuthStatus.LAUNCHING
         val pkce = McpOAuthFlow.generatePkcePair()
@@ -541,6 +553,7 @@ class McpClient(
      * @return true 成功(token 已持久化,可调 [start] 重连);false 失败(state 不匹配 / 交换失败)
      */
     suspend fun completeOAuthFlow(redirectUri: String): Boolean = oauthCompletionMutex.withLock {
+        val generation = oauthGeneration.get()
         val pkce = pendingPkce ?: run {
             Logger.w(TAG, "[${config.name}] completeOAuthFlow 但无 pending PKCE pair")
             return@withLock false
@@ -560,25 +573,30 @@ class McpClient(
         }
         pendingPkce = null
         val token = McpOAuthFlow.exchangeCodeForToken(config.oauthConfig, code, pkce.verifier)
-        if (token == null) {
-            Logger.w(TAG, "[${config.name}] OAuth token 交换失败")
-            authFailure = "Authorization could not be completed; try again"
-            _oauthStatus.value = McpOAuthStatus.FAILED
-            return@withLock false
+        oauthStoreMutex.withLock {
+            if (generation != oauthGeneration.get()) return@withLock false
+            if (token == null) {
+                Logger.w(TAG, "[${config.name}] OAuth token 交换失败")
+                authFailure = "Authorization could not be completed; try again"
+                _oauthStatus.value = McpOAuthStatus.FAILED
+                return@withLock false
+            }
+            settings?.saveMcpToken(config.id, token)
+            oauthToken = token
+            authFailure = null
+            _oauthStatus.value = McpOAuthStatus.AUTHORIZED
+            true
         }
-        oauthToken = token
-        settings?.saveMcpToken(config.id, token)
-        authFailure = null
-        _oauthStatus.value = McpOAuthStatus.AUTHORIZED
-        Logger.i(TAG, "[${config.name}] OAuth 授权成功,token 有效期至 ${token.expiresAt}")
-        true
     }
 
     /** Phase 10.4: 撤销 OAuth 授权(清 token + PKCE,转 NEEDS_AUTH)。 */
-    suspend fun revokeOAuth() {
-        oauthToken = null
+    suspend fun revokeOAuth() = oauthStoreMutex.withLock {
+        oauthGeneration.incrementAndGet()
         pendingPkce = null
         settings?.clearMcpToken(config.id)
+        oauthToken = null
+        authFailure = null
+        _oauthStatus.value = McpOAuthStatus.REQUIRED
         _state.value = McpConnectionState.NEEDS_AUTH
         Logger.i(TAG, "[${config.name}] OAuth 授权已撤销")
     }
@@ -599,6 +617,7 @@ class McpClient(
     }
 
     fun cancelOAuthFlow() {
+        oauthGeneration.incrementAndGet()
         pendingPkce = null
         authFailure = "Authorization was cancelled; try again when ready"
         _oauthStatus.value = McpOAuthStatus.DENIED
@@ -628,14 +647,6 @@ class McpClient(
      *  3. initialize 请求通过 POST 发送,响应通过 SSE 事件返回
      */
     private suspend fun connectSse(): Boolean {
-        // H-MCP1: 重连时先取消旧 eventSource,避免资源泄漏与响应错配
-        eventSource?.cancel()
-        eventSource = null
-
-        val sseFactory = EventSources.createFactory(client)
-        val firstEventChannel = Channel<String>(Channel.CONFLATED)
-        var gotEndpoint = false
-
         val request = Request.Builder()
             .url(config.url.toHttpUrl())
             .header("Accept", "text/event-stream")
@@ -643,77 +654,67 @@ class McpClient(
             .get()
             .build()
 
+        val attempt = SseAttempt()
         val listener = object : EventSourceListener() {
-            override fun onOpen(eventSource: EventSource, response: Response) {
-                if (!response.isSuccessful) {
-                    Logger.w(TAG, "[${config.name}] SSE 连接 HTTP ${response.code}")
-                    firstEventChannel.close()
-                    eventSource.cancel()
-                }
-            }
 
             override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
-                // MCP 2024-11-05: 首个事件 type="endpoint",data 是 POST URL
-                if (type == "endpoint" && !gotEndpoint) {
-                    gotEndpoint = true
-                    postEndpoint = resolvePostUrl(data)
-                    Logger.d(TAG, "[${config.name}] SSE endpoint received")
-                    firstEventChannel.trySend("endpoint")
-                } else {
-                    // 普通事件: data 是 JSON-RPC 响应/通知
-                    handleSseEvent(data)
+                synchronized(this@McpClient) {
+                    if (sseAttempt !== attempt) return
+                    if (type == "endpoint" && !attempt.receivedEndpoint) {
+                        attempt.receivedEndpoint = true
+                        attempt.endpoint.trySend(data)
+                    } else if (attempt.receivedEndpoint) {
+                        handleSseEvent(attempt, data)
+                    }
                 }
             }
 
-            override fun onClosed(eventSource: EventSource) {
-                Logger.w(TAG, "[${config.name}] SSE 连接关闭")
-                if (!closed) scheduleReconnect()
-            }
+            override fun onClosed(eventSource: EventSource) = endSseAttempt(attempt, null)
 
-            override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                // v1.113: 区分"协程主动取消"与"真实网络故障"。
-                // OkHttp 在 Call.cancel() 时抛 IOException("Canceled"),此时不应触发重连。
-                if (closed || !scope.isActive) {
-                    firstEventChannel.close()
-                    return
-                }
-                if (t is java.io.IOException && t.message == "Canceled") {
-                    Logger.d(TAG, "[${config.name}] SSE 被 Call.cancel() 取消,不重连")
-                    firstEventChannel.close()
-                    return
-                }
-                Logger.w(TAG, "[${config.name}] SSE 连接失败 (HTTP ${response?.code ?: "network"})")
-                if (response?.code == 401) markAuthorizationRequired(response.header("WWW-Authenticate"))
-                firstEventChannel.close()
-                if (!closed && _state.value != McpConnectionState.NEEDS_AUTH) scheduleReconnect()
-            }
+            override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) =
+                endSseAttempt(attempt, response)
         }
 
-        eventSource = sseFactory.newEventSource(request, listener)
-
-        // 等 endpoint 事件(L-MCP2: 超时提取为常量)
-        val gotEp = awaitSseEndpoint(firstEventChannel, SSE_ENDPOINT_TIMEOUT_MS)
-        firstEventChannel.close()
-        if (gotEp == null || postEndpoint == null) {
-            eventSource?.cancel()
-            return false
+        synchronized(this) {
+            if (closed) return false
+            stopSseAttempt()
+            sseAttempt = attempt
+            attempt.source = EventSources.createFactory(client).newEventSource(request, listener)
         }
-        // M-MCP1: 校验 postEndpoint 与 config.url 同源,防止 Open Redirect
-        val ep = postEndpoint ?: return false
-        if (!isSameOrigin(ep, config.url)) {
+
+        val endpoint = awaitSseEndpoint(attempt.endpoint, SSE_ENDPOINT_TIMEOUT_MS)?.let(::resolvePostUrl)
+            ?: return false
+        if (!isSameOrigin(endpoint, config.url)) {
             Logger.w(TAG, "[${config.name}] SSE endpoint 与 server 不同源,拒绝连接")
-            eventSource?.cancel()
-            eventSource = null
-            postEndpoint = null
             return false
         }
-
-        // 发 initialize 请求
+        synchronized(this) {
+            if (sseAttempt !== attempt) return false
+            attempt.postUrl = endpoint
+        }
         return sendInitialize()
     }
 
+    private fun endSseAttempt(attempt: SseAttempt, response: Response?) = synchronized(this) {
+        if (sseAttempt !== attempt) return@synchronized
+        Logger.w(TAG, "[${config.name}] SSE 连接结束 (HTTP ${response?.code ?: "network"})")
+        stopSseAttempt()
+        if (response?.code == 401) markAuthorizationRequired(response.header("WWW-Authenticate"))
+        // 握手期间由 connect 处理失败，避免同一次断线消耗两次重连预算。
+        if (_state.value == McpConnectionState.CONNECTED) scheduleReconnect()
+    }
+
+    // 调用方持有生命周期锁；先解绑再取消，旧回调不能修改新连接。
+    private fun stopSseAttempt() {
+        val attempt = sseAttempt ?: return
+        sseAttempt = null
+        attempt.endpoint.close()
+        pendingRequests.values.forEach { it.close() }
+        attempt.source?.cancel()
+    }
+
     /** SSE 事件处理:解析 JSON-RPC 消息,按 response / notification / server request 分发。 */
-    private fun handleSseEvent(data: String) {
+    private fun handleSseEvent(attempt: SseAttempt, data: String) {
         if (data.isBlank()) return
         val obj = runCatching {
             AppJson.decodeFromString(JsonObject.serializer(), data)
@@ -738,7 +739,7 @@ class McpClient(
         if (methodEl != null) {
             // 有 id 且有 method: server→client request(支持 ping,未知方法返回 MethodNotFound)
             val method = (methodEl as? JsonPrimitive)?.content
-            handleServerRequest(id, method)
+            handleServerRequest(id, method, attempt)
             return
         }
 
@@ -793,8 +794,15 @@ class McpClient(
     }
 
     /** SSE 传输模式下的 POST 请求(initialize / tools/list / tools/call 等)。 */
-    private suspend fun postSseRequest(jsonRpc: String, retryOn401: Boolean = true): JsonObject? {
-        val endpoint = postEndpoint ?: return null
+    private suspend fun postSseRequest(
+        jsonRpc: String,
+        attempt: SseAttempt,
+        retryOn401: Boolean = true,
+    ): JsonObject? {
+        val endpoint = synchronized(this) {
+            if (sseAttempt !== attempt) return null
+            attempt.postUrl
+        } ?: return null
         if (config.feishuAuth.enabled && !ensureFeishuTenantToken()) return null
         val authHeaders = resolvedAuthHeaders()
         val request = Request.Builder()
@@ -819,12 +827,17 @@ class McpClient(
                             ensureFeishuTenantToken(forceRefresh = true)
                         }
                         if (refreshed) {
-                            return@withContext postSseRequest(jsonRpc, retryOn401 = false)
+                            return@withContext postSseRequest(jsonRpc, attempt, retryOn401 = false)
                         }
-                        if (oauthEnabled) markAuthorizationRequired()
+                        synchronized(this@McpClient) {
+                            if (sseAttempt === attempt && oauthEnabled) markAuthorizationRequired()
+                        }
                         return@withContext null
                     }
-                    if (resp.code == 401) markAuthorizationRequired(resp.header("WWW-Authenticate"))
+                    synchronized(this@McpClient) {
+                        if (sseAttempt !== attempt) return@withContext null
+                        if (resp.code == 401) markAuthorizationRequired(resp.header("WWW-Authenticate"))
+                    }
                     if (resp.isSuccessful) {
                         val body = resp.body.string()
                         if (body.isNotBlank() && body.trimStart().startsWith("{")) {
@@ -1485,7 +1498,7 @@ class McpClient(
      * B3-09: 处理 server→client request。
      * ping 返回空 result,未知方法返回 JSON-RPC MethodNotFound。
      */
-    private fun handleServerRequest(id: Long, method: String?) {
+    private fun handleServerRequest(id: Long, method: String?, attempt: SseAttempt? = null) {
         scope.launch {
             val response = if (method == "ping") {
                 buildJsonObject {
@@ -1506,16 +1519,16 @@ class McpClient(
                     )
                 }
             }
-            sendResponse(response)
+            sendResponse(response, attempt)
         }
     }
 
     /** 发送 JSON-RPC 响应(用于 server→client request 的回包)。 */
-    private suspend fun sendResponse(response: JsonObject) {
+    private suspend fun sendResponse(response: JsonObject, attempt: SseAttempt?) {
         val jsonStr = AppJson.encodeToString(response)
         when (config.transportType) {
             McpTransportType.STREAMABLE_HTTP -> postStreamableRequest(jsonStr)
-            McpTransportType.SSE -> postSseRequest(jsonStr)
+            McpTransportType.SSE -> if (attempt != null) postSseRequest(jsonStr, attempt)
             McpTransportType.STDIO -> stdioTransport?.send(jsonStr)
         }
     }
@@ -1576,20 +1589,7 @@ class McpClient(
                 withTimeoutOrNull(timeoutMs) { RequestOutcome(postStreamableRequest(jsonStr), completed = true) }
                     ?: RequestOutcome(response = null, completed = false)
             }
-            McpTransportType.SSE -> {
-                val channel = Channel<JsonObject>(Channel.CONFLATED)
-                pendingRequests[id] = channel
-                try {
-                    withTimeoutOrNull(timeoutMs) {
-                        val directResponse = postSseRequest(jsonStr)
-                        val response = directResponse ?: channel.receiveCatching().getOrNull()
-                        RequestOutcome(response, completed = true)
-                    }
-                        ?: RequestOutcome(response = null, completed = false)
-                } finally {
-                    pendingRequests.remove(id)
-                }
-            }
+            McpTransportType.SSE -> sendSseTransportRequest(id, jsonStr, timeoutMs)
             McpTransportType.STDIO -> {
                 // P1-A: 注册 pending channel -> 写 stdin -> 等 stdout 行响应
                 val channel = Channel<JsonObject>(Channel.CONFLATED)
@@ -1610,6 +1610,21 @@ class McpClient(
             }
         }
 
+    private suspend fun sendSseTransportRequest(id: Long, jsonStr: String, timeoutMs: Long): RequestOutcome {
+        val channel = Channel<JsonObject>(Channel.CONFLATED)
+        val attempt = synchronized(this) {
+            sseAttempt?.also { pendingRequests[id] = channel }
+        } ?: return RequestOutcome(response = null, completed = true)
+        try {
+            return withTimeoutOrNull(timeoutMs) {
+                val response = postSseRequest(jsonStr, attempt) ?: channel.receiveCatching().getOrNull()
+                RequestOutcome(response, completed = true)
+            } ?: RequestOutcome(response = null, completed = false)
+        } finally {
+            pendingRequests.remove(id)
+        }
+    }
+
     /** 发送 JSON-RPC 通知(无 id,无响应)。 */
     private suspend fun sendNotification(method: String) {
         val request = buildJsonObject {
@@ -1619,7 +1634,10 @@ class McpClient(
         val jsonStr = AppJson.encodeToString(request)
         when (config.transportType) {
             McpTransportType.STREAMABLE_HTTP -> postStreamableRequest(jsonStr)
-            McpTransportType.SSE -> postSseRequest(jsonStr)
+            McpTransportType.SSE -> {
+                val attempt = synchronized(this) { sseAttempt }
+                if (attempt != null) postSseRequest(jsonStr, attempt)
+            }
             McpTransportType.STDIO -> stdioTransport?.send(jsonStr)
         }
     }
@@ -1630,16 +1648,18 @@ class McpClient(
      * 指数退避重连:base * 2^attempt,上限 30s。
      * 达到 [McpServerConfig.maxReconnectAttempts] 转 FAILED 状态。
      */
-    private fun scheduleReconnect() {
-        if (closed) return
+    private fun scheduleReconnect() = synchronized(this) {
+        if (closed || _state.value == McpConnectionState.NEEDS_AUTH ||
+            _state.value == McpConnectionState.RECONNECTING || _state.value == McpConnectionState.FAILED
+        ) return@synchronized
         if (!config.autoReconnect) {
             _state.value = McpConnectionState.FAILED
-            return
+            return@synchronized
         }
         if (reconnectAttempts >= config.maxReconnectAttempts) {
             Logger.w(TAG, "[${config.name}] 超过最大重连次数 ${config.maxReconnectAttempts},转 FAILED")
             _state.value = McpConnectionState.FAILED
-            return
+            return@synchronized
         }
 
         _state.value = McpConnectionState.RECONNECTING
@@ -1652,20 +1672,27 @@ class McpClient(
 
         scope.launch {
             delay(delayMs)
-            if (!closed) connect()
+            synchronized(this@McpClient) {
+                if (closed || _state.value != McpConnectionState.RECONNECTING) return@launch
+                _state.value = McpConnectionState.CONNECTING
+            }
+            connect()
         }
+        Unit
     }
 
     // ── 生命周期 ─────────────────────────────────────────────────────────────
 
     /** 主动关闭连接(不触发重连)。 */
     override fun close() {
-        closed = true
-        _state.value = McpConnectionState.DISCONNECTED
+        oauthGeneration.incrementAndGet()
+        synchronized(this) {
+            closed = true
+            _state.value = McpConnectionState.DISCONNECTED
+            stopSseAttempt()
+        }
         stdioTransport?.stop()
         stdioTransport = null
-        eventSource?.cancel()
-        eventSource = null
         scope.cancel()
         pendingRequests.clear()
         streamableSessionId = null

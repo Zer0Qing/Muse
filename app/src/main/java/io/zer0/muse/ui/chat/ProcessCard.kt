@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.muse.ui.common.state.MuseProgressBar
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -20,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -283,8 +283,8 @@ private fun ProcessCardProgress(doneSteps: Int, totalSteps: Int) {
             animationSpec = tween(300),
             label = "process_progress",
         )
-    LinearProgressIndicator(
-        progress = { progress },
+    MuseProgressBar(
+        progress = progress,
         modifier =
         Modifier
             .fillMaxWidth()

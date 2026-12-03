@@ -1,5 +1,6 @@
 package io.zer0.muse.backup
 
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
@@ -18,12 +19,16 @@ class BackupCloudWriteGateWiringTest {
                 ?.let { Files.newBufferedReader(it).use { reader -> reader.readText() } }
                 ?: error("BackupService.kt not found")
 
-        val latestBlock = source.substringAfter("suspend fun importFromCloud(): Pair<Int, Int>?")
-            .substringBefore("suspend fun importFromCloudFile")
-        val archiveBlock = source.substringAfter("suspend fun importFromCloudFile")
+        val cloudPreview = source.substringAfter("internal suspend fun prepareCloudImport(")
+            .substringBefore("private suspend fun prepareBackupFile")
+        val preparedImport = source.substringAfter("internal suspend fun importPrepared(")
+            .substringBefore("private suspend fun copyBackupForPreview")
+        val directImport = source.substringAfter("private suspend fun importCloudBackup(")
             .substringBefore("suspend fun restoreFromAutoBackup")
 
-        assertTrue(latestBlock.contains("withBackupImportWriteGate"))
-        assertTrue(archiveBlock.contains("withBackupImportWriteGate"))
+        assertTrue(cloudPreview.contains("downloadBackupTo"))
+        assertFalse(cloudPreview.contains("withBackupImportWriteGate"))
+        assertTrue(preparedImport.indexOf("withBackupImportWriteGate") in 0 until preparedImport.indexOf("importReader("))
+        assertTrue(directImport.indexOf("withBackupImportWriteGate") in 0 until directImport.indexOf("importReader("))
     }
 }

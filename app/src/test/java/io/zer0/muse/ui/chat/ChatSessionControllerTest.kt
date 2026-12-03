@@ -135,6 +135,28 @@ class ChatSessionControllerTest {
     }
 
     @Test
+    fun `new chat with confirmed screenshot only puts that image in its composer`() = runTest {
+        val repo = mockk<SessionRepository>(relaxed = true)
+        coEvery { repo.createSession(assistantId = "default") } returns "new-draft"
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        every { settings.defaultAssistantIdFlow } returns flowOf("default")
+        every { settings.defaultSessionPermissionModeFlow } returns flowOf(SessionPermissionMode.ASK)
+        val accessor = ScopedAccessor(
+            ChatUiState(inputState = ChatInputState(input = "旧草稿", pendingImages = listOf("old"))),
+            this,
+        )
+        val controller = controller(this, repo, accessor = accessor, settings = settings)
+
+        controller.createNewSession(initialDraft = ChatInputDraft("屏幕资料"), initialImages = listOf("screenshot"))
+        advanceUntilIdle()
+
+        assertEquals("new-draft", accessor.snapshot.currentSessionId)
+        assertEquals("屏幕资料", accessor.snapshot.input)
+        assertEquals(listOf("screenshot"), accessor.snapshot.pendingImages)
+        coVerify(exactly = 1) { repo.saveInputDraft("new-draft", "屏幕资料") }
+    }
+
+    @Test
     fun `returning to task mode withdraws a pending agent entry`() = runTest {
         val repo = mockk<SessionRepository>(relaxed = true)
         val accessor = ScopedAccessor(ChatUiState(), this)

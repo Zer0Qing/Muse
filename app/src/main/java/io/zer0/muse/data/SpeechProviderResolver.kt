@@ -1,5 +1,7 @@
 package io.zer0.muse.data
 
+import io.zer0.ai.core.Model
+import io.zer0.ai.core.ModelVerification
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.muse.asr.AsrConfig
 import io.zer0.muse.asr.AsrProviderType
@@ -14,6 +16,8 @@ enum class SpeechEndpointSource {
     PROVIDER,
     MANUAL,
 }
+
+internal enum class SpeechModelPurpose { RECOGNITION, PLAYBACK }
 
 /**
  * 一次语音请求最终生效的连接参数。
@@ -58,16 +62,26 @@ object SpeechProviderResolver {
 
     /** 跟随模式未选择模型。 */
     const val REASON_MODEL_MISSING = "model_missing"
+    const val REASON_MODEL_CAPABILITY = "model_capability"
+    const val REASON_CREDENTIALS_MISSING = "credentials_missing"
+
+    fun canFollowAsr(provider: AsrProviderType): Boolean = when (provider) {
+        AsrProviderType.SYSTEM, AsrProviderType.LOCAL_SENSEVOICE, AsrProviderType.DASHSCOPE -> false
+        AsrProviderType.DASHSCOPE_FILE, AsrProviderType.STEP, AsrProviderType.OPENAI_WHISPER,
+        AsrProviderType.OPENAI_REALTIME, AsrProviderType.AGNES -> true
+    }
 
     /** 解析 TTS(云端引擎)的实际连接参数。 */
     fun resolveMedia(config: MediaConfig, providers: List<ProviderConfig>): ResolvedSpeechEndpoint = resolve(
-        follow = config.ttsFollowProvider,
+        follow = config.ttsFollowProvider && config.ttsEngine != "system",
         providerId = config.ttsProviderId,
         modelId = config.ttsModelId,
         manualBaseUrl = config.ttsEndpoint,
         manualApiKey = config.ttsApiKey,
         manualModel = config.ttsModel,
         providers = providers,
+        purpose = SpeechModelPurpose.PLAYBACK,
+        requiresKey = config.ttsEngine != "edge",
     )
 
     /**
@@ -79,7 +93,7 @@ object SpeechProviderResolver {
      * 也不会因为供应商被删/停用而冒出一条假回退告警。
      */
     fun resolveAsr(config: AsrConfig, providers: List<ProviderConfig>): ResolvedSpeechEndpoint {
-        if (config.provider == AsrProviderType.DASHSCOPE) {
+        if (!canFollowAsr(config.provider)) {
             return manual(config.baseUrl, config.apiKey, config.model)
         }
         return resolve(
@@ -90,6 +104,8 @@ object SpeechProviderResolver {
             manualApiKey = config.apiKey,
             manualModel = config.model,
             providers = providers,
+            purpose = SpeechModelPurpose.RECOGNITION,
+            requiresKey = true,
         )
     }
 
@@ -108,6 +124,8 @@ object SpeechProviderResolver {
         manualApiKey: String,
         manualModel: String,
         providers: List<ProviderConfig>,
+        purpose: SpeechModelPurpose,
+        requiresKey: Boolean,
     ): ResolvedSpeechEndpoint {
         val manualResult = manual(manualBaseUrl, manualApiKey, manualModel)
         // 规则 1:开关关闭时开关优先级最高,供应商列表完全不参与
@@ -120,6 +138,10 @@ object SpeechProviderResolver {
             REASON_PROVIDER_DISABLED
         } else if (modelId.isBlank()) {
             REASON_MODEL_MISSING
+        } else if (requiresKey && provider.apiKey.isBlank()) {
+            REASON_CREDENTIALS_MISSING
+        } else if (provider.models.firstOrNull { it.id == modelId }?.let { !matchesPurpose(it, purpose) } == true) {
+            REASON_MODEL_CAPABILITY
         } else {
             null
         }
@@ -131,6 +153,18 @@ object SpeechProviderResolver {
             model = modelId,
             source = SpeechEndpointSource.PROVIDER,
         )
+    }
+
+    internal fun matchesPurpose(model: Model, purpose: SpeechModelPurpose): Boolean {
+        val takesAudio = "audio" in model.inputModalities
+        val makesAudio = "audio" in model.outputModalities
+        val matches = when (purpose) {
+            SpeechModelPurpose.RECOGNITION -> takesAudio && "text" in model.outputModalities
+            SpeechModelPurpose.PLAYBACK -> makesAudio && "text" in model.inputModalities
+        }
+        // Missing upstream capability declarations must still allow manually configured speech models.
+        val declaresCapabilities = model.userEdited || model.verification == ModelVerification.VERIFIED || takesAudio || makesAudio
+        return matches || !declaresCapabilities
     }
 }
 

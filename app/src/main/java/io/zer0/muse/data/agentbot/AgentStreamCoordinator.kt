@@ -10,6 +10,8 @@ import io.zer0.ai.core.ToolCall
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
+import io.zer0.common.resultOf
 import io.zer0.muse.computenode.ComputeTargetRouter
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
@@ -272,11 +274,6 @@ class AgentStreamCoordinator(
         val assigneeBotId: String = "",
     )
 
-    data class SteerAction(
-        val taskId: String,
-        val instruction: String,
-    )
-
     @Serializable
     data class ChoiceOption(
         val id: String,
@@ -337,7 +334,6 @@ class AgentStreamCoordinator(
         val citationUrls: List<String> = emptyList(),
         val reactions: List<ReactionAction> = emptyList(),
         val dispatches: List<MissionDispatch> = emptyList(),
-        val steerings: List<SteerAction> = emptyList(),
         val choiceOffer: ChoiceOffer? = null,
         val routineCreations: List<RoutineCreation> = emptyList(),
         val watcherCreations: List<WatcherCreation> = emptyList(),
@@ -352,7 +348,6 @@ class AgentStreamCoordinator(
             get() = text.isNotBlank() ||
                 reactions.isNotEmpty() ||
                 dispatches.isNotEmpty() ||
-                steerings.isNotEmpty() ||
                 choiceOffer != null ||
                 routineCreations.isNotEmpty() ||
                 watcherCreations.isNotEmpty() ||
@@ -368,7 +363,7 @@ class AgentStreamCoordinator(
 
     data class ForegroundMcpApproval(
         val requestId: String,
-        val serverId: String,
+        val serverId: String?,
         val toolName: String,
         val purpose: String,
         val argumentsJson: String,
@@ -397,7 +392,11 @@ class AgentStreamCoordinator(
          */
         memorySpaceId: String? = null,
         dynamicSystemPrompt: String = "",
+        replyPreference: String? = null,
+        selectedSkillInstructions: String? = null,
         onMcpApproval: (suspend (ForegroundMcpApproval) -> Boolean)? = null,
+        restoreGeneration: Long = ProcessWriteGate.generation,
+        onSteerMission: (suspend (taskId: String, runId: String, instruction: String) -> Boolean)? = null,
     ): TurnOutcome {
         val identityError = identity.validate()
         if (identityError != null) {
@@ -426,6 +425,7 @@ class AgentStreamCoordinator(
         val citationSet = linkedSetOf<String>()
         val collectedMetaCalls = mutableListOf<ToolCall>()
         val stickyToolNames = mutableSetOf<String>()
+        val queuedMissionInstructions = mutableSetOf<Triple<String, String, String>>()
         var streamError: String? = null
         var reasoningStartedAtMs: Long? = null
         var reasoningDurationMs: Long? = null
@@ -436,7 +436,7 @@ class AgentStreamCoordinator(
 
         val currentUserMessage = UIMessage(
             role = MessageRole.USER,
-            content = userText,
+            content = modelTextWithTurnAttachments(userText, replyPreference, selectedSkillInstructions),
             imageBase64List = inputImageBase64List,
         )
         val systemMessages = buildList {
@@ -685,18 +685,16 @@ class AgentStreamCoordinator(
                 }
 
             val metaCalls = roundToolCalls.filter { it.name in AGENT_META_NAMES }
-            val execCalls = if (hostToolset != null) {
-                roundToolCalls.filter { it.name !in AGENT_META_NAMES }
-            } else {
-                emptyList()
+            val execCalls = roundToolCalls.filter {
+                it.name in MISSION_TOOLS || (hostToolset != null && it.name !in AGENT_META_NAMES)
             }
             collectedMetaCalls += metaCalls
             if (roundToolCalls.isNotEmpty() && hostToolset == null) {
-                collectedMetaCalls += roundToolCalls.filterNot { it in metaCalls }
+                collectedMetaCalls += roundToolCalls.filter { it.name !in MISSION_TOOLS && it !in metaCalls }
             }
 
             val activeToolset = hostToolset
-            if (execCalls.isEmpty() || streamError != null || activeToolset == null) {
+            if (execCalls.isEmpty() || streamError != null) {
                 break@loop
             }
             val roundSignature = execCalls.joinToString("|") { "${it.name}:${it.arguments}" }
@@ -723,14 +721,17 @@ class AgentStreamCoordinator(
                         toolCallId = tc.id,
                     )
                 } else {
-                    val toolOutput = executeForegroundHostTool(
-                        identity = identity,
-                        tc = tc,
-                        hostToolset = activeToolset,
-                        spaceId = turnSpaceId,
-                        onMcpApproval = onMcpApproval,
-                    )
-                    stickyToolNames += tc.name
+                    val toolOutput = when {
+                        tc.name in MISSION_TOOLS -> {
+                            if (currentRequestRevision() > identity.requestRevision) return TurnOutcome(requestSuperseded = true)
+                            executeMissionTool(tc, identity, restoreGeneration, queuedMissionInstructions, onSteerMission)
+                        }
+                        activeToolset != null -> {
+                            stickyToolNames += tc.name
+                            executeForegroundHostTool(identity, tc, activeToolset, turnSpaceId, onMcpApproval)
+                        }
+                        else -> "Error: Tool unavailable in this turn."
+                    }
                     conversationMessages += UIMessage(
                         role = MessageRole.TOOL,
                         content = toolOutput.take(MAX_FOREGROUND_TOOL_RESULT_CHARS),
@@ -777,7 +778,7 @@ class AgentStreamCoordinator(
         val effectiveText = when {
             cleanReplyText.isNotBlank() -> cleanReplyText
             finalDispatches.isNotEmpty() -> DEFAULT_ACK_TEXT
-            parsed.steerings.isNotEmpty() -> DEFAULT_STEER_ACK_TEXT
+            queuedMissionInstructions.isNotEmpty() -> DEFAULT_STEER_ACK_TEXT
             parsed.routineCreations.isNotEmpty() -> DEFAULT_ROUTINE_ACK_TEXT
             parsed.watcherCreations.isNotEmpty() -> DEFAULT_WATCHER_ACK_TEXT
             parsed.goalUpserts.isNotEmpty() || parsed.goalMilestoneUpdates.isNotEmpty() -> DEFAULT_GOAL_ACK_TEXT
@@ -810,6 +811,7 @@ class AgentStreamCoordinator(
                     reasoningDurationMsByItem = listOf(finalReasoningDurationMs),
                     moodByItem = listOf(finalMood.ifBlank { null }),
                     citationsByItem = listOf(finalCitations),
+                    modelId = model?.id,
                 )
             }.onFailure {
                 Logger.w(TAG, "流式回复落盘发布失败: ${it.message}", it)
@@ -826,7 +828,6 @@ class AgentStreamCoordinator(
             citationUrls = finalCitations,
             reactions = finalReactions,
             dispatches = finalDispatches,
-            steerings = parsed.steerings,
             choiceOffer = parsed.choiceOffer,
             routineCreations = parsed.routineCreations,
             watcherCreations = parsed.watcherCreations,
@@ -983,8 +984,8 @@ class AgentStreamCoordinator(
         val route = hostToolset.snapshot.routeFor(tc.name)
             ?: return ForegroundToolPreparation.Rejected("Error: 当前助手无法使用工具 ${tc.name}。")
         val store = toolConfigStore ?: return ForegroundToolPreparation.Rejected("Error: 工具策略不可用")
-        when (val localState = ToolCallGate(ToolApprovalRouter(), registry, store, settings)
-            .resolveLocalState(tc.name, tc.arguments)) {
+        val gate = ToolCallGate(ToolApprovalRouter(), registry, store, settings)
+        when (val localState = gate.resolveLocalState(tc.name, tc.arguments)) {
             is ToolApprovalState.Auto, is ToolApprovalState.Approved -> Unit
             is ToolApprovalState.Denied -> return ForegroundToolPreparation.Rejected(
                 "Error: 工具 '${tc.name}' 未获批准(${localState.reason.ifBlank { "策略不允许" }})",
@@ -995,6 +996,12 @@ class AgentStreamCoordinator(
             is ToolApprovalState.Pending -> {
                 val rejection = requestForegroundApproval(identity, tc, registry, onMcpApproval)
                 if (rejection != null) return ForegroundToolPreparation.Rejected(rejection)
+                if (tc.name in FOREGROUND_DEVICE_APPROVAL_TOOLS) {
+                    val latest = gate.resolveLocalState(tc.name, tc.arguments)
+                    if (latest is ToolApprovalState.Denied || latest is ToolApprovalState.Answered) {
+                        return ForegroundToolPreparation.Rejected("Error: 工具授权已变更，本次调用未执行。")
+                    }
+                }
             }
         }
         val executionContext = ToolExecutionContext(
@@ -1002,6 +1009,8 @@ class AgentStreamCoordinator(
             spaceId = spaceId,
             assistantId = identity.assistantId,
             sessionId = identity.sessionId,
+            allowsNativeNavigation = true,
+            allowsForegroundClipboard = true,
             onRemoteExecStarted = agentBotRepository?.let { repository ->
                 { nodeId, remoteRunId ->
                     val recorded = repository.recordRemoteExecOwner(
@@ -1024,7 +1033,9 @@ class AgentStreamCoordinator(
         onMcpApproval: (suspend (ForegroundMcpApproval) -> Boolean)?,
     ): String? {
         val definition = registry.listTools().firstOrNull { it.name == tc.name }
-        if (definition?.category != "mcp" || onMcpApproval == null) {
+        val isMcp = definition?.category == "mcp"
+        val isLocalDeviceTool = tc.name in FOREGROUND_DEVICE_APPROVAL_TOOLS && definition?.category == "built-in"
+        if (definition == null || (!isMcp && !isLocalDeviceTool) || onMcpApproval == null) {
             return "Error: 工具 '${tc.name}' 需要用户批准，但当前回合没有可用的审批入口；调用未执行。"
         }
         val requestId = "${identity.requestId}:${tc.id}:${tc.name}"
@@ -1033,22 +1044,26 @@ class AgentStreamCoordinator(
                 onMcpApproval(
                     ForegroundMcpApproval(
                         requestId = requestId,
-                        serverId = tc.name.removePrefix("mcp_").substringBefore("__"),
+                        serverId = if (isMcp) tc.name.removePrefix("mcp_").substringBefore("__") else null,
                         toolName = tc.name.substringAfter("__", tc.name),
                         purpose = definition.description.substringAfter("] ", definition.description),
-                        argumentsJson = tc.arguments.orEmpty(),
+                        argumentsJson = if (isLocalDeviceTool) {
+                            io.zer0.muse.tools.ToolDataPrivacy.safeArgumentsForPreview(tc.name, tc.arguments.orEmpty())
+                        } else {
+                            tc.arguments.orEmpty()
+                        },
                     ),
                 )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: java.io.IOException) {
-            Logger.w(TAG, "前台 MCP 审批入口异常，拒绝本次调用: ${e.message}", e)
-            return "Error: MCP 工具审批未能完成；本次调用未执行。"
+            Logger.w(TAG, "前台工具审批入口异常，拒绝本次调用: ${e.message}", e)
+            return "Error: 工具审批未能完成；本次调用未执行。"
         }
         return when (approved) {
-            null -> "Error: MCP 工具审批超时；本次调用未执行。"
-            false -> "Error: 用户拒绝了 MCP 工具 '${tc.name}' 的本次调用；调用未执行。"
+            null -> "Error: 工具审批超时；本次调用未执行。"
+            false -> "Error: 用户拒绝了工具 '${tc.name}' 的本次调用；调用未执行。"
             true -> null
         }
     }
@@ -1087,11 +1102,56 @@ class AgentStreamCoordinator(
         data class Rejected(val message: String) : ForegroundToolPreparation
     }
 
+    private suspend fun executeMissionTool(
+        toolCall: ToolCall,
+        identity: AgentTurnIdentity,
+        restoreGeneration: Long,
+        queuedInstructions: MutableSet<Triple<String, String, String>>,
+        onSteerMission: (suspend (taskId: String, runId: String, instruction: String) -> Boolean)?,
+    ): String {
+        if (!isMissionLedgerCurrent(restoreGeneration)) return "Error: Task records changed. Refresh before querying or steering."
+        return resultOf {
+            val args = json.parseToJsonElement(toolCall.arguments) as? JsonObject
+                ?: return@resultOf "Error: Expected named task arguments."
+            val taskId = args.str("task_id").trim()
+            val runId = args.str("run_id").trim().takeIf { it.isNotBlank() }
+            if (taskId.isBlank()) return@resultOf "Error: Select a task in this conversation."
+            if ("run_id" in args && runId == null) return@resultOf "Error: The run ID cannot be blank."
+            if (toolCall.name == TOOL_STEER_MISSION) {
+                val instruction = args.str("instruction").trim()
+                if (runId == null || instruction.isBlank()) return@resultOf "Error: A current run ID and instruction are required."
+                val key = Triple(taskId, runId, instruction)
+                if (key !in queuedInstructions) {
+                    if (onSteerMission?.invoke(taskId, runId, instruction) != true) {
+                        return@resultOf "Error: This run is no longer receiving instructions."
+                    }
+                    queuedInstructions += key
+                }
+                return@resultOf buildJsonObject {
+                    put("task_id", taskId)
+                    put("run_id", runId)
+                    put("queued", true)
+                }.toString()
+            }
+            val attempt = args.str("attempt").toIntOrNull()
+            if ("attempt" in args && (attempt == null || attempt <= 0 || runId != null)) {
+                return@resultOf "Error: Provide a run ID or one positive attempt number."
+            }
+            val status = agentBotRepository?.readConversationMission(identity, restoreGeneration, taskId, runId, attempt)
+                ?: return@resultOf "Error: This task or run is unavailable in the current conversation."
+            status.toToolResult()
+        }.onError { _, error ->
+            Logger.w(TAG, "Unable to read or steer the requested task run", error)
+        }.getOrNull() ?: "Error: Task records could not be read. Try again."
+    }
+
+    private fun isMissionLedgerCurrent(restoreGeneration: Long): Boolean =
+        !ProcessWriteGate.restoring && ProcessWriteGate.generation == restoreGeneration
+
     private data class ParsedActions(
         val sayText: String,
         val reactions: List<ReactionAction>,
         val dispatches: List<MissionDispatch>,
-        val steerings: List<SteerAction>,
         val choiceOffer: ChoiceOffer?,
         val routineCreations: List<RoutineCreation>,
         val watcherCreations: List<WatcherCreation>,
@@ -1125,7 +1185,6 @@ class AgentStreamCoordinator(
         when (name) {
             TOOL_REACT -> appendReaction(args, actions)
             TOOL_LAUNCH_MISSION, ForegroundCoordinator.TOOL_DISPATCH -> appendDispatch(args, mentionTarget, actions)
-            TOOL_STEER_MISSION -> appendSteering(args, actions)
             TOOL_OFFER_CHOICES -> appendChoiceOffer(args, actions)
             TOOL_CREATE_ROUTINE -> appendRoutine(args, actions)
             TOOL_CREATE_WATCHER -> appendWatcher(args, actions)
@@ -1164,14 +1223,6 @@ class AgentStreamCoordinator(
                     target = mentionTarget,
                 ),
             )
-        }
-    }
-
-    private fun appendSteering(args: JsonObject?, actions: ParsedActionsAccumulator) {
-        val taskId = args?.str("task_id").orEmpty().trim()
-        val instruction = args?.str("instruction").orEmpty().trim()
-        if (taskId.isNotBlank() && instruction.isNotBlank()) {
-            actions.steerings += SteerAction(taskId = taskId, instruction = instruction)
         }
     }
 
@@ -1295,7 +1346,6 @@ class AgentStreamCoordinator(
         var explicitSay: String = ""
         val reactions = mutableListOf<ReactionAction>()
         val dispatches = mutableListOf<MissionDispatch>()
-        val steerings = mutableListOf<SteerAction>()
         var choiceOffer: ChoiceOffer? = null
         val routines = mutableListOf<RoutineCreation>()
         val watchers = mutableListOf<WatcherCreation>()
@@ -1306,7 +1356,6 @@ class AgentStreamCoordinator(
             sayText = fallbackText.trim().ifBlank { explicitSay },
             reactions = reactions,
             dispatches = dispatches,
-            steerings = steerings,
             choiceOffer = choiceOffer,
             routineCreations = routines,
             watcherCreations = watchers,
@@ -1391,7 +1440,7 @@ class AgentStreamCoordinator(
         private const val MAX_CHOICE_OPTIONS = 4
         private const val DEFAULT_DISPATCH_EMOJI = "👌"
         private const val DEFAULT_ACK_TEXT = "好的，我先放到后台帮你处理，弄好后马上告诉你。"
-        private const val DEFAULT_STEER_ACK_TEXT = "收到，我已把新要求同步给正在执行的任务。"
+        private const val DEFAULT_STEER_ACK_TEXT = "新要求已排队，等待任务接收。"
         private const val DEFAULT_ROUTINE_ACK_TEXT = "已经为你保存为自动化任务，随时可在任务面板管理。"
         private const val DEFAULT_WATCHER_ACK_TEXT = "好的，我先拟一条跟进项，确认后开始帮你盯。"
         private const val DEFAULT_GOAL_ACK_TEXT = "好的，目标已记下，我会按里程碑持续帮你推进。"
@@ -1399,6 +1448,7 @@ class AgentStreamCoordinator(
         const val TOOL_REACT = "react_message"
         const val TOOL_LAUNCH_MISSION = "launch_mission"
         const val TOOL_STEER_MISSION = "steer_mission"
+        const val TOOL_MISSION_STATUS = "mission_status"
         const val TOOL_OFFER_CHOICES = "offer_choices"
         const val TOOL_CREATE_ROUTINE = "create_routine"
         const val TOOL_CREATE_WATCHER = "create_watcher"
@@ -1406,10 +1456,13 @@ class AgentStreamCoordinator(
         const val TOOL_UPSERT_GOAL = "upsert_goal"
         const val TOOL_UPDATE_GOAL_MILESTONE = "update_goal_milestone"
 
+        private val FOREGROUND_DEVICE_APPROVAL_TOOLS = setOf(
+            "clipboard_read", "clipboard_write", "set_brightness", "set_volume",
+        )
+
         private val AGENT_META_NAMES = setOf(
             TOOL_REACT,
             TOOL_LAUNCH_MISSION,
-            TOOL_STEER_MISSION,
             TOOL_OFFER_CHOICES,
             TOOL_CREATE_ROUTINE,
             TOOL_CREATE_WATCHER,
@@ -1419,6 +1472,7 @@ class AgentStreamCoordinator(
             ForegroundCoordinator.TOOL_DISPATCH,
             ForegroundCoordinator.TOOL_SAY,
         )
+        private val MISSION_TOOLS = setOf(TOOL_MISSION_STATUS, TOOL_STEER_MISSION)
 
         /** Agent 前台统一走 `launch_mission` 派发后台任务，屏蔽会造成角色混淆的重复委派工具。 */
         private val FOREGROUND_EXCLUDED_HOST_TOOLS = setOf(
@@ -1453,6 +1507,39 @@ class AgentStreamCoordinator(
                 sessionId = sessionId,
             )
         }
+
+        private fun missionToolSchema(steering: Boolean): String = buildJsonObject {
+            put("type", "object")
+            put("properties", buildJsonObject {
+                put("task_id", buildJsonObject {
+                    put("type", "string")
+                    put("description", "本会话已有的任务编号")
+                })
+                put("run_id", buildJsonObject {
+                    put("type", "string")
+                    put("description", if (steering) "当前正在运行的轮次编号" else "指定的轮次编号")
+                })
+                if (steering) {
+                    put("instruction", buildJsonObject {
+                        put("type", "string")
+                        put("description", "用户追加的指令")
+                    })
+                } else {
+                    put("attempt", buildJsonObject {
+                        put("type", "integer")
+                        put("minimum", 1)
+                        put("description", "用户所指的第几轮。与 run_id 二选一")
+                    })
+                }
+            })
+            put("required", buildJsonArray {
+                add(JsonPrimitive("task_id"))
+                if (steering) {
+                    add(JsonPrimitive("run_id"))
+                    add(JsonPrimitive("instruction"))
+                }
+            })
+        }.toString()
 
         val AGENT_TOOLS: List<ToolDefinition> = listOf(
             ToolDefinition(
@@ -1525,36 +1612,14 @@ class AgentStreamCoordinator(
             ),
             ToolDefinition(
                 name = TOOL_STEER_MISSION,
-                description = "向运行中的后台任务注入新要求。",
-                parametersJsonSchema = buildJsonObject {
-                    put("type", "object")
-                    put(
-                        "properties",
-                        buildJsonObject {
-                            put(
-                                "task_id",
-                                buildJsonObject {
-                                    put("type", "string")
-                                    put("description", "运行中任务 id")
-                                },
-                            )
-                            put(
-                                "instruction",
-                                buildJsonObject {
-                                    put("type", "string")
-                                    put("description", "追加指令或变更约束")
-                                },
-                            )
-                        },
-                    )
-                    put(
-                        "required",
-                        buildJsonArray {
-                            add(JsonPrimitive("task_id"))
-                            add(JsonPrimitive("instruction"))
-                        },
-                    )
-                }.toString(),
+                description = "向本会话指定的当前运行轮次排队追加要求。返回 queued 表示已排队，等待接收。",
+                parametersJsonSchema = missionToolSchema(steering = true),
+            ),
+            ToolDefinition(
+                name = TOOL_MISSION_STATUS,
+                description = "只读查询本会话任务。指定 run_id 或 attempt 时只返回该轮。" +
+                    "两项省略时返回当前任务状态和该任务当前修订版的最近运行。COMPLETED 表示该轮执行结束，任务成功以审核或当前任务状态为准。",
+                parametersJsonSchema = missionToolSchema(steering = false),
             ),
             ToolDefinition(
                 name = TOOL_OFFER_CHOICES,

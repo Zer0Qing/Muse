@@ -312,7 +312,9 @@ object SettingsCatalog {
                     R.string.chat_agent_tab_title,
                     MuseIcons.users,
                     SettingsEntryAction.Navigate(SettingsAgentRoute),
-                    keywords = listOf("Agent", "代理", "智能体", "自主", "daili", "zhinengti", "zizhu", "dl", "znt"),
+                    keywords = listOf(
+                        "Agent", "Agent 后台", "代理", "智能体", "自主", "daili", "zhinengti", "zizhu", "dl", "znt",
+                    ),
                 ),
                 entry(
                     SettingsEntryId.AGENT_DIRECTIVES,
@@ -644,7 +646,7 @@ object SettingsCatalog {
                     MuseIcons.cloud,
                     SettingsEntryAction.Navigate(SettingsDataRoute),
                     keywords = listOf(
-                        "备份", "云备份", "cloud", "backup", "S3", "WebDAV", "同步",
+                        "备份", "云备份", "换机数据", "迁移", "cloud", "backup", "S3", "WebDAV", "同步",
                         "beifen", "yunbeifen", "tongbu", "bf", "ybf", "tb",
                     ),
                 ),

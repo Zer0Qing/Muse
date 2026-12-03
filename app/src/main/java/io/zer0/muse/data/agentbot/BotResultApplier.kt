@@ -1,6 +1,7 @@
 package io.zer0.muse.data.agentbot
 
 import io.zer0.common.Logger
+import io.zer0.muse.workspace.WorkspaceManager
 
 /**
  * 审核 → 应用 的闭环。
@@ -216,12 +217,16 @@ class BotResultApplier(
             decision = decision,
             transition = BotTaskStatusMachine.Event.REVIEW_ACCEPT,
             evidence = evidence,
+            candidateContentHashes = candidates.associate { (_, candidate) -> candidate.targetRef to candidate.contentHash },
+            generatedFileRefs = candidates.mapNotNull { (_, candidate) -> candidate.targetRef.takeIf { candidate.generatedFile != null } }.toSet(),
         ) {
             for ((id, candidate) in candidates) {
+                val targetHash = if (candidate.generatedFile != null) currentTargetHash(task, candidate) else currentHashes[id].orEmpty()
                 val result = store.apply(
                     stagedId = id,
                     currentTaskRevision = task.revision,
-                    currentTargetHash = currentHashes[id].orEmpty(),
+                    currentTargetHash = targetHash,
+                    expectedCandidate = candidate,
                 ) { targetRef, content -> writeArtifact(task, targetRef, content, candidate) }
                 if (result !is StagedArtifactStore.ApplyResult.Applied) {
                     failure = result
@@ -382,7 +387,7 @@ class BotResultApplier(
         expectedBaseHash: String,
     ): ReviewFacts {
         val currentHashes = candidates.associate { (id, candidate) ->
-            id to currentTargetHash(task, candidate.targetRef)
+            id to currentTargetHash(task, candidate)
         }
         val baselineEntries = candidates.mapNotNull { (id, candidate) ->
             candidate.baseHash.takeIf { it.isNotBlank() }?.let { baseHash ->
@@ -545,6 +550,8 @@ class BotResultApplier(
         evidence: ReviewEvidence,
         summaryOnly: Boolean = false,
         resultSummary: String = "",
+        candidateContentHashes: Map<String, String> = emptyMap(),
+        generatedFileRefs: Set<String> = emptySet(),
         applyEffect: suspend () -> Boolean = { true },
     ): AgentBotRepository.ReviewCommitResult {
         val publicationAllowed = transition == BotTaskStatusMachine.Event.REVIEW_ACCEPT
@@ -561,7 +568,7 @@ class BotResultApplier(
                 taskRevision = run.taskRevision,
             ),
             taskRevision = run.taskRevision,
-        )
+        ).copy(candidateContentHashes = candidateContentHashes, generatedFileRefs = generatedFileRefs)
         val fact = if (summaryOnly) {
             reviewedFact.copy(
                 userVisibleSummary = "「${task.goal.trim().ifBlank { "这件事" }}」只读任务摘要（未独立验证）：\n${resultSummary.trim()}",
@@ -592,8 +599,16 @@ class BotResultApplier(
         val appliedTargets: List<String>,
     )
 
-    private suspend fun currentTargetHash(task: BotTaskEntity, targetRef: String): String {
+    private suspend fun currentTargetHash(task: BotTaskEntity, candidate: StagedArtifactStore.Candidate): String {
+        val targetRef = candidate.targetRef
         val manager = workspaceManager
+        if (candidate.generatedFile != null) {
+            return when (val state = manager?.generatedFileState(targetRef, task.originSessionId)) {
+                is WorkspaceManager.GeneratedFileState.Existing -> state.sha256
+                is WorkspaceManager.GeneratedFileState.Missing -> StagedArtifactStore.MISSING_TARGET_HASH
+                WorkspaceManager.GeneratedFileState.Unavailable, null -> StagedArtifactStore.UNREADABLE_TARGET_HASH
+            }
+        }
         if (manager != null) {
             val mountScope = manager.sessionMountIds(task.originSessionId)
             return when (val snapshot = manager.readSnapshotForWrite(targetRef, mountScope)) {
@@ -612,6 +627,15 @@ class BotResultApplier(
 
     private suspend fun writeArtifact(task: BotTaskEntity, targetRef: String, content: String, candidate: StagedArtifactStore.Candidate) {
         val manager = workspaceManager
+        val generated = candidate.generatedFile
+        if (generated != null) {
+            val workspace = checkNotNull(manager) { "生成文件需要工作区" }
+            val bytes = checkNotNull(generated.decodeBytes()) { "暂存文件无法读取" }
+            when (val saved = workspace.createGeneratedFile(targetRef, bytes, task.originSessionId)) {
+                is WorkspaceManager.GeneratedFileResult.Created -> return
+                is WorkspaceManager.GeneratedFileResult.Failed -> error(saved.reason)
+            }
+        }
         if (manager != null) {
             val mountScope = manager.sessionMountIds(task.originSessionId)
             val expectedSnapshot = if (!candidate.hasBaseSnapshot) {
@@ -684,6 +708,32 @@ class BotResultApplier(
     }
 
     fun readCandidate(stagedId: String): StagedArtifactStore.Candidate? = staging?.read(stagedId)
+
+    internal fun readCandidateMedia(candidate: StagedArtifactStore.Candidate): io.zer0.muse.data.media.ReviewedMediaBytes? {
+        val generated = candidate.generatedFile ?: return null
+        val format = io.zer0.muse.data.media.ReviewedMediaFormat.fromFileName(candidate.targetRef) ?: return null
+        val bytes = generated.decodeBytes()?.takeIf(format::matches) ?: return null
+        if (io.zer0.common.Hashing.sha256Hex(bytes) != candidate.contentHash) return null
+        return io.zer0.muse.data.media.ReviewedMediaBytes(format, bytes)
+    }
+
+    internal suspend fun readTaskOutput(sessionId: String, targetRef: String, maxChars: Int): String? {
+        val manager = workspaceManager ?: return null
+        val scope = manager.sessionMountIds(sessionId)
+        val result = manager.readFilePage(targetRef, lengthChars = maxChars, scope = scope)
+        return (result as? io.zer0.muse.workspace.WorkspaceManager.ReadResult.Success)?.content
+    }
+
+    internal suspend fun readTaskOutputMedia(
+        sessionId: String,
+        targetRef: String,
+        format: io.zer0.muse.data.media.ReviewedMediaFormat,
+    ): io.zer0.muse.data.media.ReviewedMediaBytes? {
+        val manager = workspaceManager ?: return null
+        val scope = manager.sessionMountIds(sessionId)
+        val bytes = manager.readGeneratedFile(targetRef, scope)?.takeIf(format::matches) ?: return null
+        return io.zer0.muse.data.media.ReviewedMediaBytes(format, bytes)
+    }
 
     /** 从 payloadRef 里取 staged id。取不到返回 null。 */
     /**

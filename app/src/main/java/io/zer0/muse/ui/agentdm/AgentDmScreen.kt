@@ -143,7 +143,7 @@ fun AgentDmScreen(
                 MuseEmptyState(
                     icon = MuseIcons.mail,
                     title = stringResource(R.string.agent_dm_empty),
-                    subtitle = "",
+                    subtitle = stringResource(R.string.agent_inbox_purpose),
                 )
             }
         } else {

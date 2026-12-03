@@ -4,6 +4,7 @@ import io.zer0.common.AppJson
 import io.zer0.muse.automation.appcontrol.AppControlCore
 import io.zer0.muse.automation.core.AutomationManager
 import io.zer0.muse.automation.core.DeviceCommandPolicy
+import io.zer0.muse.automation.core.ScreenInfo
 import io.zer0.muse.automation.vdisplay.VirtualDisplayClient
 import io.zer0.muse.automation.vdisplay.VirtualDisplayInputCommand
 import io.zer0.muse.automation.vdisplay.VirtualDisplayLeaseRegistry
@@ -56,9 +57,26 @@ class AutomationWorkflow(
         /** 每步进度（写进任务卡 progressText）。默认空实现，供后台宿主无 UI 时复用。 */
         onProgress: (String) -> Unit = {},
     ): ToolOutcome {
+        AutomationWorkflowBindings.validate(steps)?.let { return ToolOutcome.error(it) }
         val durableJournal = journal ?: return ToolOutcome.error("工作流断点日志不可用，拒绝执行不可恢复的设备动作")
         return durableJournal.withRunLock(runId) {
             runLocked(steps, runId, retryUnknown, durableJournal, onProgress)
+        }
+    }
+
+    internal suspend fun runManaged(
+        steps: List<AutomationWorkflowStep>?,
+        runId: String,
+        owner: String,
+        resume: Boolean,
+        recovery: DeviceWorkflowRecovery,
+        beforeSteps: (suspend (String) -> Unit)? = null,
+        mayExecute: (suspend () -> Boolean)? = null,
+        onProgress: (String) -> Unit,
+    ): ToolOutcome {
+        val durableJournal = journal ?: return ToolOutcome.error("工作流断点日志不可用")
+        return recovery.run(runId, owner, resume, steps, beforeSteps) { planned ->
+            runLocked(planned, runId, false, durableJournal, onProgress, requireRecoveryDecision = true, mayExecute = mayExecute)
         }
     }
 
@@ -68,27 +86,53 @@ class AutomationWorkflow(
         retryUnknown: Boolean,
         durableJournal: WorkflowJournal,
         onProgress: (String) -> Unit,
+        requireRecoveryDecision: Boolean = false,
+        mayExecute: (suspend () -> Boolean)? = null,
     ): ToolOutcome {
         val results = mutableListOf<AutomationWorkflowStepResult>()
         // 断点准备（读日志、判定「上一步结果未知」、算虚拟屏刷新点）整块抽走：
         // 它原来占 runLocked 前半段、且贡献了大部分分支。
-        val state = when (val plan = prepareResume(steps, runId, retryUnknown, durableJournal)) {
+        val state = when (val plan = prepareResume(steps, runId, retryUnknown, durableJournal, requireRecoveryDecision)) {
             is ResumePlan.Blocked -> return plan.outcome
             is ResumePlan.Ready -> plan.state
         }
         for ((index, step) in steps.withIndex()) {
+            if (mayExecute?.invoke() == false) return ToolOutcome.error("执行授权已撤回。")
             // 20 步的流程中途没有反馈时，用户看到的就是一个转圈。
             onProgress("第 ${index + 1}/${steps.size} 步：${step.action}")
-            val result = restoreFromCache(state, runId, index, step)
-                ?: runStepDurably(durableJournal, runId, index, state.expectedKeys[index].orEmpty(), step)
+            val result = restoreFromCache(state, runId, index, step) ?: if (index < state.resumeFrom) {
+                // A fresh observation must never replace an already-completed checkpoint.
+                if (AutomationWorkflowBindings.readIsNeeded(steps, index, state.resumeFrom)) {
+                    val read = executeStep(index, step, runId)
+                    if (read.success) read else result(index, step.action.trim().lowercase(), true, "未读到可用的当前画面，已保留原断点")
+                } else {
+                    result(index, step.action.trim().lowercase(), true, "已从工作流断点恢复")
+                }
+            } else {
+                val input = AutomationWorkflowBindings.resolve(step, results)
+                val key = state.expectedKeys.getValue(index)
+                when {
+                    input == null -> recordBlockedStep(durableJournal, runId, index, key, step, "前序步骤没有可用文本，本步未执行")
+                    missingDisplayAfterManualSetup(input, runId, results) ->
+                        recordBlockedStep(durableJournal, runId, index, key, step, "前序步骤没有创建本运行的虚拟屏，本步未执行")
+                    else -> runStepDurably(durableJournal, runId, index, key, input)
+                }
+            }
             results += result
             if (!result.success) break
         }
         val completed = results.count { it.success }
         val success = results.size == steps.size && completed == steps.size
         val content = buildString {
-            append(if (success) "工作流完成" else "工作流在第 ${completed + 1} 步停止")
+            val recovered = results.any { it.resolution != null }
+            append(when {
+                success && recovered -> "工作流完成（含人工补录或跳过）"
+                success -> "工作流完成"
+                else -> "工作流在第 ${completed + 1} 步停止"
+            })
             append("($completed/${steps.size})")
+            append("，run_id=$runId")
+            if (!success && requireRecoveryDecision) append("。若有待核对步骤，请先在自动化设置处理，再用此编号续跑。")
             results.forEach { item ->
                 appendLine()
                 append("[${item.index}] ${item.action}: ${item.message}")
@@ -99,7 +143,7 @@ class AutomationWorkflow(
             "resumeFrom" to state.resumeFrom,
             "completed" to completed,
             "total" to steps.size,
-            "steps" to results,
+            "steps" to results.map { it.copy(outputText = null) },
         )
         return if (success) ToolOutcome.ok(content, details) else ToolOutcome.error(content, details)
     }
@@ -107,7 +151,7 @@ class AutomationWorkflow(
     /** 断点状态（准备阶段的产物）。 */
     private class ResumeState(
         val expectedKeys: Map<Int, String>,
-        val cached: Map<Int, WorkflowJournal.Entry>,
+        val cached: Map<Int, AutomationWorkflowStepResult>,
         val resumeFrom: Int,
         val cachedEnsureToRefresh: Int?,
     )
@@ -129,38 +173,69 @@ class AutomationWorkflow(
         runId: String,
         retryUnknown: Boolean,
         durableJournal: WorkflowJournal,
+        requireRecoveryDecision: Boolean,
     ): ResumePlan {
-        val expectedKeys = steps.mapIndexed { index, step ->
-            val prompt = AppJson.encodeToString(AutomationWorkflowStep.serializer(), step)
-            index to durableJournal.computeKey(prompt, "automation_workflow:$index")
-        }.toMap()
-        val resume = try {
-            durableJournal.resume(runId, expectedKeys)
+        val expectedKeys = workflowStepKeys(steps, durableJournal)
+        val recorded = try {
+            durableJournal.loadForDeviceResume(runId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             return ResumePlan.Blocked(
                 ToolOutcome.error("无法读取工作流断点:${error.message ?: "run_id 无效或日志不可读"}"),
             )
+        }
+        if (recorded.keys.sorted().withIndex().any { (index, sequence) -> index != sequence }) {
+            return ResumePlan.Blocked(
+                ToolOutcome.error("工作流断点有缺失，请先核对实际操作结果。"),
+            )
+        }
+        if (recorded.any { (sequence, entry) -> expectedKeys[sequence] != entry.key }) {
+            return ResumePlan.Blocked(
+                ToolOutcome.error("运行 $runId 的已记录步骤发生变更，请恢复原步骤或以新的运行编号执行。"),
+            )
+        }
+        if (recorded.values.any { it.status !in WORKFLOW_KNOWN_STATUSES }) {
+            return ResumePlan.Blocked(ToolOutcome.error("运行 $runId 的断点状态无法识别，已暂停。"))
+        }
+        val resume = durableJournal.resumeFromEntries(recorded, expectedKeys)
+        if (recorded.keys.any { it > resume.resumeFromSeq }) {
+            return ResumePlan.Blocked(ToolOutcome.error("运行 $runId 的断点顺序不一致，请先核对实际操作。"))
+        }
+        val cachedResults = mutableMapOf<Int, AutomationWorkflowStepResult>()
+        for ((index, entry) in resume.cached) {
+            val action = steps[index].action.trim().lowercase()
+            if (isTransientScreenWorkflowResult(action, entry.result)) continue
+            val result = decodeWorkflowResult(index, action, entry.result)
+            if (result == null) {
+                return ResumePlan.Blocked(
+                    ToolOutcome.error(
+                        "第 ${index + 1} 步已经记录为完成，但结果无法读取。请先核对实际操作，工作流已暂停。",
+                        mapOf("runId" to runId, "resumeFrom" to index),
+                    ),
+                )
+            }
+            cachedResults[index] = result
         }
         val resumeFrom = resume.resumeFromSeq
-        val previousAtResume = try {
-            durableJournal.load(runId).get(resumeFrom)
-        } catch (error: Exception) {
-            return ResumePlan.Blocked(
-                ToolOutcome.error("无法读取工作流断点:${error.message ?: "run_id 无效或日志不可读"}"),
-            )
-        }
-        val uncertainPrevious =
-            previousAtResume?.takeIf { it.status == STATUS_RUNNING || it.status == STATUS_FAILED }
-        if (uncertainPrevious != null && !retryUnknown) {
+        val previousAtResume = recorded[resumeFrom]
+        val uncertain = previousAtResume?.status in setOf(STATUS_RUNNING, STATUS_FAILED)
+        val needsDecision = if (requireRecoveryDecision) previousAtResume?.status in WORKFLOW_PAUSE_STATUSES else uncertain && !retryUnknown
+        if (needsDecision) {
             val action = steps.getOrNull(resumeFrom)?.action ?: "unknown"
+            val guidance = if (requireRecoveryDecision) {
+                "请在自动化设置的待核对步骤中选择补录、跳过或确认重试，再使用 run_id=$runId 续跑。"
+            } else {
+                "请确认后用同一 run_id 并显式设置 retry_unknown=true 重试。"
+            }
+            val stateMessage = if (uncertain) "动作结果可能未知" else "上次执行未成功"
             return ResumePlan.Blocked(
                 ToolOutcome.error(
-                    "工作流在第 ${resumeFrom + 1} 步($action)中断，动作结果可能未知；为避免重复副作用，" +
-                        "请确认后用同一 run_id 并显式设置 retry_unknown=true 重试。",
+                    "工作流在第 ${resumeFrom + 1} 步($action)中断，$stateMessage。$guidance",
                     mapOf(
                         "runId" to runId,
                         "resumeFrom" to resumeFrom,
-                        "outcomeUnknown" to true,
+                        "outcomeUnknown" to uncertain,
                         "uncertainAction" to action,
                     ),
                 ),
@@ -169,7 +244,7 @@ class AutomationWorkflow(
         return ResumePlan.Ready(
             ResumeState(
                 expectedKeys = expectedKeys,
-                cached = resume.cached,
+                cached = cachedResults,
                 resumeFrom = resumeFrom,
                 cachedEnsureToRefresh = ensureToRefresh(steps, resumeFrom),
             ),
@@ -204,11 +279,8 @@ class AutomationWorkflow(
         index: Int,
         step: AutomationWorkflowStep,
     ): AutomationWorkflowStepResult? {
-        val cached = state.cached[index] ?: return null
-        if (index >= state.resumeFrom || cached.status != "done") return null
-        val cachedStep = runCatching {
-            AppJson.decodeFromString(AutomationWorkflowStepResult.serializer(), cached.result)
-        }.getOrNull() ?: return null
+        val cachedStep = state.cached[index] ?: return null
+        if (cachedStep.resolution != null) return cachedStep
         val restored = restoreCachedDisplayLease(
             runId = runId,
             index = index,
@@ -223,6 +295,29 @@ class AutomationWorkflow(
             step.action.trim().equals("virtual_ensure", ignoreCase = true) && restored.displayId != null ->
                 restored.copy(message = "虚拟屏已就绪 displayId=${restored.displayId}")
             else -> restored.copy(message = "已从工作流断点恢复")
+        }
+    }
+
+    private fun missingDisplayAfterManualSetup(
+        input: AutomationWorkflowStep, runId: String, prior: List<AutomationWorkflowStepResult>,
+    ): Boolean {
+        val action = input.action.trim().lowercase()
+        if (action !in DISPLAY_REQUIRED_VIRTUAL_ACTIONS || displayLeases.displayFor(runId) != null) return false
+        return prior.lastOrNull { it.action == "virtual_ensure" || it.action == "virtual_launch" }?.resolution != null
+    }
+
+    private suspend fun recordBlockedStep(
+        journal: WorkflowJournal, runId: String, index: Int, key: String, step: AutomationWorkflowStep, reason: String,
+    ): AutomationWorkflowStepResult {
+        val failed = failure(index, step.action, reason)
+        return try {
+            journal.recordRequired(runId, index, key, "", STATUS_FAILED_KNOWN, WorkflowJournal.NODE_KIND_TOOL_ONLY)
+            failed
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            io.zer0.common.Logger.w("AutomationWorkflow", "Unable to save a blocked step checkpoint: ${error.javaClass.simpleName}")
+            failed.copy(message = "$reason，且无法保存断点")
         }
     }
 
@@ -271,7 +366,7 @@ class AutomationWorkflow(
 
     private fun resultForJournal(step: AutomationWorkflowStep, result: AutomationWorkflowStepResult): String {
         // Screen snapshots may contain private messages or account data; keep them in the live tool response only.
-        if (step.action.trim().lowercase() in setOf("read", "virtual_read")) return ""
+        if (step.action.trim().lowercase() in LIVE_SCREEN_READ_ACTIONS) return ""
         return AppJson.encodeToString(AutomationWorkflowStepResult.serializer(), result)
     }
 
@@ -286,7 +381,7 @@ class AutomationWorkflow(
                 "back" -> result(index, action, manager.back(), "返回")
                 "home" -> result(index, action, manager.home(), "回到桌面")
                 "wait" -> executeWait(index, action, step)
-                "read" -> executeRead(index, action)
+                "read" -> readResult(index, action, step, manager.readScreen(), 20)
                 "node_script" -> executeNodeScript(index, action, step)
                 "virtual_ensure", "virtual_launch", "virtual_tap", "virtual_tap_text", "virtual_swipe", "virtual_text",
                 "virtual_key", "virtual_wait", "virtual_read", "virtual_close",
@@ -312,7 +407,7 @@ class AutomationWorkflow(
                 action,
                 true,
                 NodeScriptTool.formatResultJson(outcome),
-            )
+            ).copy(outputText = AutomationWorkflowBindings.fromJson(outcome.valueJson))
             is SkillEngineResult.Error -> failure(
                 index,
                 action,
@@ -368,9 +463,21 @@ class AutomationWorkflow(
         return result(index, action, true, "等待 ${ms}ms")
     }
 
-    private suspend fun executeRead(index: Int, action: String): AutomationWorkflowStepResult {
-        val screen = manager.readScreen()
-        return result(index, action, true, screen.toSummary(20))
+    private fun readResult(index: Int, action: String, step: AutomationWorkflowStep, screen: ScreenInfo, maxNodes: Int): AutomationWorkflowStepResult {
+        if (screen.requiresUserAction()) return failure(index, action, "当前界面需要本人处理")
+        val viewId = step.outputViewId ?: return result(index, action, true, screen.toSummary(maxNodes))
+        val id = viewId.trim().removePrefix("@").removePrefix("id/")
+        val expectedPackage = step.packageName?.takeIf { it.isNotBlank() }
+        if (screen.incompleteReason != null || (expectedPackage != null && screen.packageName != expectedPackage)) {
+            return failure(index, action, "无法确认控件所在的当前界面")
+        }
+        val node = screen.nodes.singleOrNull {
+            val resourceId = it.viewIdResourceName
+            resourceId != null && (resourceId == id || resourceId.substringAfterLast('/') == id)
+        }?.takeIf { it.isEnabled && !it.isEditable && !it.isProtectedInput }
+        val output = (node?.text?.takeIf { it.isNotBlank() } ?: node?.contentDescription)?.let(AutomationWorkflowBindings::validText)
+            ?: return failure(index, action, "未找到可供后续步骤使用的控件文本")
+        return result(index, action, true, "已读取指定控件的文本").copy(outputText = output)
     }
 
     /** 创建虚拟屏并把 displayId 登记为本 run 的 lease，回一条就绪结果。 */
@@ -495,7 +602,7 @@ class AutomationWorkflow(
             "virtual_read" -> {
                 val screen = manager.readScreenOnDisplay(displayId)
                     ?: return failure(index, action, "虚拟屏语义读屏不可用；需要 Shizuku 或 Root")
-                result(index, action, true, screen.toSummary(30))
+                readResult(index, action, step, screen, 30)
             }
             "virtual_tap_text" -> executeVirtualTapText(index, action, step, displayManager, displayId)
             "virtual_close" -> closeVirtualDisplay(index, action, runId, displayId, client, displayManager)
@@ -663,6 +770,9 @@ data class AutomationWorkflowStep(
     val durationMs: Long = 400L,
     val code: String? = null,
     val timeoutMs: Long? = null,
+    val textFrom: Int? = null,
+    val verifyTextFrom: Int? = null,
+    val outputViewId: String? = null,
 )
 
 @Serializable
@@ -673,6 +783,8 @@ data class AutomationWorkflowStepResult(
     val message: String,
     val outcomeUnknown: Boolean = false,
     val displayId: Int? = null,
+    val outputText: String? = null,
+    val resolution: DeviceWorkflowResolution? = null,
 )
 
 internal object AutomationWorkflowParser {
@@ -685,12 +797,29 @@ internal object AutomationWorkflowParser {
         )
         require(steps.isNotEmpty()) { "steps 不能为空" }
         require(steps.size <= MAX_STEPS) { "steps 最多支持 $MAX_STEPS 步" }
+        AutomationWorkflowBindings.validate(steps)?.let { error(it) }
         steps
     }
 }
 
-private const val STATUS_RUNNING = "running"
-private const val STATUS_FAILED = "failed"
-private const val STATUS_FAILED_KNOWN = "failed_known"
+internal fun workflowStepKeys(steps: List<AutomationWorkflowStep>, journal: WorkflowJournal): Map<Int, String> =
+    steps.mapIndexed { index, step ->
+        val prompt = AppJson.encodeToString(AutomationWorkflowStep.serializer(), step)
+        index to journal.computeKey(prompt, "automation_workflow:$index")
+    }.toMap()
+
+internal fun isTransientScreenWorkflowResult(action: String, result: String): Boolean =
+    action in LIVE_SCREEN_READ_ACTIONS && result.isEmpty()
+
+internal fun decodeWorkflowResult(index: Int, action: String, payload: String): AutomationWorkflowStepResult? = runCatching {
+    AppJson.decodeFromString(AutomationWorkflowStepResult.serializer(), payload)
+}.getOrNull()?.takeIf { it.success && it.index == index && it.action == action }
+
+internal const val STATUS_RUNNING = "running"
+private val LIVE_SCREEN_READ_ACTIONS = setOf("read", "virtual_read")
+internal const val STATUS_FAILED = "failed"
+internal const val STATUS_FAILED_KNOWN = "failed_known"
+internal val WORKFLOW_PAUSE_STATUSES = setOf(STATUS_RUNNING, STATUS_FAILED, STATUS_FAILED_KNOWN)
+private val WORKFLOW_KNOWN_STATUSES = WORKFLOW_PAUSE_STATUSES + setOf("done", WORKFLOW_RETRY_APPROVED)
 private const val DEFAULT_NODE_SCRIPT_TIMEOUT_MS = 30_000L
 private const val MAX_NODE_SCRIPT_TIMEOUT_MS = 300_000L

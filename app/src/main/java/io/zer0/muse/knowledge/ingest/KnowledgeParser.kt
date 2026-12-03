@@ -1,5 +1,7 @@
 package io.zer0.muse.knowledge.ingest
 
+import kotlinx.serialization.Serializable
+
 /**
  * R3 解析合同 — 「解析成功」具有准确语义(计划 R3:Partial/NeedsOcr/Failed 不得报 Complete)。
  *
@@ -38,6 +40,7 @@ enum class OcrRequirement {
  * 单个解析块 —— 解析器的最小产出单位,携带可解释定位。
  * 文本内容与位置(页/段/偏移)分离,供 chunk 层回填 locator。
  */
+@Serializable
 data class ParsedBlock(
     /** 块文本(解析产出;错误提示绝不出现在任何 block 内容中)。 */
     val text: String,

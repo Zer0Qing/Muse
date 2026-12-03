@@ -3,9 +3,11 @@ package io.zer0.muse.data.agentbot
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.session.MuseDb
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -79,6 +81,49 @@ class AgentBotRepositoryTest {
         assertEquals(1, events.size)
         assertEquals(BotEventKind.TASK_ACCEPTED, events.single().kind)
         assertEquals(task.taskId, events.single().taskId)
+    }
+
+    @Test
+    fun `steering queues only for the original revision and owner without storing draft text`() = runTest {
+        val task = newTask()
+        val target = TaskSteeringTarget.from(task)
+        val generation = ProcessWriteGate.generation
+        val bus = LiveMissionProgressBus()
+        suspend fun enqueue(expected: TaskSteeringTarget, text: String, restoreGeneration: Long = generation): Boolean =
+            repo.recordTaskSteering(expected, text, restoreGeneration) { bus.enqueueSteer(expected, restoreGeneration, text) }
+
+        assertFalse(enqueue(target.copy(botId = "another-bot"), "Wrong assistant"))
+        assertFalse(enqueue(target.copy(sessionId = "another-chat"), "Wrong conversation"))
+        assertFalse(enqueue(target, "Old database", generation - 1))
+        assertTrue(enqueue(target, "Review only"))
+
+        val revised = requireNotNull(repo.bumpRevision(task.taskId))
+        assertFalse(enqueue(target, "Late transcript"))
+        val pending = requireNotNull(bus.currentSteering(target, generation)).instructions.single()
+        assertNull(repo.withTaskSteeringTarget(target, generation) { bus.updateSteer(target, generation, pending, "Late edit") })
+        assertNull(repo.withTaskSteeringTarget(target, generation) { bus.drainSteer(target, generation) })
+        db.botTaskDao().upsert(revised.copy(status = BotTaskStatus.CANCEL_REQUESTED))
+        assertFalse(enqueue(TaskSteeringTarget.from(revised), "Cancellation underway"))
+        db.botTaskDao().upsert(revised.copy(status = BotTaskStatus.SUCCEEDED))
+        assertFalse(enqueue(TaskSteeringTarget.from(revised), "Already completed"))
+        val events = repo.pendingEvents(task.botId).filter { it.kind == BotEventKind.TASK_STEERED }
+        assertEquals("", events.single().payloadRef)
+        assertEquals(task.taskId, events.single().taskId)
+        assertEquals(task.originSessionId, events.single().originSessionId)
+    }
+
+    @Test
+    fun `voice draft observation detects replacement and terminal task states`() = runTest {
+        val task = newTask()
+        val original = TaskSteeringTarget.from(task)
+        val observed = repo.observeTask(task.taskId)
+        assertTrue(original.accepts(requireNotNull(observed.first())))
+
+        val revised = requireNotNull(repo.bumpRevision(task.taskId))
+        assertFalse(original.accepts(requireNotNull(observed.first())))
+
+        db.botTaskDao().upsert(revised.copy(status = BotTaskStatus.SUCCEEDED))
+        assertFalse(TaskSteeringTarget.from(revised).accepts(requireNotNull(observed.first())))
     }
 
     @Test

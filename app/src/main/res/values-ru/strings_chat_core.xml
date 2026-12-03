@@ -574,4 +574,18 @@
     <string name="chat_thinking_active_topic">Думает · %1$s</string>
     <string name="chat_thinking_done_duration">Думал %1$d с</string>
     <string name="chat_thinking_done">Ход мыслей</string>
+    <string name="chat_artifact_file_location_unconfirmed">Исходный файл мог быть перемещён или изменён. Его можно привязать заново.</string>
+    <string name="chat_artifact_relink">Привязать заново</string>
+    <string name="chat_artifact_choose_file">Выбрать файл</string>
+    <string name="chat_artifact_choose_empty">В этой папке нет файлов.</string>
+    <string name="chat_artifact_relink_legacy">Проверьте выбранный файл. После подтверждения карточка будет открывать этот файл.</string>
+    <string name="chat_artifact_relink_unavailable">Не удалось прочитать выбранный файл. Проверьте доступ к папке или выберите другой файл.</string>
+    <string name="chat_artifact_relink_mismatch">Выбранный файл отличается от исходного. Выберите исходный файл.</string>
+    <string name="chat_artifact_relink_changed">Карточка обновилась. Выберите файл заново.</string>
+    <string name="chat_artifact_relink_failed">Не удалось сохранить расположение файла. Повторите попытку.</string>
+    <string name="chat_native_link_unavailable">Эта ссылка больше недоступна.</string>
+    <string name="chat_media_selection_expired">Исходный черновик закрыт. Выберите фото или видео снова.</string>
+    <string name="chat_media_selection_limit">За раз можно добавить до %1$d фото или видео.</string>
+    <string name="chat_media_picker_unavailable">Не удалось открыть выбор фото. Попробуйте ещё раз.</string>
+    <string name="asr_capture_timeout">Время ожидания распознавания речи истекло. Попробуйте ещё раз.</string>
 </resources>

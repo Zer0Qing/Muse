@@ -42,10 +42,7 @@ data class BotRoutineEntity(
     /** 从历史任务沉淀时的源 taskId。 */
     @ColumnInfo(defaultValue = "") val sourceTaskId: String = "",
     /**
-     * 关联的全局技能 id（对应 skills 表）。
-     *
-     * 技能本身不含 botId，是跨队友共享的能力剧本；惯例只保存引用与触发条件，
-     * 因此同一个技能可以被多个队友各自的惯例复用，删除技能时不会连带删除惯例。
+     * 关联技能的 id。空间惯例只能解析同一助手与空间的技能。
      */
     @ColumnInfo(defaultValue = "") val skillId: String = "",
     @ColumnInfo(defaultValue = "1") val enabled: Boolean = true,
@@ -54,6 +51,8 @@ data class BotRoutineEntity(
     @ColumnInfo(defaultValue = "0") val runCount: Int = 0,
     @ColumnInfo(defaultValue = "0") val createdAt: Long = 0L,
     @ColumnInfo(defaultValue = "0") val updatedAt: Long = 0L,
+    @ColumnInfo(name = "run_step_by_step", defaultValue = "0") val runStepByStep: Boolean = false,
+    @ColumnInfo(name = "owner_space_id", defaultValue = "''") val ownerSpaceId: String = "",
 )
 
 object RoutineTriggerType {
@@ -78,9 +77,16 @@ object RoutineRunStatus {
     const val ARCHIVED = "ARCHIVED"
 }
 
-/** 该惯例是否由共享技能库提供执行剧本（技能负责“怎么做”，惯例负责“何时做”）。 */
+/** 该惯例依赖技能提供当前的执行指引。 */
 val BotRoutineEntity.isSkillBacked: Boolean
     get() = skillId.isNotBlank()
+
+internal val BotRoutineEntity.isScopedSkillRoutine: Boolean
+    get() = ownerSpaceId.isNotBlank() || skillId.startsWith(io.zer0.muse.data.skill.SCOPED_SKILL_ID_PREFIX) ||
+        routineId.startsWith(io.zer0.muse.data.skill.SCOPED_SKILL_ID_PREFIX)
+
+internal fun BotRoutineEntity.visibleInSpace(spaceId: String?): Boolean =
+    !isScopedSkillRoutine || (ownerSpaceId.isNotBlank() && ownerSpaceId == spaceId)
 
 @Dao
 interface BotRoutineDao {
@@ -99,6 +105,28 @@ interface BotRoutineDao {
 
     @Query("SELECT * FROM bot_routines ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<BotRoutineEntity>>
+
+    @Query(
+        "UPDATE bot_routines SET title = :title, goalPrompt = :goal, stepsSummary = :steps, " +
+            "run_step_by_step = :runStepByStep, updatedAt = :updatedAt " +
+            "WHERE routineId = :routineId AND botId = :botId AND title = :expectedTitle " +
+            "AND goalPrompt = :expectedGoal AND stepsSummary = :expectedSteps AND run_step_by_step = :expectedMode " +
+            "AND skillId = :expectedSkillId",
+    )
+    suspend fun updatePlan(
+        routineId: String,
+        botId: String,
+        title: String,
+        goal: String,
+        steps: String,
+        runStepByStep: Boolean,
+        expectedTitle: String,
+        expectedGoal: String,
+        expectedSteps: String,
+        expectedMode: Boolean,
+        expectedSkillId: String,
+        updatedAt: Long,
+    ): Int
 
     @Query("SELECT * FROM bot_routines WHERE triggerType = :triggerType AND enabled = 1")
     suspend fun listEnabledByTrigger(triggerType: String): List<BotRoutineEntity>

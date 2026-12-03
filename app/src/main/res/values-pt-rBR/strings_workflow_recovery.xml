@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workflow_recovery_title">Etapas para revisar</string>
+    <string name="workflow_recovery_load_failed">Não foi possível carregar as etapas</string>
+    <string name="workflow_recovery_empty">Nenhuma etapa para revisar</string>
+    <string name="workflow_recovery_run_date">Execução %1$s · %2$s</string>
+    <string name="workflow_recovery_run_label">ID da execução</string>
+    <string name="workflow_recovery_unknown">Confira primeiro o que aconteceu no dispositivo. Tentar novamente pode repetir a ação.</string>
+    <string name="workflow_recovery_incomplete">A etapa falhou. Escolha como prosseguir e volte à conversa original para continuar.</string>
+    <string name="workflow_recovery_result_label">Resultado a registrar</string>
+    <string name="workflow_recovery_result_hint">As próximas etapas podem usar este texto.</string>
+    <string name="workflow_recovery_copy_run">Copiar ID da execução</string>
+    <string name="workflow_recovery_save">Salvar escolha</string>
+    <string name="workflow_recovery_saved">Escolha salva. Volte à conversa original para continuar.</string>
+    <string name="workflow_recovery_stale">O ponto de retomada mudou. Abra novamente para revisar.</string>
+    <string name="workflow_recovery_save_failed">Não foi possível salvar a escolha. Tente de novo.</string>
+    <string name="workflow_recovery_step">Etapa %1$d · %2$s</string>
+    <string name="workflow_recovery_skip">Pular etapa</string>
+    <string name="workflow_recovery_supply">Registrar resultado</string>
+    <string name="workflow_recovery_retry">Confirmar nova tentativa</string>
+    <string name="workflow_recovery_action_launch">Abrir app</string>
+    <string name="workflow_recovery_action_tap">Tocar</string>
+    <string name="workflow_recovery_action_input">Digitar texto</string>
+    <string name="workflow_recovery_action_read">Ler a tela</string>
+    <string name="workflow_recovery_action_script">Executar script</string>
+    <string name="workflow_recovery_action_wait">Aguardar</string>
+    <string name="workflow_recovery_action_swipe">Deslizar</string>
+    <string name="workflow_recovery_action_device">Ação no dispositivo</string>
+    <string name="workflow_recovery_review_step">Revisar etapa atual</string>
+    <string name="workflow_recovery_task_ready">Você pode continuar de onde o fluxo parou.</string>
+    <string name="workflow_recovery_task_unavailable">Não foi possível carregar as etapas originais. Verifique o que aconteceu no dispositivo.</string>
+    <string name="workflow_recovery_task_checking">Verificando registro de recuperação…</string>
+    <string name="workflow_recovery_continue">Retomar fluxo de trabalho</string>
+</resources>

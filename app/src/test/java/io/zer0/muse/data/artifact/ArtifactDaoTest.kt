@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,5 +50,18 @@ class ArtifactDaoTest {
             .map { it.id }
 
         assertEquals(listOf("a1", "a3"), observed)
+    }
+
+    @Test
+    fun duplicateSavesRetainVersionsAndStaleEditorsCannotOverwriteThem() = runTest {
+        database.sessionDao().insert(SessionEntity("session-1", "test", 1, 1))
+        val repository = ArtifactRepository(database.artifactDao())
+        val initial = requireNotNull(repository.createChecklist("session-1", "message-1", "Checklist", "- Item one"))
+
+        assertTrue(repository.saveChecklistVersion(initial, listOf(ArtifactChecklistItem("Changed", checked = true))))
+        assertFalse(repository.saveChecklistVersion(initial, listOf(ArtifactChecklistItem("Stale edit"))))
+        val reopened = requireNotNull(repository.createChecklist("session-1", "message-1", "Checklist", "- New reply"))
+        val versions = requireNotNull(ArtifactChecklist.decode(reopened.content)).versions
+        assertEquals(listOf("Item one", "Changed"), versions.map { it.items.single().text })
     }
 }

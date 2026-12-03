@@ -12,6 +12,7 @@ import io.ktor.server.auth.AuthenticationConfig
 import io.ktor.server.auth.UserIdPrincipal
 import io.ktor.server.auth.bearer
 import io.zer0.common.Logger
+import io.zer0.muse.web.a2a.a2aIdentityDigest
 
 /** JWT 的 subject：签发侧写它，校验侧比它。 */
 internal const val HOST_AUTH_SUBJECT = "muse-web"
@@ -39,13 +40,17 @@ internal fun AuthenticationConfig.installHostAuthProvider(
     realm: String,
     algorithm: Algorithm,
     cookieName: String = HOST_AUTH_COOKIE,
+    isAuthorized: suspend (String) -> Boolean = { true },
 ) {
     val verifier = JWT.require(algorithm).build()
     bearer(providerName) {
         this.realm = realm
         // 两种携带方式都认：Authorization 头优先，其次 httpOnly Cookie（浏览器自动带）。
         authHeader { call -> hostAuthHeader(call, cookieName) }
-        authenticate { credential -> verifyHostToken(credential.token, verifier) }
+        authenticate { credential ->
+            val principal = verifyHostToken(credential.token, verifier)
+            if (principal != null && isAuthorized(principal.name)) principal else null
+        }
     }
 }
 
@@ -67,17 +72,15 @@ internal fun hostAuthHeader(call: ApplicationCall, cookieName: String = HOST_AUT
 /**
  * 校验一枚 token。
  *
- * @return 通过时返回 principal；过期、签名不符、格式非法、subject 不对都返回 null，
- *   由 provider 统一回 401，不把异常漏成 500。返回值用 [Any] 接收是跟
- *   `bearer` provider 的 `authenticate` 签名对齐（[UserIdPrincipal] 是 java 侧 Principal）。
+ * 主体名称保存凭据摘要，供任务归属校验使用。
  */
-internal fun verifyHostToken(token: String?, verifier: JWTVerifier, subject: String = HOST_AUTH_SUBJECT): Any? {
+internal fun verifyHostToken(token: String?, verifier: JWTVerifier, subject: String = HOST_AUTH_SUBJECT): UserIdPrincipal? {
     if (token.isNullOrBlank()) return null
     val decoded = runCatching { verifier.verify(token) }.getOrElse { error ->
         Logger.d(TAG, "JWT 校验未通过: ${error.javaClass.simpleName}")
         return null
     }
-    return if (decoded.getClaim(HOST_AUTH_SUBJECT_CLAIM).asString() == subject) UserIdPrincipal(subject) else null
+    return if (decoded.getClaim(HOST_AUTH_SUBJECT_CLAIM).asString() == subject) UserIdPrincipal(a2aIdentityDigest(token)) else null
 }
 
 private const val TAG = "HostAuth"

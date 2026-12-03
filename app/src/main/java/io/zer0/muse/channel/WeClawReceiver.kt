@@ -164,13 +164,14 @@ class WeClawReceiver(
             ChannelRuntimeRegistry.markConnected(config.id, platform, config.botDisplayName)
             val nextBuffer = updates.buffer.ifBlank { cursor.buffer }
             updates.messages.forEachIndexed { index, msg ->
-                WeClawContextCache.put(msg.fromUserId, msg.contextToken)
+                WeClawContextCache.put(config.replyScope, msg.fromUserId, msg.contextToken)
                 val eventId = weClawBatchEventId(cursor.buffer, nextBuffer, index, msg)
                 val source = ChannelInbox.Source(
                     platform = "WECLAW",
                     from = msg.fromUserId,
                     channelId = config.id,
                     eventId = eventId,
+                    replyRouteId = config.replyRouteId,
                     encryptedReplyContextToken = protectWeClawReplyContextToken(msg.contextToken),
                     isGroup = false,
                 )
@@ -286,7 +287,7 @@ class WeClawReceiver(
     }
 
     /**
-     * v2.x (B4): 视频/文件入站 — 下载并解密到 [MEDIA_DIR],记录含文件名与本地路径。
+     * v2.x (B4): 视频/文件入站 — 下载并解密到 [CHANNEL_MEDIA_DIRECTORY],记录含文件名与本地路径。
      *
      * v2.x 遗留收尾:改为**流式**下载(边下边写文件),不再一次性读入内存;
      * [MAX_MEDIA_SAVE_BYTES] 保护在流内生效(超出立即中止并删除半成品)。
@@ -303,7 +304,7 @@ class WeClawReceiver(
         val channelId = source.channelId
         val eventId = source.eventId
         val target = File(
-            File(context.filesDir, MEDIA_DIR),
+            File(context.filesDir, CHANNEL_MEDIA_DIRECTORY),
             "${System.currentTimeMillis()}_${defaultWeClawMediaFileName(media, kind)}",
         )
         val result = withTimeoutOrNull(MEDIA_DOWNLOAD_TIMEOUT_MS) {
@@ -370,9 +371,6 @@ class WeClawReceiver(
 
         /** v2.0.1: 媒体下载超时(毫秒)。 */
         private const val MEDIA_DOWNLOAD_TIMEOUT_MS = 60_000L
-
-        /** v2.x (B4): 视频/文件落盘目录(私有 filesDir 下)。 */
-        private const val MEDIA_DIR = "channel_media"
 
         /** v2.x (B4): 视频/文件落盘大小上限(32MB),超出仅记录占位。 */
         private const val MAX_MEDIA_SAVE_BYTES = 32L * 1024 * 1024

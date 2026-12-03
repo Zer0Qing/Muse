@@ -3,6 +3,7 @@ package io.zer0.muse.diagnostics
 import android.content.Context
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.memory.fact.FACT_DB_VERSION
 import io.zer0.memory.fact.FactAuditReport
 import io.zer0.memory.fact.MemoryAuditSource
@@ -25,7 +26,7 @@ import java.time.Instant
  * 过去只能靠猜;这块把可以确定回答的问题一次收集齐,并且**以能安全粘贴给开发者为前提**。
  *
  * 脱敏规则是硬性契约,不是建议:
- *  - 只输出:字节数、计数、时长、版本号、枚举名、库文件名;
+ *  - 只输出:字节数、计数、时长、版本号、枚举名、库类别;
  *  - 绝不输出:消息内容、会话 id、渠道对端 id、密钥/密码/PIN、绝对路径、账号信息;
  *  - `sanitizedJson` 的字段集合固定,新增字段必须先过这轮审查。
  */
@@ -86,7 +87,7 @@ data class DiagnosticsSnapshot(
         ExportedDiagnostics(
             collectedAt = collectedAt,
             app = ExportedApp(app.versionName, app.versionCode, app.museDbVersion, app.factDbVersion, app.memoryDbVersion),
-            databases = storage.databases.map { ExportedDb(it.name, it.mainBytes, it.walBytes, it.shmBytes, it.known) },
+            databases = exportDatabaseSizes(),
             logBytes = storage.logBytes,
             jank = ExportedJank(mainThread.jankCount, mainThread.slowCount, mainThread.blockCount, mainThread.worstMs),
             web = ExportedWeb(webHost.latencySamples, webHost.p95Ms, webHost.p95Reliable),
@@ -118,13 +119,36 @@ data class DiagnosticsSnapshot(
         ),
     )
 
-    /** 写入 cacheDir/diagnostics.json 并返回文件(cacheDir 随应用卸载清理,不留敏感残留)。 */
-    suspend fun exportToCache(context: Context): File = withContext(Dispatchers.IO) {
-        val file = File(context.cacheDir, "diagnostics.json")
-        runCatching {
-            file.writeText(sanitizedJson())
-        }.onFailure { Logger.w(TAG, "诊断导出写盘失败", it) }
-        file
+    private fun exportDatabaseSizes(): List<ExportedDb> =
+        storage.databases.groupBy { db ->
+            when {
+                db.name in DatabaseFootprint.KNOWN_DB_NAMES -> db.name
+                db.name.startsWith("facts_") -> "scoped-facts"
+                db.name.startsWith("backup_") -> "backup"
+                else -> "other"
+            }
+        }.map { (name, entries) ->
+            ExportedDb(
+                name,
+                entries.sumOf { it.mainBytes },
+                entries.sumOf { it.walBytes },
+                entries.sumOf { it.shmBytes },
+                name != "other",
+            )
+        }
+
+    suspend fun exportToCache(context: Context): File? = withContext(Dispatchers.IO) {
+        resultOf {
+            val file = File.createTempFile("muse-diagnostics-", ".json", context.cacheDir)
+            var complete = false
+            try {
+                file.writeText(sanitizedJson())
+                complete = true
+                file
+            } finally {
+                if (!complete) file.delete()
+            }
+        }.onError { _, _ -> Logger.w(TAG, "Could not write diagnostic JSON") }.getOrNull()
     }
 
     companion object {

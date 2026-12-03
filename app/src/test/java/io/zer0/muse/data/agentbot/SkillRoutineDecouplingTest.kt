@@ -5,7 +5,13 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.mockk
 import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.data.session.SessionEntity
+import io.zer0.muse.data.skill.SCOPED_SKILL_ID_PREFIX
+import io.zer0.muse.data.skill.SkillEntity
+import io.zer0.muse.data.skill.SkillOwner
 import io.zer0.muse.data.skill.SkillRepository
+import io.zer0.muse.tools.SkillImporter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -56,7 +62,7 @@ class SkillRoutineDecouplingTest {
             repository = repository,
             scheduler = mockk<BotTaskScheduler>(relaxed = true),
             scheduledTaskDao = db.scheduledTaskDao(),
-            skillRepository = SkillRepository(db.skillDao()),
+            skillRepository = SkillRepository(db.skillDao(), db.scopedSkillDao()),
             now = { clock },
         )
     }
@@ -64,6 +70,59 @@ class SkillRoutineDecouplingTest {
     @After
     fun tearDown() {
         db.close()
+    }
+
+    @Test
+    fun scopedDemonstrationResolvesOnlyInItsSpaceAndRequiresAnEnabledSkillAtExecution() = runTest {
+        val owner = SkillOwner("bot-a", "work")
+        val skills = SkillRepository(db.skillDao(), db.scopedSkillDao())
+        val id = SCOPED_SKILL_ID_PREFIX + "demo"
+        val instructions = "Follow the privately recorded steps"
+        skills.insertOwned(
+            owner,
+            SkillEntity(id, "Work demo", "", implementationKotlin = SkillImporter.encodePromptText(instructions)),
+        )
+        val localSession = SessionEntity("owner-chat", "Owner chat", clock, clock, assistantId = owner.assistantId)
+        db.sessionDao().insert(localSession)
+        db.sessionDao().insert(localSession.copy(id = "other-chat", assistantId = "bot-b"))
+        db.sessionDao().insert(localSession.copy(id = "remote-chat", externalA2aSession = true))
+        val routine = engine.createOrUpdate(
+            botId = owner.assistantId,
+            title = "Work demo",
+            goalPrompt = "Work demo",
+            skillId = id,
+            routineId = id,
+            ownerSpaceId = owner.spaceId,
+        )
+
+        assertTrue(engine.observeAll().first().none { it.routineId == id })
+        assertTrue(engine.observeByBot(owner.assistantId, "home").first().none { it.routineId == id })
+        assertTrue(engine.observeByBot(owner.assistantId, owner.spaceId).first().any { it.routineId == id })
+        assertNull(engine.runNow(routine, "owner-chat"))
+        assertNull(engine.runNow(routine, "owner-chat", requestingSpaceId = "home"))
+        assertNull(engine.runNow(routine, "other-chat", requestingSpaceId = owner.spaceId))
+        assertNull(engine.runNow(routine, "remote-chat", requestingSpaceId = owner.spaceId))
+        assertTrue(runCatching { engine.runScheduled(id, "owner-chat", scheduledAt = 100L) }.isFailure)
+
+        val queued = requireNotNull(engine.runNow(routine, "owner-chat", requestingSpaceId = owner.spaceId))
+        assertTrue(queued.hasScopedRoutineSkill)
+        assertEquals(owner.spaceId, queued.scopedSkillSpaceId)
+        assertFalse(queued.goal.contains(instructions))
+        assertFalse(queued.acceptanceCriteria.contains(instructions))
+        assertNull(engine.saveTaskAsSkillAndRoutine(queued))
+        val runSkill = requireNotNull(resolveScopedRoutineSkill(queued, repository, skills))
+        assertEquals(instructions, SkillImporter.decodePromptText(runSkill.implementationKotlin))
+        assertNull(resolveScopedRoutineSkill(queued.copy(scopedSkillSpaceId = "home"), repository, skills))
+        assertNull(resolveScopedRoutineSkill(queued.copy(scopedSkillSpaceId = ""), repository, skills))
+
+        engine.toggleEnabled(routine, false, requestingSpaceId = "home")
+        assertNotNull(resolveScopedRoutineSkill(queued, repository, skills))
+        engine.toggleEnabled(routine, false, requestingSpaceId = owner.spaceId)
+        assertNull(resolveScopedRoutineSkill(queued, repository, skills))
+        engine.toggleEnabled(routine, true, requestingSpaceId = owner.spaceId)
+        assertTrue(skills.setOwnedEnabled(owner, id, false))
+        assertNull(resolveScopedRoutineSkill(queued, repository, skills))
+        assertNull(engine.runNow(routine, "owner-chat", requestingSpaceId = owner.spaceId))
     }
 
     @Test
@@ -287,6 +346,176 @@ class SkillRoutineDecouplingTest {
 
         assertEquals(RoutineRunStatus.SKILL_UNAVAILABLE, db.botRoutineDao().getById(routine.routineId)?.lastRunStatus)
         assertTrue(repository.listTasks("bot-a").isEmpty())
+    }
+
+    @Test
+    fun staleRoutineCardCannotQueueARoutineAfterItIsDisabled() = runTest {
+        val routine = engine.createOrUpdate(
+            botId = "bot-a",
+            title = "检查例行",
+            goalPrompt = "检查状态",
+        )
+        engine.toggleEnabled(routine, enabled = false)
+
+        assertNull(engine.runNow(routine, "session-a"))
+        assertTrue(repository.listTasks("bot-a").isEmpty())
+    }
+
+    @Test
+    fun editingAPlanDoesNotChangeQueuedWorkOrExposeAnotherChatsHistory() = runTest {
+        val routine = engine.createOrUpdate(
+            botId = "bot-a",
+            title = "Routine",
+            goalPrompt = "Original goal",
+            stepsSummary = "Open the sample\nRead the count",
+        )
+        val first = requireNotNull(engine.runNow(routine, "session-a"))
+        assertTrue(repository.updateRoutinePlan(routine, "Revised", "New goal", "Read the label"))
+        val second = requireNotNull(engine.runNow(routine, "session-b"))
+
+        assertTrue(requireNotNull(repository.getTask(first.taskId)).goal.contains("2. Read the count"))
+        assertTrue(second.goal.contains("1. Read the label"))
+        assertFalse(second.goal.contains("Open the sample"))
+        assertEquals(listOf(first.taskId), repository.observeRoutineRuns("bot-a", "session-a", routine.routineId).first().map { it.taskId })
+        assertTrue(repository.observeRoutineRuns("bot-b", "session-a", routine.routineId).first().isEmpty())
+    }
+
+    @Test
+    fun stepByStepRunUsesItsSavedPlanAndPassesOnlyReviewedResults() = runTest {
+        insertWorkflowSession()
+        val routine = engine.createOrUpdate(
+            botId = "bot-a", title = "Read two fields", goalPrompt = "Capture the facts",
+            stepsSummary = "Read the count\nCompare with the label", runStepByStep = true,
+        )
+        val first = requireNotNull(engine.runNow(routine, "session-a", input = "Today's sample"))
+        val running = repository.observeRoutineWorkflows("bot-a", "session-a", routine.routineId).first().single()
+        assertEquals(first.taskId, running.currentTaskId)
+        assertTrue(first.goal.contains("Today's sample"))
+        assertFalse(first.goal.contains("Compare with the label"))
+        assertTrue(repository.observeRoutineWorkflows("bot-a", "other-session", routine.routineId).first().isEmpty())
+        assertTrue(repository.observeRoutineWorkflows("bot-b", "session-a", routine.routineId).first().isEmpty())
+        assertNull(engine.runNow(routine, "other-session"))
+
+        assertTrue(repository.updateRoutinePlan(routine, "Revised", "New goal", "Read another label\nCompare new facts"))
+        assertFalse(repository.updateRoutinePlan(routine, "Stale edit", "Old goal", "A\nB"))
+        assertNull(engine.runNow(routine, "session-a"))
+        assertTrue(repository.setRoutineWorkflowPaused(running, paused = true))
+        val attempt = requireNotNull(repository.claimAndOpenRun(first.taskId)).second
+        repository.advanceRoutineWorkflows()
+        assertEquals(1, repository.listTasks("bot-a").size)
+        approveWorkflowStep(first, attempt, "The reviewed count is 42", listOf("reports/count.txt", "earlier/sample.txt"))
+
+        repository.advanceRoutineWorkflows()
+        val paused = requireNotNull(db.routineWorkflowRunDao().get(running.runId))
+        assertEquals(RoutineWorkflowStatus.PAUSED, paused.status)
+        assertEquals(1, paused.stepIndex)
+        assertEquals(1, repository.listTasks("bot-a").size)
+        assertTrue(repository.setRoutineWorkflowPaused(paused, paused = false))
+        assertFalse(repository.setRoutineWorkflowPaused(paused, paused = false))
+        val resumed = requireNotNull(db.routineWorkflowRunDao().get(running.runId))
+        val second = requireNotNull(repository.getTask(resumed.currentTaskId))
+        assertTrue(second.goal.contains("Compare with the label"))
+        assertTrue(second.goal.contains("The reviewed count is 42"))
+        assertFalse(second.goal.contains("Compare new facts"))
+
+        approveWorkflowStep(
+            second, requireNotNull(repository.claimAndOpenRun(second.taskId)).second, "The label agrees", listOf("later/sample.txt"),
+        )
+        repository.advanceRoutineWorkflows()
+        repository.advanceRoutineWorkflows()
+        val finished = requireNotNull(db.routineWorkflowRunDao().get(running.runId))
+        assertEquals(RoutineWorkflowStatus.SUCCEEDED, finished.status)
+        assertTrue(finished.summaryPending)
+        assertEquals("The label agrees", finished.previousResult)
+        assertEquals(
+            RoutineWorkflowShareSource.Summary("session-a", "The label agrees"),
+            repository.readRoutineWorkflowShareSource(finished.runId, null),
+        )
+        val output = repository.readRoutineWorkflowShareSource(finished.runId, "count.txt") as? RoutineWorkflowShareSource.File
+        assertEquals("reports/count.txt", output?.targetRef)
+        assertEquals("session-a", output?.sessionId)
+        assertNull(repository.readRoutineWorkflowShareSource(finished.runId, "sample.txt"))
+        assertNull(repository.readRoutineWorkflowShareSource(finished.runId, "other.txt"))
+        assertEquals(2, repository.observeRoutineWorkflowTasks("bot-a", "session-a", running.runId).first().size)
+        assertEquals(1, db.botRoutineDao().getById(routine.routineId)?.runCount)
+    }
+
+    @Test
+    fun unknownStepWaitsForAnExactDecisionAndKeepsAllAttempts() = runTest {
+        insertWorkflowSession()
+        val routine = engine.createOrUpdate(
+            botId = "bot-a", title = "Two steps", goalPrompt = "Record the facts",
+            stepsSummary = "Read the count\nRead the label", runStepByStep = true,
+        )
+        val first = requireNotNull(engine.runNow(routine, "session-a"))
+        val running = repository.observeRoutineWorkflows("bot-a", "session-a", routine.routineId).first().single()
+        requireNotNull(repository.claimAndOpenRun(first.taskId))
+        requireNotNull(repository.transition(first.taskId, BotTaskStatusMachine.Event.MARK_UNKNOWN))
+        repository.advanceRoutineWorkflows()
+        val waiting = requireNotNull(db.routineWorkflowRunDao().get(running.runId))
+        assertEquals(RoutineWorkflowStatus.NEEDS_REVIEW, waiting.status)
+        assertEquals(1, repository.listTasks("bot-a").size)
+        assertFalse(repository.decideRoutineWorkflowStep(waiting.copy(originSessionId = "other"), RoutineWorkflowDecision.SKIP, ""))
+        assertTrue(repository.decideRoutineWorkflowStep(waiting, RoutineWorkflowDecision.RETRY, ""))
+        assertFalse(repository.decideRoutineWorkflowStep(waiting, RoutineWorkflowDecision.SUPPLY_RESULT, "old confirmation"))
+
+        val retried = requireNotNull(db.routineWorkflowRunDao().get(running.runId))
+        assertEquals(waiting.stepIndex, retried.stepIndex)
+        assertTrue(retried.currentTaskId != first.taskId)
+        requireNotNull(repository.claimAndOpenRun(retried.currentTaskId))
+        requireNotNull(repository.transition(retried.currentTaskId, BotTaskStatusMachine.Event.MARK_UNKNOWN))
+        repository.advanceRoutineWorkflows()
+        val waitingAgain = requireNotNull(db.routineWorkflowRunDao().get(running.runId))
+        assertFalse(repository.decideRoutineWorkflowStep(waiting, RoutineWorkflowDecision.SKIP, ""))
+        assertTrue(repository.decideRoutineWorkflowStep(waitingAgain, RoutineWorkflowDecision.SUPPLY_RESULT, "Manual count"))
+
+        val next = requireNotNull(db.routineWorkflowRunDao().get(running.runId))
+        assertEquals(1, next.stepIndex)
+        assertTrue(requireNotNull(repository.getTask(next.currentTaskId)).goal.contains("Manual count"))
+        assertEquals(
+            listOf(RoutineWorkflowDecision.RETRY, RoutineWorkflowDecision.SUPPLY_RESULT),
+            RoutineWorkflowIntervention.decode(next.interventionsJson).map { it.decision },
+        )
+        assertTrue(repository.requestRoutineWorkflowStop(next))
+        assertNull(repository.claimAndOpenRun(next.currentTaskId))
+        assertEquals(listOf(next.currentTaskId), repository.listStoppingRoutineWorkflows())
+    }
+
+    @Test
+    fun duplicateScheduledStepByStepRunReusesItsFirstTask() = runTest {
+        insertWorkflowSession()
+        val routine = engine.createOrUpdate(
+            botId = "bot-a", title = "Scheduled steps", goalPrompt = "Capture daily labels",
+            stepsSummary = "Read the count\nRead the label", runStepByStep = true,
+            triggerType = RoutineTriggerType.CRON, triggerExpr = "0 8 * * *", originSessionId = "session-a",
+        )
+        val first = engine.runScheduled(routine.routineId, "session-a", 10_000L)
+        assertEquals(first.taskId, engine.runScheduled(routine.routineId, "session-a", 10_000L).taskId)
+        assertEquals(first.taskId, engine.runScheduled(routine.routineId, "session-a", 20_000L).taskId)
+        assertEquals(1, db.routineWorkflowRunDao().getAll().size)
+        assertEquals(1, repository.listTasks("bot-a").size)
+    }
+
+    private suspend fun insertWorkflowSession() {
+        db.sessionDao().insert(SessionEntity("session-a", "Routine test", clock, clock, assistantId = "bot-a"))
+    }
+
+    private suspend fun approveWorkflowStep(
+        task: BotTaskEntity, run: TaskRunEntity, summary: String, candidateRefs: List<String> = emptyList(),
+    ) {
+        assertTrue(repository.finishExecution(task.taskId, run.runId, run.taskRevision, "review payload"))
+        val fact = ReviewDecision(
+            disposition = ReviewDisposition.ACCEPT, publicationAllowed = true,
+            finalState = BotTaskStatus.SUCCEEDED, userVisibleSummary = summary,
+            candidateRefs = candidateRefs,
+            publicationKey = PublicationService.publicationKeyFor(task.taskId, run.runId, run.taskRevision),
+            taskRevision = run.taskRevision,
+        )
+        assertEquals(
+            AgentBotRepository.ReviewCommitResult.COMMITTED,
+            repository.commitReview(task.taskId, run.runId, run.taskRevision, BotTaskStatusMachine.Event.REVIEW_ACCEPT, fact.encode()),
+        )
+        assertNull(repository.latestTaskEvent(task.taskId, run.runId, BotEventKind.TASK_PUBLICATION_READY))
     }
 
     @Test

@@ -3,6 +3,7 @@ package io.zer0.muse.channel
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -68,6 +69,104 @@ class ChannelInboxShardStorageTest {
         dispatchId = "dispatch-$eventId",
         dispatchState = ChannelInbox.DispatchState.PENDING,
     )
+
+    @Test
+    fun `restarted inbox keeps original accounts and batches them separately`() {
+        val old = source("same-platform-id").copy(replyRouteId = "previous-account")
+        val fresh = old.copy(replyRouteId = "current-account")
+        val item = inbound(old.eventId, "Old message").copy(timestamp = nowMillis.get() - 1_000L)
+        assertTrue(journal.record(old, item.copy(replyRouteId = old.replyRouteId)))
+        assertTrue(journal.record(fresh, item.copy(dispatchId = "current-dispatch", replyRouteId = fresh.replyRouteId)))
+
+        val restarted = newJournal().also { it.attach(inboxFile, ledgerFile) }
+        assertFalse(restarted.record(old, item.copy(replyRouteId = old.replyRouteId)))
+        assertFalse(restarted.record(fresh, item.copy(dispatchId = "current-dispatch", replyRouteId = fresh.replyRouteId)))
+        assertEquals(2, restarted.snapshot().size)
+        assertEquals(old.replyRouteId, restarted.claimPendingBatch(windowMs = 100L, maxBatch = 5).single().replyRouteId)
+        assertEquals(fresh.replyRouteId, restarted.claimPendingBatch(windowMs = 100L, maxBatch = 5).single().replyRouteId)
+    }
+
+    @Test
+    fun `workflow delivery resumes at the last confirmed segment and protects unknown sends`() {
+        val source = source("workflow-result").copy(platform = "FEISHU", replyRouteId = "account-a")
+        val item = inbound(source.eventId, "/task request-a").copy(
+            platform = source.platform,
+            replyRouteId = source.replyRouteId,
+        )
+        val text = "a".repeat(1_999) + "📎" + " remaining"
+        val segments = ChannelReplyFormatter.workflowSegments(text)
+        assertEquals(text, segments.joinToString(""))
+        assertEquals(2, segments.size)
+        val grant = ChannelWorkflowResultGrant("request-a", channelWorkflowSummaryDigest(text))
+        assertTrue(grant.matches("request-a", text))
+        assertFalse(grant.matches("request-a", "$text changed"))
+        assertFalse(grant.matches("other-request", text))
+
+        assertTrue(journal.record(source, item))
+        val dispatch = requireNotNull(journal.claimNextPending()).dispatchId
+        assertTrue(journal.savePreparedReply(dispatch, text, grant))
+        assertEquals(segments, journal.prepareDelivery(dispatch, segments, ChannelInbox.ReplyOrigin.WORKFLOW)?.segments)
+        assertTrue(journal.beginReplySegment(dispatch, 0))
+        assertTrue(journal.recordReplySegment(dispatch, 0, confirmed = true))
+
+        val restarted = newJournal().also {
+            it.attach(inboxFile, ledgerFile)
+            it.recoverInterruptedDispatches()
+        }
+        val pending = requireNotNull(restarted.claimNextPending())
+        assertEquals(dispatch, pending.dispatchId)
+        assertEquals(grant, pending.workflowResultGrant)
+        assertEquals(1, pending.replyDelivery?.confirmed)
+        assertEquals(ChannelInbox.ReplyOrigin.WORKFLOW, pending.replyDelivery?.origin)
+        assertTrue(restarted.beginReplySegment(dispatch, 1))
+
+        val duringSend = newJournal().also {
+            it.attach(inboxFile, ledgerFile)
+            it.recoverInterruptedDispatches()
+        }
+        val blocked = duringSend.snapshot().single()
+        assertEquals(ChannelInbox.DispatchState.BLOCKED, blocked.dispatchState)
+        assertTrue(blocked.requiresDeliveryReview)
+        assertEquals(1, blocked.replyDelivery?.confirmed)
+        assertEquals(grant, blocked.workflowResultGrant)
+        assertFalse(duringSend.retryBlocked(dispatch))
+        assertNull(duringSend.claimNextPending())
+
+        assertTrue(duringSend.dismissBlocked(dispatch))
+        assertNull(duringSend.snapshot().single().workflowResultGrant)
+    }
+
+    @Test
+    fun `workflow file delivery keeps its reviewed version across restart`() {
+        val source = source("workflow-file").copy(platform = "FEISHU", replyRouteId = "account-a")
+        val item = inbound(source.eventId, "/task-file request-a notes.md").copy(
+            platform = source.platform,
+            replyRouteId = source.replyRouteId,
+        )
+        val grant = ChannelWorkflowFileGrant("review-key", "content-hash")
+        val history = listOf("Sent file notes.md")
+        assertTrue(journal.record(source, item))
+        val dispatch = requireNotNull(journal.claimNextPending()).dispatchId
+        assertEquals(grant, journal.prepareDelivery(dispatch, history, ChannelInbox.ReplyOrigin.WORKFLOW_FILE, grant)?.workflowFileGrant)
+        assertTrue(journal.beginReplySegment(dispatch, 0))
+        assertTrue(journal.recordReplySegment(dispatch, 0, confirmed = false))
+
+        val restarted = newJournal().also {
+            it.attach(inboxFile, ledgerFile)
+            it.recoverInterruptedDispatches()
+        }
+        val pending = requireNotNull(restarted.claimNextPending())
+        val changed = ChannelWorkflowFileGrant("replacement-review", "changed-content")
+        assertEquals(grant, restarted.prepareDelivery(pending.dispatchId, history, ChannelInbox.ReplyOrigin.WORKFLOW_FILE, changed)?.workflowFileGrant)
+        assertTrue(restarted.beginReplySegment(dispatch, 0))
+
+        val interrupted = newJournal().also {
+            it.attach(inboxFile, ledgerFile)
+            it.recoverInterruptedDispatches()
+        }
+        assertTrue(interrupted.snapshot().single().requiresDeliveryReview)
+        assertFalse(interrupted.retryBlocked(dispatch))
+    }
 
     @Test
     fun `record_writes_one_shard_per_item`() {

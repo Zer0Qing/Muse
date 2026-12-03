@@ -11,6 +11,7 @@ object SettingsSnapshotPolicy {
     /** MCP connection metadata is portable; credentials are handled only by the local encrypted store. */
     const val MCP_SERVERS_KEY = "mcp_servers_json"
     const val MCP_CREDENTIALS_OMITTED_KEY = "backup:mcp_credentials_omitted"
+    private val PORTABLE_BACKGROUND_KEY = Regex("chat_background_(?:assistant|session)_[A-Za-z0-9_-]+")
 
     fun portableMcpConfig(server: io.zer0.muse.mcp.McpServerConfig): io.zer0.muse.mcp.McpServerConfig = server.copy(
         url = if (server.transportType == io.zer0.muse.mcp.McpTransportType.STDIO) "" else sanitizeEndpoint(server.url),
@@ -182,7 +183,7 @@ object SettingsSnapshotPolicy {
                 )
     }
 
-    private fun isPortableBackgroundKey(name: String): Boolean = Regex("chat_background_(?:assistant|session)_[A-Za-z0-9_-]+").matches(name)
+    private fun isPortableBackgroundKey(name: String): Boolean = PORTABLE_BACKGROUND_KEY.matches(name)
 
     private fun isSensitiveName(name: String): Boolean {
         val lower = name.lowercase()

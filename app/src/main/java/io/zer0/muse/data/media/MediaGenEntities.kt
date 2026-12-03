@@ -1,8 +1,10 @@
 package io.zer0.muse.data.media
 
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import androidx.room.Relation
 import kotlinx.serialization.Serializable
 
 /**
@@ -45,12 +47,19 @@ data class MediaGenTaskEntity(
         const val STATUS_SUCCEEDED = "SUCCEEDED"
         const val STATUS_FAILED = "FAILED"
         const val STATUS_CANCELLED = "CANCELLED"
+        const val STATUS_DISMISSED = "DISMISSED"
 
         const val SOURCE_STUDIO = "studio"
         const val SOURCE_CHAT = "chat"
         const val SOURCE_TOOL = "tool"
+        const val SOURCE_WORKFLOW = "workflow"
     }
 }
+
+data class MediaTaskWithAssets(
+    @Embedded val task: MediaGenTaskEntity,
+    @Relation(parentColumn = "id", entityColumn = "taskId") val assets: List<MediaGenAssetEntity>,
+)
 
 /**
  * Persistent generated image/video asset backed by local app-private files.

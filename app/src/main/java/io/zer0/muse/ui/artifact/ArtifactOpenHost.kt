@@ -9,6 +9,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.zer0.muse.R
 import io.zer0.muse.data.artifact.ArtifactEntity
+import io.zer0.muse.data.artifact.CHECKLIST_ARTIFACT_TYPE
+import io.zer0.muse.data.artifact.WORKSPACE_FILE_ARTIFACT_TYPE
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.surface.MuseDialogWindowEffect
 import io.zer0.muse.ui.screen.HtmlPreviewScreen
@@ -25,9 +27,25 @@ fun ArtifactOpenHost(
     onOpenSession: ((String) -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onRename: ((String) -> Unit)? = null,
+    onOpenChecklistSource: ((String, String) -> Unit)? = null,
+    onUseChecklistDraft: ((String) -> Unit)? = null,
 ) {
     if (artifact == null) return
     val context = LocalContext.current
+    if (artifact.type == WORKSPACE_FILE_ARTIFACT_TYPE) {
+        WorkspaceArtifactOpenHost(artifact, onDismiss)
+        return
+    }
+    if (artifact.type == CHECKLIST_ARTIFACT_TYPE) {
+        ArtifactChecklistDialog(
+            artifact = artifact,
+            onDismiss = onDismiss,
+            onCopy = { copyArtifactText(context, it) },
+            onOpenSource = onOpenChecklistSource?.let { open -> { open(artifact.sessionId, artifact.messageId) } },
+            onUseDraft = onUseChecklistDraft,
+        )
+        return
+    }
     val richLang = richPreviewLanguage(artifact.type, artifact.language)
     if (richLang != null) {
         Dialog(

@@ -2,6 +2,7 @@ package io.zer0.muse.automation.vdisplay
 
 import io.zer0.muse.automation.core.AutomationManager
 import io.zer0.muse.automation.core.DeviceCommandPolicy
+import io.zer0.muse.automation.core.ScreenInfo
 import kotlinx.coroutines.delay
 
 /** Bounded, display-scoped semantic actions shared by the visual Agent and durable workflows. */
@@ -26,9 +27,13 @@ object VirtualDisplaySemanticActions {
     ): TapTextResult {
         if (text.isBlank()) return TapTextResult(false, 0, false, false, error = "缺少 text")
         val boundedSwipes = maxSwipes.coerceIn(0, MAX_SWIPES)
+        val seen = mutableSetOf<ScreenInfo>()
         repeat(boundedSwipes + 1) { attempt ->
             val screen = manager.readScreenOnDisplay(displayId)
                 ?: return TapTextResult(false, attempt + 1, false, false, error = "虚拟屏控件树不可用")
+            searchBlock(screen, seen)?.let { reason ->
+                return TapTextResult(false, attempt + 1, false, false, error = reason)
+            }
             val node = screen.findBestTextNode(text, exact)
             if (node != null) {
                 val x = node.centerX
@@ -64,6 +69,9 @@ object VirtualDisplaySemanticActions {
                 delay(350L)
                 val after = manager.readScreenOnDisplay(displayId)
                     ?: return TapTextResult(false, attempt + 1, true, false, outcomeUnknown = true, error = "点击已发送但无法读取验证界面")
+                if (after.requiresUserAction()) {
+                    return TapTextResult(false, attempt + 1, true, false, outcomeUnknown = true, error = "点击已发送，请用户处理受保护界面")
+                }
                 val verified = after.nodes.any { candidate ->
                     val label = candidate.text ?: candidate.contentDescription ?: return@any false
                     label.contains(expected, ignoreCase = true)
@@ -113,9 +121,13 @@ object VirtualDisplaySemanticActions {
     ): TapTextResult {
         if (viewId.isBlank()) return TapTextResult(false, 0, false, false, error = "缺少 view_id")
         val bounded = maxSwipes.coerceIn(0, MAX_SWIPES)
+        val seen = mutableSetOf<ScreenInfo>()
         repeat(bounded + 1) { attempt ->
             val screen = manager.readScreenOnDisplay(displayId)
                 ?: return TapTextResult(false, attempt + 1, false, false, error = "虚拟屏控件树不可用")
+            searchBlock(screen, seen)?.let { reason ->
+                return TapTextResult(false, attempt + 1, false, false, error = reason)
+            }
             val node = screen.findBestViewIdNode(viewId)
             if (node != null) {
                 val x = node.centerX
@@ -143,7 +155,8 @@ object VirtualDisplaySemanticActions {
                 if (displayManager.exec(command.shellCommand).exitCode != 0) {
                     return TapTextResult(false, attempt + 1, true, false, outcomeUnknown = true, error = "虚拟屏点击结果未知")
                 }
-                val expected = verifyText?.takeIf { it.isNotBlank() } ?: return TapTextResult(true, attempt + 1, true, true)
+                val expected = verifyText?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return TapTextResult(true, attempt + 1, true, false)
                 delay(350L)
                 val after = manager.readScreenOnDisplay(displayId)
                     ?: return TapTextResult(
@@ -154,6 +167,9 @@ object VirtualDisplaySemanticActions {
                         outcomeUnknown = true,
                         error = "点击已发送但无法验证",
                     )
+                if (after.requiresUserAction()) {
+                    return TapTextResult(false, attempt + 1, true, false, outcomeUnknown = true, error = "点击已发送，请用户处理受保护界面")
+                }
                 val verified = after.nodes.any { candidate ->
                     val text = candidate.text ?: candidate.contentDescription ?: return@any false
                     text.contains(expected, ignoreCase = true)
@@ -191,6 +207,12 @@ object VirtualDisplaySemanticActions {
             }
         }
         return TapTextResult(false, bounded + 1, false, false, error = "有界滚动后未找到 view_id")
+    }
+
+    private fun searchBlock(screen: ScreenInfo, seen: MutableSet<ScreenInfo>): String? = when {
+        screen.requiresUserAction() -> "当前虚拟屏需要用户处理受保护的输入或系统确认"
+        screen.nodes.isNotEmpty() && !seen.add(screen) -> "滚动后再次读到同一组控件，已停止继续滚动"
+        else -> null
     }
 
     private const val MAX_SWIPES = 5

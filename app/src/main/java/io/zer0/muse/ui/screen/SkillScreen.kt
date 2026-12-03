@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.screen
 
+import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -68,6 +69,12 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.koin.compose.koinInject
 
+internal fun SkillPackageImporter.Outcome.toSkillImportMessage(context: Context): String = when (this) {
+    is SkillPackageImporter.Outcome.Installed -> context.getString(R.string.skill_imported, skill.name)
+    is SkillPackageImporter.Outcome.InstalledGroup -> context.getString(R.string.skill_recipe_imported, skills.size)
+    is SkillPackageImporter.Outcome.Failed -> context.getString(R.string.skill_import_error, reason)
+}
+
 /**
  * Phase 8.8: Skill(技能/工具)管理页。
  *
@@ -112,12 +119,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                 if (mime == "application/zip" || mime == "application/x-zip-compressed" ||
                     pickedName.endsWith(".zip", ignoreCase = true)
                 ) {
-                    importMessage = when (val outcome = packageImporter.importUri(uri)) {
-                        is SkillPackageImporter.Outcome.Installed ->
-                            context.getString(R.string.skill_imported, outcome.skill.name)
-                        is SkillPackageImporter.Outcome.Failed ->
-                            context.getString(R.string.skill_import_error, outcome.reason)
-                    }
+                    importMessage = packageImporter.importUri(uri).toSkillImportMessage(context)
                     return@launch
                 }
                 val text = withContext(Dispatchers.IO) {
@@ -150,13 +152,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                 // SKILL.md 走能力包路径：文本以 YAML 头部开头就不是 .skill.json，
                 // 让它落到下面的 recipe/json 分支只会得到一句"解析失败"，用户不知道为什么。
                 if (text.trimStart().startsWith("---")) {
-                    val outcome = packageImporter.importManifestText(text)
-                    importMessage = when (outcome) {
-                        is SkillPackageImporter.Outcome.Installed ->
-                            context.getString(R.string.skill_imported, outcome.skill.name)
-                        is SkillPackageImporter.Outcome.Failed ->
-                            context.getString(R.string.skill_import_error, outcome.reason)
-                    }
+                    importMessage = packageImporter.importManifestText(text).toSkillImportMessage(context)
                     return@launch
                 }
                 val recipeResult = SkillImporter.parseRecipe(text)
@@ -417,8 +413,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
             onConfirm = {
                 deleteConfirmTarget = null
                 scope.launch {
-                    resultOf { skillRepository.delete(skill.id) }
-                        .onSuccess { scope.launch { packageImporter.deletePackageFor(skill) } }
+                    resultOf { packageImporter.uninstall(skill) }
                         .onError { msg, _ -> MuseToast.show(context.getString(R.string.skill_delete_failed_ui, msg)) }
                 }
             },
@@ -466,13 +461,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                 scope.launch {
                     importing = true
                     importDialogVisible = true
-                    val outcome = packageImporter.importUrl(url)
-                    importMessage = when (outcome) {
-                        is SkillPackageImporter.Outcome.Installed ->
-                            context.getString(R.string.skill_imported, outcome.skill.name)
-                        is SkillPackageImporter.Outcome.Failed ->
-                            context.getString(R.string.skill_import_error, outcome.reason)
-                    }
+                    importMessage = packageImporter.importUrl(url).toSkillImportMessage(context)
                     importing = false
                     importDialogVisible = false
                     urlInput = ""

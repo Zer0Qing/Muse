@@ -34,41 +34,31 @@ import kotlinx.coroutines.flow.Flow
 /**
  * Provider 注册表。根据 [ProviderConfig.type] 动态构造对应 [Provider] 实例。
  *
- * v1.80 (M-CORE9): 加入简单缓存 — 按 config.id + apiKey + baseUrl 的指纹缓存 Provider 实例,
- * 避免每次请求都重建 OkHttpClient / VertexAiAuthToken 等重型对象。
- * config 内容变化时自动失效重建。
+ * 复用当前配置的客户端和限流状态。编辑过程中试用的配置独立构造。
  */
 object ProviderRegistry {
 
-    private data class CacheKey(val configId: String, val fingerprint: String)
-    private val cache = java.util.concurrent.ConcurrentHashMap<CacheKey, Provider>()
+    private class CachedProvider(val config: ProviderConfig, val provider: Provider)
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, CachedProvider>()
 
     fun create(config: ProviderConfig): Provider {
-        // 指纹:id + type + baseUrl + apiKey 后4位 + specific + P1-3 限流参数,变化即失效
-        // P1-3: 限流参数纳入指纹,确保用户修改 RPM/并发后缓存失效重建 decorator
-        val fp = "${config.type}|${config.resolvedBaseUrl()}|${config.apiKey.takeLast(4)}|${config.specific}" +
-            "|rpm=${config.requestLimitPerMinute}|conc=${config.maxConcurrentRequests}"
-        val key = CacheKey(config.id, fp)
-        return cache.getOrPut(key) {
-            val base = when (config.type) {
-                ProviderType.OPENAI -> OpenAIProvider(config)
-                ProviderType.ANTHROPIC -> AnthropicProvider(config)
-                ProviderType.GEMINI -> GeminiProvider(config)
-                // v1.0.6: OPENAI_RESPONSES 暂复用 OpenAIProvider(其内部通过 specific.useResponseApi 切换到 /v1/responses)
-                ProviderType.OPENAI_RESPONSES -> OpenAIProvider(config)
-            }
-            // P1-3: 任一限流参数 > 0 时叠加 RateLimitDecorator(RPM 滑动窗口 + 并发 Semaphore)
-            // decorator 是前置控制,与 KeyRoulette(后置 429 key 切换)互补;两者可叠加共存
-            if (config.requestLimitPerMinute > 0 || config.maxConcurrentRequests > 0) {
-                io.zer0.ai.decorator.RateLimitDecorator(
-                    delegate = base,
-                    requestLimitPerMinute = config.requestLimitPerMinute,
-                    maxConcurrentRequests = config.maxConcurrentRequests,
-                )
-            } else {
-                base
-            }
+        return cache.compute(config.id) { _, current ->
+            current?.takeIf { it.config == config } ?: CachedProvider(config, createForDiagnostics(config))
+        }?.provider ?: error("Provider registry lost a newly created entry")
+    }
+
+    fun createForDiagnostics(config: ProviderConfig): Provider {
+        val base = when (config.type) {
+            ProviderType.OPENAI, ProviderType.OPENAI_RESPONSES -> OpenAIProvider(config)
+            ProviderType.ANTHROPIC -> AnthropicProvider(config)
+            ProviderType.GEMINI -> GeminiProvider(config)
         }
+        if (config.requestLimitPerMinute <= 0 && config.maxConcurrentRequests <= 0) return base
+        return io.zer0.ai.decorator.RateLimitDecorator(
+            delegate = base,
+            requestLimitPerMinute = config.requestLimitPerMinute,
+            maxConcurrentRequests = config.maxConcurrentRequests,
+        )
     }
 
     /** 清除所有缓存(配置删除/重置时调用)。 */
@@ -298,7 +288,16 @@ class ChatService(
         val enhancedModel = ModelRegistry.enhanceModel(resolvedModel)
         // 未声明能力的自定义/中转模型不能当成“不支持工具”;交给 Provider 能力矩阵判断。
         val effectiveTools = tools.takeIf { shouldSendTools(enhancedModel, config, it) }
-        val estimatedInputTokens = ModelOutputPolicy.estimateInputTokens(messages, effectiveTools)
+        val guidance = configStore.getOutputGuidance()
+        val guidedMessages = if (guidance.isBlank()) messages else {
+            val first = messages.firstOrNull()
+            if (first?.role == MessageRole.SYSTEM) {
+                listOf(first.copy(content = "$guidance\n\n${first.content}")) + messages.drop(1)
+            } else {
+                listOf(UIMessage(role = MessageRole.SYSTEM, content = guidance)) + messages
+            }
+        }
+        val estimatedInputTokens = ModelOutputPolicy.estimateInputTokens(guidedMessages, effectiveTools)
         val regularMaxTokens = ModelOutputPolicy.resolve(maxTokens, enhancedModel)
         val effectiveMaxTokens = ModelOutputPolicy.resolveForContext(
             requestedMaxTokens = maxTokens,
@@ -330,7 +329,7 @@ class ChatService(
         //  temperature 走开区间(如商汤 [0.0, 2.0),2.0 非法)。
         val effectiveTemperature = normalizeTemperature(temperature, compat)
         val request = ChatRequest(
-            messages = messages,
+            messages = guidedMessages,
             model = enhancedModel,
             temperature = effectiveTemperature,
             maxTokens = effectiveMaxTokens,
@@ -359,6 +358,8 @@ class ChatService(
 
 /** Provider 配置存取抽象,由 app 模块基于 DataStore 实现。 */
 interface ProviderConfigStore {
+    suspend fun getOutputGuidance(): String = ""
+
     /** 当前生效的 Provider 配置,null 表示未配置。 */
     suspend fun get(): ProviderConfig?
 

@@ -67,8 +67,16 @@ fun VirtualDisplayHandoffPanel(
     inputText: suspend (String) -> Boolean = { text ->
         AutomationRuntime.inputText(displayId, text)
     },
+    interactive: Boolean = true,
+    showHandoffActions: Boolean = true,
 ) {
     var frame by remember(displayId) { mutableStateOf<Bitmap?>(null) }
+    var frameFresh by remember(displayId) { mutableStateOf(false) }
+    LaunchedEffect(displayId, frame) {
+        frameFresh = frame != null
+        delay(1_500L)
+        frameFresh = false
+    }
     var failures by remember(displayId) { mutableIntStateOf(0) }
     var lastAction by remember(displayId) { mutableStateOf<String?>(null) }
     var actionResult by remember(displayId) { mutableStateOf<String?>(null) }
@@ -118,6 +126,10 @@ fun VirtualDisplayHandoffPanel(
             style = MaterialTheme.typography.titleSmall,
         )
         val current = frame
+        val inputReady = interactive && current != null && failures == 0 && frameFresh
+        if (failures > 0 || (current != null && !frameFresh)) {
+            Text(stringResource(R.string.automation_vdisplay_disconnected), style = MaterialTheme.typography.bodySmall)
+        }
         if (current == null) {
             Text(
                 text = if (failures > 3) {
@@ -129,6 +141,8 @@ fun VirtualDisplayHandoffPanel(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
+            val displayWidth = current.width
+            val displayHeight = current.height
             val image = remember(current) { current.asImageBitmap() }
             var dragStart by remember(displayId) { mutableStateOf<Offset?>(null) }
             var dragEnd by remember(displayId) { mutableStateOf<Offset?>(null) }
@@ -138,18 +152,20 @@ fun VirtualDisplayHandoffPanel(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pointerInput(displayId, current) {
+                    .pointerInput(displayId, displayWidth, displayHeight, inputReady) {
+                        if (!inputReady) return@pointerInput
                         detectTapGestures { offset ->
                             val (x, y) = mapTapToDisplay(
                                 tap = offset,
                                 viewSize = Size(size.width.toFloat(), size.height.toFloat()),
-                                displaySize = Size(current.width.toFloat(), current.height.toFloat()),
+                                displaySize = Size(displayWidth.toFloat(), displayHeight.toFloat()),
                             )
                             lastAction = context.getString(R.string.automation_vdisplay_last_tap, x, y)
                             scope.launch { runCatching { tap(x, y) } }
                         }
                     }
-                    .pointerInput(displayId, current) {
+                    .pointerInput(displayId, displayWidth, displayHeight, inputReady) {
+                        if (!inputReady) return@pointerInput
                         detectDragGestures(
                             onDragStart = { start ->
                                 dragStart = start
@@ -169,7 +185,7 @@ fun VirtualDisplayHandoffPanel(
                                 dragEnd = null
                                 if (start != null && end != null) {
                                     val viewSize = Size(size.width.toFloat(), size.height.toFloat())
-                                    val dispSize = Size(current.width.toFloat(), current.height.toFloat())
+                                    val dispSize = Size(displayWidth.toFloat(), displayHeight.toFloat())
                                     val (x1, y1) = mapTapToDisplay(start, viewSize, dispSize)
                                     val (x2, y2) = mapTapToDisplay(end, viewSize, dispSize)
                                     if (kotlin.math.hypot((x2 - x1).toDouble(), (y2 - y1).toDouble()) >= MIN_SWIPE_DISTANCE_PX) {
@@ -181,6 +197,7 @@ fun VirtualDisplayHandoffPanel(
                         )
                     },
             )
+            if (!interactive) return@Column
             Text(
                 text = lastAction ?: stringResource(R.string.automation_vdisplay_tap_hint),
                 style = MaterialTheme.typography.bodySmall,
@@ -192,6 +209,7 @@ fun VirtualDisplayHandoffPanel(
             ) {
                 MuseCapsuleButton(
                     text = stringResource(R.string.automation_vdisplay_key_back),
+                    enabled = inputReady,
                     onClick = { scope.launch { runCatching { keyEvent("KEYCODE_BACK") } } },
                     variant = IosCapsuleButtonVariant.Secondary,
                     size = MuseButtonSize.Compact,
@@ -199,6 +217,7 @@ fun VirtualDisplayHandoffPanel(
                 )
                 MuseCapsuleButton(
                     text = stringResource(R.string.automation_vdisplay_key_home),
+                    enabled = inputReady,
                     onClick = { scope.launch { runCatching { keyEvent("KEYCODE_HOME") } } },
                     variant = IosCapsuleButtonVariant.Secondary,
                     size = MuseButtonSize.Compact,
@@ -219,6 +238,7 @@ fun VirtualDisplayHandoffPanel(
                 )
                 MuseCapsuleButton(
                     text = stringResource(R.string.automation_vdisplay_input_send),
+                    enabled = inputReady,
                     onClick = {
                         val text = textDraft.trim()
                         if (text.isNotEmpty()) {
@@ -241,6 +261,7 @@ fun VirtualDisplayHandoffPanel(
                 )
             }
         }
+        if (!interactive || !showHandoffActions) return@Column
         // 能力边界必须写在按钮旁边：交回主屏**不保证**页面与输入状态还在。
         Text(
             text = stringResource(R.string.automation_handoff_bring_main_hint),

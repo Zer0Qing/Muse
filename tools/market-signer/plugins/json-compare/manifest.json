@@ -1,0 +1,20 @@
+{
+  "id": "json-compare",
+  "name": "JSON 结构对比",
+  "version": "1.0.0",
+  "description": "按 JSON Pointer 对比两个 JSON 值，列出新增、删除和修改的路径。适合检查两份配置或接口响应的差异。",
+  "author": "Zer0",
+  "entry": "main.js",
+  "trust": "sandboxed",
+  "capabilities": [],
+  "permissions": [],
+  "tools": [
+    {
+      "name": "compare_json",
+      "description": "比较两段 JSON 字符串。对象字段顺序不影响结果，数组按索引比较。只返回差异路径和类型。",
+      "parametersJson": "{\"type\":\"object\",\"properties\":{\"before\":{\"type\":\"string\",\"description\":\"原始 JSON\"},\"after\":{\"type\":\"string\",\"description\":\"修改后的 JSON\"}},\"required\":[\"before\",\"after\"]}",
+      "requiredJson": "[\"before\",\"after\"]",
+      "functionName": "compareJson"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 package io.zer0.muse.terminal
 
+import io.zer0.common.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -74,6 +75,7 @@ class TerminalJobRegistry(
         val startedAt: Long,
         val handle: Handle,
         val output: StringBuilder,
+        val ownerSessionId: String?,
     ) {
         var state: State = State.RUNNING
         var exitCode: Int? = null
@@ -85,7 +87,7 @@ class TerminalJobRegistry(
     private var counter = 0L
 
     @Synchronized
-    fun submit(label: String, command: String, launcher: Launcher): SubmitResult {
+    fun submit(label: String, command: String, launcher: Launcher, ownerSessionId: String? = null): SubmitResult {
         val trimmed = command.trim()
         if (trimmed.isEmpty()) return SubmitResult.Rejected(Rejection.EMPTY_COMMAND, runningCount())
         val running = runningCount()
@@ -100,6 +102,7 @@ class TerminalJobRegistry(
             startedAt = now(),
             handle = handle,
             output = StringBuilder(),
+            ownerSessionId = ownerSessionId,
         )
         jobs[id] = job
         evictIfNeeded()
@@ -111,23 +114,34 @@ class TerminalJobRegistry(
     }
 
     @Synchronized
-    fun get(id: String): Snapshot? = jobs[id]?.let { snapshot(it) }
+    fun get(id: String, ownerSessionId: String? = null): Snapshot? =
+        jobs[id]?.takeIf { it.ownerSessionId == ownerSessionId }?.let(::snapshot)
 
     @Synchronized
-    fun list(): List<Snapshot> = jobs.values.map { snapshot(it) }
+    fun list(ownerSessionId: String? = null): List<Snapshot> =
+        jobs.values.filter { it.ownerSessionId == ownerSessionId }.map(::snapshot)
 
     /** 终止一个仍在运行的 job。返回 false 表示它已经结束或不存在。 */
     @Synchronized
-    fun kill(id: String): Boolean {
-        val job = jobs[id] ?: return false
+    fun kill(id: String, ownerSessionId: String? = null): Boolean {
+        val job = jobs[id]?.takeIf { it.ownerSessionId == ownerSessionId } ?: return false
         if (job.state != State.RUNNING) return false
+        if (runCatching { job.handle.kill() }.onFailure {
+                Logger.w("TerminalJobRegistry", "终止会话后台命令失败", it)
+            }.isFailure
+        ) return false
         job.killed.set(true)
-        runCatching { job.handle.kill() }
         job.state = State.KILLED
         job.endedAt = now()
         // 退出码在终止后不可信：明确留空，避免上层把"被杀"读成"正常结束"
         job.exitCode = null
         return true
+    }
+
+    @Synchronized
+    internal fun stopSession(sessionId: String) {
+        jobs.values.filter { it.ownerSessionId == sessionId && it.state == State.RUNNING }
+            .forEach { kill(it.id, sessionId) }
     }
 
     /** 仅测试用：清空台账。 */
@@ -180,5 +194,9 @@ class TerminalJobRegistry(
         if (jobs.size <= maxRetained) return
         val removable = jobs.values.filter { it.state != State.RUNNING }.take(jobs.size - maxRetained)
         removable.forEach { jobs.remove(it.id) }
+    }
+
+    companion object {
+        internal val workspaceJobs by lazy { TerminalJobRegistry() }
     }
 }

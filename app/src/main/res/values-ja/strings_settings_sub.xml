@@ -612,10 +612,10 @@
     <string name="settings_screen_diagnostics">診断</string>
     <string name="settings_diagnostics_loading">取得中…</string>
     <string name="settings_diagnostics_actions">出力</string>
-    <string name="settings_diagnostics_export_hint">出力に含めるのはサイズ・件数・状態のみ。メッセージ・パス・認証情報は含みません</string>
+    <string name="settings_diagnostics_export_hint">診断にはアプリのバージョン、動作状態、パフォーマンスの統計が含まれます。</string>
     <string name="settings_diagnostics_copy_json">診断JSONをコピー</string>
     <string name="settings_diagnostics_copied">クリップボードにコピーしました</string>
-    <string name="settings_diagnostics_export_file">キャッシュに保存</string>
+    <string name="settings_diagnostics_export_file">診断 JSON を共有</string>
     <string name="settings_diagnostics_exported">アプリキャッシュの diagnostics.json に保存しました</string>
     <string name="settings_diagnostics_export_failed">出力に失敗しました</string>
     <string name="settings_diagnostics_refresh">再取得</string>

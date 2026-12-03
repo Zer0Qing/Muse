@@ -12,6 +12,21 @@ import org.junit.Test
  * 原实现是"读快照 → 调 LLM → 整份覆盖回写",压缩期间新 append 的轮次会被丢掉。
  */
 class ChannelConversationStoreTest {
+    @Test
+    fun `new delivery receipts extend the confirmed reply without adding a duplicate turn`() {
+        val channel = "channel-delivery-prefix"
+        val peer = "peer"
+        ChannelConversationStore.clear(channel, peer)
+        val first = ChannelConversationStore.Turn("assistant", "first", dispatchId = "delivery")
+        val complete = first.copy(text = "first\nsecond")
+        ChannelConversationStore.appendTurn(channel, peer, first, extendConfirmedReply = true)
+        ChannelConversationStore.appendTurn(channel, peer, complete, extendConfirmedReply = true)
+        ChannelConversationStore.appendTurn(channel, peer, first, extendConfirmedReply = true)
+        ChannelConversationStore.appendTurn(channel, peer, complete, extendConfirmedReply = true)
+
+        assertEquals(listOf(complete), ChannelConversationStore.conversation(channel, peer)?.turns)
+    }
+
     private fun seed(channelId: String, from: String, count: Int, prefix: String = "turn"): List<ChannelConversationStore.Turn> {
         ChannelConversationStore.clear(channelId, from)
         repeat(count) { i ->
@@ -152,6 +167,46 @@ class ChannelConversationStoreTest {
         val afterRetry = ChannelConversationStore.conversation(channelId, from)!!
         assertEquals("对话摘要", afterRetry.summary)
         assertTrue(afterRetry.turns.isEmpty())
+    }
+
+    @Test
+    fun `history cap preserves older inbound files and omits outgoing cache paths`() {
+        val channel = "bounded-history"
+        val peer = "contact"
+        ChannelConversationStore.clear(channel, peer)
+        try {
+            val received = ChannelConversationStore.Turn(
+                "user", "file", at = 1L, mediaKind = "file", mediaPath = "/private/channel_media/attached.pdf",
+            )
+            val sent = ChannelConversationStore.Turn("assistant", "photo", at = 2L, mediaPath = "/cache/upload.jpg")
+            ChannelConversationStore.appendTurn(channel, peer, received)
+            ChannelConversationStore.appendTurn(channel, peer, sent)
+            repeat(200) { ChannelConversationStore.append(channel, peer, "user", "later-$it") }
+            val snapshot = requireNotNull(ChannelConversationStore.conversation(channel, peer))
+            assertEquals(200, snapshot.turns.size)
+            assertEquals(listOf(ChannelConversationStore.AttachmentRef(received.mediaPath, 1L)), snapshot.archivedAttachments)
+            assertEquals(snapshot.archivedAttachments, snapshot.attachmentReferences())
+        } finally {
+            ChannelConversationStore.clear(channel, peer)
+        }
+    }
+
+    @Test
+    fun `compression cannot archive a replacement attachment with the same caption and timestamp`() {
+        val channel = "changed-attachment"
+        val peer = "contact"
+        val original = ChannelConversationStore.Turn("user", "file", at = 4L, mediaPath = "/private/channel_media/a.pdf")
+        val replacement = original.copy(mediaPath = "/private/channel_media/b.pdf")
+        ChannelConversationStore.clear(channel, peer)
+        try {
+            ChannelConversationStore.appendTurn(channel, peer, replacement)
+            assertFalse(ChannelConversationStore.applyCompression(channel, peer, "", listOf(original), "stale summary"))
+            val current = requireNotNull(ChannelConversationStore.conversation(channel, peer))
+            assertEquals(listOf(replacement), current.turns)
+            assertTrue(current.archivedAttachments.isEmpty())
+        } finally {
+            ChannelConversationStore.clear(channel, peer)
+        }
     }
 
     private fun appendDispatched(channelId: String, from: String, role: String, text: String, dispatchId: String) {

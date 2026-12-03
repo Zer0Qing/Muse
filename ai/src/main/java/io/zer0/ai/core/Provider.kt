@@ -362,7 +362,11 @@ interface Provider {
                 completeText(request)
             }
             when {
-                result == null -> HealthCheckResult(success = false, message = "timeout (15s)")
+                result == null -> HealthCheckResult(
+                    success = false,
+                    message = "timeout (15s)",
+                    error = ProviderError.Network("timeout", java.net.SocketTimeoutException()),
+                )
                 // issue #3.2: 有工具调用也算链路通 —— 说明模型服务正常响应了。
                 // 旧逻辑还会把「只回 toolCalls 不回正文」判为失败,属误报。
                 !result.toolCalls.isNullOrEmpty() ->
@@ -378,7 +382,8 @@ interface Provider {
             if (t is kotlinx.coroutines.CancellationException) throw t
             // issue #3.2: 失败时必须给出可操作原因,不能只丢一句上游原文。
             // 用户反馈「提示 unexpected 但实际能用」——上游原文对排查毫无帮助。
-            HealthCheckResult(success = false, message = describeHealthCheckFailure(t))
+            val error = (t as? ProviderException)?.providerError ?: ProviderError.from(t)
+            HealthCheckResult(success = false, message = describeHealthCheckFailure(t), error = error)
         }
     }
 
@@ -419,4 +424,5 @@ interface Provider {
 data class HealthCheckResult(
     val success: Boolean,
     val message: String?,
+    val error: ProviderError? = null,
 )

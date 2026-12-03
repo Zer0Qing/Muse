@@ -19,6 +19,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -29,6 +30,155 @@ import org.junit.Test
 import java.nio.file.Files
 
 class AutomationWorkflowResumeTest {
+    @Test
+    fun selectedScreenTextStaysInTheRunAndCompletedConsumerIsNeverReplayed() = runBlocking {
+        val directory = Files.createTempDirectory("automation-output-binding").toFile()
+        try {
+            val journal = WorkflowJournal(directory)
+            val manager = mockk<AutomationManager>()
+            val value = "private-selected-screen-value"
+            coEvery { manager.readScreen() } returns ScreenInfo(
+                packageName = "example.reader",
+                nodes = listOf(UiNode(text = value, viewIdResourceName = "example.reader:id/heading")),
+            )
+            coEvery { manager.inputText(value) } returns true
+            val steps = listOf(
+                AutomationWorkflowStep(action = "read", packageName = "example.reader", outputViewId = "example.reader:id/heading"),
+                AutomationWorkflowStep(action = "input_text", textFrom = 1),
+            )
+            val workflow = AutomationWorkflow(manager, journal)
+            val first = workflow.run(steps, "bound-text")
+            assertFalse(first.isError)
+            assertFalse(first.content.contains(value))
+            assertFalse(first.details.toString().contains(value))
+            assertFalse(journal.pathOf("bound-text").readText().contains(value))
+            assertFalse(workflow.run(steps, "bound-text").isError)
+            coVerify(exactly = 1) { manager.readScreen() }
+            coVerify(exactly = 1) { manager.inputText(value) }
+
+            val invalid = listOf(AutomationWorkflowStep(action = "home"), steps.last().copy(textFrom = 2))
+            assertTrue(workflow.run(invalid, "invalid-forward").isError)
+            coVerify(exactly = 0) { manager.home() }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun confirmedManualResultIsEncryptedAndCanFeedOnlyTheOwningWorkflow() = runBlocking {
+        val directory = Files.createTempDirectory("automation-manual-output").toFile()
+        try {
+            val journal = WorkflowJournal(directory, TestWorkflowResultCipher())
+            val store = DeviceWorkflowRecovery(journal)
+            val manager = mockk<AutomationManager>()
+            val manual = "verified-user-only-result"
+            var linkedRunId: String? = null
+            coEvery { manager.inputText("original-action") } coAnswers {
+                assertEquals("manual-output", linkedRunId)
+                false
+            }
+            coEvery { manager.inputText(manual) } returns true
+            val workflow = AutomationWorkflow(manager, journal)
+            val steps = listOf(
+                AutomationWorkflowStep(action = "input_text", text = "original-action"),
+                AutomationWorkflowStep(action = "input_text", textFrom = 1),
+            )
+            assertTrue(workflow.runManaged(
+                steps, "manual-output", "owner-a", false, store,
+                beforeSteps = { runId ->
+                    assertTrue(journal.pathOf(runId).isFile)
+                    assertEquals(DeviceWorkflowCheckpointState.Busy, store.checkpoint(runId))
+                    linkedRunId = runId
+                },
+            ) {}.isError)
+            assertFalse(journal.deviceRunFile("manual-output").readText().contains("original-action"))
+            val reopened = DeviceWorkflowRecovery(journal)
+            val pause = reopened.observePending().first().single()
+            assertEquals(DeviceWorkflowCheckpointState.Pending(pause), reopened.checkpoint("manual-output"))
+            assertTrue(pause.outcomeUnknown)
+            assertTrue(reopened.settle(pause, DeviceWorkflowResolution.SUPPLY_TEXT, manual))
+            assertEquals(DeviceWorkflowCheckpointState.Ready, reopened.checkpoint("manual-output"))
+            assertFalse(reopened.settle(pause, DeviceWorkflowResolution.RETRY))
+            assertFalse(journal.pathOf("manual-output").readText().contains(manual))
+            assertTrue(workflow.runManaged(null, "manual-output", "owner-b", true, reopened) {}.isError)
+            val resumed = workflow.runManaged(null, "manual-output", "owner-a", true, reopened) {}
+            assertFalse(resumed.isError)
+            assertTrue(resumed.content.contains("含人工补录或跳过"))
+            assertFalse(resumed.content.contains(manual))
+            assertFalse(workflow.runManaged(steps, "manual-output", "owner-a", true, reopened) {}.isError)
+            coVerify(exactly = 1) { manager.inputText("original-action") }
+            coVerify(exactly = 1) { manager.inputText(manual) }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun recordedStepsCannotBeChangedUnderTheSameRunId() = runBlocking {
+        val directory = Files.createTempDirectory("automation-workflow-changed").toFile()
+        try {
+            val journal = WorkflowJournal(directory)
+            val manager = mockk<AutomationManager>()
+            coEvery { manager.inputText("first") } returns true
+            val workflow = AutomationWorkflow(manager, journal)
+            val initial = AutomationWorkflowStep(action = "input_text", text = "first")
+
+            assertFalse(workflow.run(listOf(initial), "changed-run").isError)
+            val blocked = workflow.run(listOf(initial.copy(text = "second")), "changed-run", retryUnknown = true)
+
+            assertTrue(blocked.isError)
+            assertTrue(blocked.content.contains("已记录步骤发生变更"))
+            coVerify(exactly = 0) { manager.inputText("second") }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun damagedJournalBlocksDeviceActions() = runBlocking {
+        val directory = Files.createTempDirectory("automation-workflow-damaged").toFile()
+        try {
+            val journal = WorkflowJournal(directory)
+            directory.resolve("damaged-run.jsonl").writeText("{incomplete")
+            val manager = mockk<AutomationManager>()
+            val workflow = AutomationWorkflow(manager, journal)
+            val steps = listOf(AutomationWorkflowStep(action = "input_text", text = "uncertain"))
+
+            assertTrue(workflow.run(steps, "damaged-run", retryUnknown = true).isError)
+            coVerify(exactly = 0) { manager.inputText(any()) }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unreadableCompletedResultCannotReplayTheAction() = runBlocking {
+        val directory = Files.createTempDirectory("automation-workflow-completed-result").toFile()
+        try {
+            val journal = WorkflowJournal(directory)
+            val manager = mockk<AutomationManager>()
+            val step = AutomationWorkflowStep(action = "input_text", text = "already entered")
+            val key = journal.computeKey(
+                AppJson.encodeToString(AutomationWorkflowStep.serializer(), step),
+                "automation_workflow:0",
+            )
+            journal.recordRequired(
+                runId = "completed-result",
+                nodeSeq = 0,
+                key = key,
+                result = "",
+                status = "done",
+                nodeKind = WorkflowJournal.NODE_KIND_TOOL_ONLY,
+            )
+            val workflow = AutomationWorkflow(manager, journal)
+
+            assertTrue(workflow.run(listOf(step), "completed-result", retryUnknown = true).isError)
+            coVerify(exactly = 0) { manager.inputText(any()) }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     @Test
     fun `completed deterministic step is reused on same run id`() = runBlocking {
         val directory = Files.createTempDirectory("automation-workflow-resume").toFile()
@@ -420,7 +570,7 @@ class AutomationWorkflowResumeTest {
         }
     }
 
-    private class TestWorkflowResultCipher(private val rejectDecrypt: Boolean = false) : SecureKeyCipher {
+    internal class TestWorkflowResultCipher(private val rejectDecrypt: Boolean = false) : SecureKeyCipher {
         override suspend fun encrypt(plain: String): String =
             "test_enc:" + java.util.Base64.getEncoder().encodeToString(plain.toByteArray())
 

@@ -1646,8 +1646,11 @@ class SettingsRepository(
                 io.zer0.ai.core.FreeModelConfig.refresh(force = true)
             }
             runStartupStep("注入免费供应商") { injectFreeProviderIfAbsent() }
-            // v2.3: 恢复连接测试缓存
-            runStartupStep("恢复连接测试缓存") { restoreConnectionTestCache() }
+            runStartupStep("清理旧连接检查缓存") {
+                if (store.data.first()[KEY_LEGACY_CONNECTION_TEST_CACHE] != null) {
+                    store.edit { it.remove(KEY_LEGACY_CONNECTION_TEST_CACHE) }
+                }
+            }
         }
         startupJob = job
         return job
@@ -1979,6 +1982,14 @@ class SettingsRepository(
         store.edit { it[KEY_MEDIA_CONFIG] = AppJson.encodeToString(MediaConfig.serializer(), config.encrypted()) }
     }
 
+    suspend fun updateMediaConfig(transform: (MediaConfig) -> MediaConfig) {
+        store.edit { prefs ->
+            val current = decodePrefsOrNull(prefs[KEY_MEDIA_CONFIG], MediaConfig.serializer(), "MediaConfig")
+                ?.decrypted() ?: MediaConfig()
+            prefs[KEY_MEDIA_CONFIG] = AppJson.encodeToString(MediaConfig.serializer(), transform(current).encrypted())
+        }
+    }
+
     // 全局网络代理配置读写
     // H-SR2: 写入前用 ProxyConfig.encrypted() 加密 password(空密码原样保留)
     suspend fun saveProxyConfig(config: ProxyConfig) {
@@ -2077,7 +2088,55 @@ class SettingsRepository(
     }
 
     suspend fun saveOnboardingShown() {
-        store.edit { it[KEY_ONBOARDING_SHOWN] = true }
+        store.edit {
+            it[KEY_ONBOARDING_SHOWN] = true
+            it.remove(KEY_ONBOARDING_PAGE)
+            it.remove(KEY_ONBOARDING_PROVIDER_SKIPPED)
+            it.remove(KEY_ONBOARDING_VERIFIED_PROVIDER)
+        }
+    }
+
+    internal suspend fun readOnboardingResume(): OnboardingResume {
+        val prefs = store.data.first()
+        val id = prefs[KEY_ONBOARDING_VERIFIED_PROVIDER]
+        val modelId = prefs[KEY_SELECTED_MODEL]
+        val connection = if (id != null && id == prefs[KEY_ACTIVE_PROVIDER_ID] && modelId != null) {
+            prefs[KEY_PROVIDERS]?.let { decodeProviders(it) }
+                ?.firstOrNull { it.id == id && it.enabled && (it.allowMissingApiKey || it.apiKey.isNotBlank()) }
+                ?.takeIf { provider -> provider.models.any { it.id == modelId } }
+                ?.let { VerifiedOnboardingConnection(it, modelId) }
+        } else {
+            null
+        }
+        return OnboardingResume(
+            progress = OnboardingProgress(
+                page = prefs[KEY_ONBOARDING_PAGE] ?: OnboardingProgress.WELCOME,
+                providerSkipped = prefs[KEY_ONBOARDING_PROVIDER_SKIPPED] == true,
+            ),
+            connection = connection,
+        )
+    }
+
+    internal suspend fun saveOnboardingProgress(progress: OnboardingProgress) {
+        store.edit { prefs ->
+            if (prefs[KEY_ONBOARDING_SHOWN] == true) return@edit
+            prefs[KEY_ONBOARDING_PAGE] = progress.page
+            prefs[KEY_ONBOARDING_PROVIDER_SKIPPED] = progress.providerSkipped
+        }
+    }
+
+    internal suspend fun saveVerifiedOnboardingConnection(config: ProviderConfig, modelId: String) {
+        require(config.models.any { it.id == modelId })
+        store.edit { prefs ->
+            check(prefs[KEY_ONBOARDING_SHOWN] != true)
+            upsertProviderIn(prefs, config)
+            prefs[KEY_ACTIVE_PROVIDER_ID] = config.id
+            prefs[KEY_SELECTED_MODEL] = modelId
+            prefs[KEY_ONBOARDING_VERIFIED_PROVIDER] = config.id
+            prefs.remove(KEY_ONBOARDING_PROVIDER_SKIPPED)
+        }
+        io.zer0.ai.core.ModelListCache.invalidate(config.id)
+        ProviderConfigChangeBus.notifyChanged()
     }
 
     // v1.95: 保存系统语音识别首次提示是否已展示
@@ -2120,24 +2179,24 @@ class SettingsRepository(
     /**
      * v2.0: 幂等保存供应商 — 同 id 已存在则整体替换,不存在则追加。
      *
-     * 供开机引导"测试成功即时保存"与翻页兑底共用,避免重复条目。
+     * 已有 id 需要沿用，避免旧会话的供应商引用断开。
      */
     suspend fun upsertProvider(config: ProviderConfig) {
-        store.edit { prefs ->
-            val list =
-                decodePrefsOrNull(
-                    prefs[KEY_PROVIDERS],
-                    ListSerializer(ProviderConfig.serializer()),
-                    "Providers(upsert)",
-                ) ?: emptyList()
-            val updated =
-                if (list.any { it.id == config.id }) {
-                    list.map { if (it.id == config.id) config else it }
-                } else {
-                    list + config
-                }
-            prefs[KEY_PROVIDERS] = encodeProviders(updated)
+        store.edit { prefs -> upsertProviderIn(prefs, config) }
+    }
+
+    private suspend fun upsertProviderIn(prefs: MutablePreferences, config: ProviderConfig) {
+        val list = decodePrefsOrNull(
+            prefs[KEY_PROVIDERS],
+            ListSerializer(ProviderConfig.serializer()),
+            "Providers(upsert)",
+        ) ?: emptyList()
+        val updated = if (list.any { it.id == config.id }) {
+            list.map { if (it.id == config.id) config else it }
+        } else {
+            list + config
         }
+        prefs[KEY_PROVIDERS] = encodeProviders(updated)
     }
 
     /**
@@ -2647,7 +2706,7 @@ class SettingsRepository(
      */
     suspend fun getProviderById(id: String): ProviderConfig? = providersFlow.first().firstOrNull { it.id == id && it.enabled }
 
-    suspend fun markOnboardingShown() = appearance.markOnboardingShown()
+    suspend fun markOnboardingShown() = saveOnboardingShown()
 
     /**
      * 当前生效的供应商:激活项优先,其次第一个启用的供应商。
@@ -2665,6 +2724,11 @@ class SettingsRepository(
      * v2.2.1: [ProviderConfigStore] 首选回退 — 后台任务用"当前选中模型"而非激活 Provider 首个模型。
      */
     override suspend fun getPreferredModel(): Model? = getSelectedModel()
+
+    override suspend fun getOutputGuidance(): String =
+        io.zer0.muse.data.assistant.SpeechGuidePolicy.instruction(
+            io.zer0.muse.data.assistant.SpeechGuideStore.of(appContext).style(),
+        )
 
     /** v1.54: 全部 Provider 列表(用于 embedding provider 选择)。 */
     override suspend fun getAllProviders(): List<ProviderConfig> = providersFlow.first()
@@ -3186,6 +3250,9 @@ class SettingsRepository(
         /** v1.95: 启动默认页(0=任务, 1=Agent, 2=群聊)。 */
         private val KEY_DEFAULT_HOME_PAGE = intPreferencesKey("default_home_page")
         private val KEY_ONBOARDING_SHOWN = booleanPreferencesKey("onboarding_shown")
+        private val KEY_ONBOARDING_PAGE = intPreferencesKey("onboarding_page_local")
+        private val KEY_ONBOARDING_PROVIDER_SKIPPED = booleanPreferencesKey("onboarding_provider_skipped_local")
+        private val KEY_ONBOARDING_VERIFIED_PROVIDER = stringPreferencesKey("onboarding_verified_provider_local")
 
         // v1.95: 系统语音识别首次提示是否已展示
         private val KEY_ASR_TIP_SHOWN = booleanPreferencesKey("asr_tip_shown")
@@ -3284,7 +3351,7 @@ class SettingsRepository(
         private val KEY_CHAT_DRAFTS = stringPreferencesKey("chat_drafts_json")
 
         // v2.3: 连接测试缓存 JSON(providerId → result,带 TTL)
-        private val KEY_CONNECTION_TEST_CACHE = stringPreferencesKey("connection_test_cache_json")
+        private val KEY_LEGACY_CONNECTION_TEST_CACHE = stringPreferencesKey("connection_test_cache_json")
 
         // v2.3: 任务模型路由配置
         private val KEY_TASK_ROUTING_CONFIG = stringPreferencesKey("task_routing_config_json")
@@ -3378,57 +3445,6 @@ class SettingsRepository(
 
         // v1.x: 问候语 LLM 生成结果缓存(格式 "date|hint",当天命中不重复调 LLM)
         private val KEY_GREETING_HINT_CACHE = stringPreferencesKey("greeting_hint_cache")
-    }
-
-    // ── v2.3: Provider 连接测试缓存 ───────────────────────────────────
-
-    /** 单条连接测试缓存条目。 */
-    @kotlinx.serialization.Serializable
-    data class ConnectionTestCacheEntry(
-        val result: String,
-        val isSuccess: Boolean,
-        val testedAt: Long = System.currentTimeMillis(),
-    )
-
-    /** 连接测试缓存映射(providerId → 缓存条目),TTL = 5 分钟。 */
-    private var connectionTestCache: Map<String, ConnectionTestCacheEntry> = emptyMap()
-
-    /** 取缓存的连接测试结果(未过期时返回缓存,否则 null)。 */
-    suspend fun getCachedConnectionTest(providerId: String): ConnectionTestCacheEntry? {
-        val now = System.currentTimeMillis()
-        val entry = connectionTestCache[providerId] ?: return null
-        if (now - entry.testedAt > 300_000L) { // 5 分钟 TTL
-            connectionTestCache = connectionTestCache - providerId
-            return null
-        }
-        return entry
-    }
-
-    /** 保存连接测试缓存。 */
-    suspend fun saveConnectionTestCache(providerId: String, result: String, isSuccess: Boolean) {
-        val entry = ConnectionTestCacheEntry(result = result, isSuccess = isSuccess)
-        connectionTestCache = connectionTestCache + (providerId to entry)
-        store.edit {
-            it[KEY_CONNECTION_TEST_CACHE] =
-                AppJson.encodeToString(
-                    MapSerializer(String.serializer(), ConnectionTestCacheEntry.serializer()),
-                    connectionTestCache,
-                )
-        }
-    }
-
-    /** 恢复缓存(init 时调用)。 */
-    private suspend fun restoreConnectionTestCache() {
-        val cached = store.data.first()[KEY_CONNECTION_TEST_CACHE]
-        if (cached != null) {
-            connectionTestCache =
-                runCatching {
-                    AppJson.decodeFromString(
-                        MapSerializer(String.serializer(), ConnectionTestCacheEntry.serializer()),
-                        cached,
-                    )
-                }.getOrDefault(emptyMap())
-        }
     }
 
     // ── v2.3: 任务模型路由 ─────────────────────────────────────────

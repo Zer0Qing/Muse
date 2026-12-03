@@ -1,4 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="workspace_mount_remove_failed">Impossible de retirer « %1$s » ; il reste dans la liste</string>
+    <string name="muse_plugins_operation_failed">Action incomplète : %1$s</string>
+    <string name="plugin_market_submit">Proposer une extension</string>
+    <string name="plugin_market_submit_hint">Envoyez un paquet pour examen sur GitHub</string>
+    <string name="plugin_market_submit_failed">Impossible d’ouvrir le formulaire</string>
+    <string name="mcp_market_title">Catalogue MCP</string>
+    <string name="mcp_market_search_label">Nom du serveur</string>
+    <string name="mcp_market_search">Rechercher</string>
+    <string name="mcp_market_added">Ajouté</string>
+    <string name="mcp_market_load_failed">Impossible de charger le catalogue. Réessayez.</string>
+    <string name="mcp_market_empty">Aucun serveur compatible sur cette page.</string>
+    <string name="mcp_market_next">Afficher la suite</string>
+    <string name="mcp_market_add_hint">Le serveur reste désactivé jusqu’à son activation.</string>
+    <string name="mcp_market_add">Ajouter le serveur</string>
+    <string name="mcp_market_add_failed">Impossible d’ajouter le serveur. Vérifiez si celui-ci figure déjà dans la liste.</string>
 </resources>

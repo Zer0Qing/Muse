@@ -3,6 +3,7 @@ package io.zer0.muse.automation.executors
 import android.view.accessibility.AccessibilityEvent
 import io.zer0.common.Logger
 import io.zer0.muse.data.agentbot.AgentTeachRecorder
+import io.zer0.muse.data.agentbot.TeachAppVersionReader
 import io.zer0.muse.data.agentbot.TeachEventSanitizer
 import org.koin.core.context.GlobalContext
 
@@ -23,6 +24,7 @@ class MuseAccessibilityService : io.zer0.muse.accessibility.MuseAccessibilitySer
      */
     @Volatile
     private var teachRecorder: AgentTeachRecorder? = null
+    private val appVersions by lazy { TeachAppVersionReader.installed(applicationContext) }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -42,8 +44,9 @@ class MuseAccessibilityService : io.zer0.muse.accessibility.MuseAccessibilitySer
         val recorder = teachRecorder ?: return
         val state = recorder.state.value
         if (!state.recording) return
+        val rawEvent = event.toTeachRawEvent()
         val decision = TeachEventSanitizer.decide(
-            event = event.toTeachRawEvent(),
+            event = rawEvent,
             recordedSteps = state.steps.size,
             startedAt = state.startedAt,
             now = System.currentTimeMillis(),
@@ -57,9 +60,36 @@ class MuseAccessibilityService : io.zer0.muse.accessibility.MuseAccessibilitySer
                 contentDesc = decision.contentDesc,
                 resourceIdHint = decision.resourceIdHint,
                 actionKind = decision.actionKind,
+                appVersion = decision.targetPackage.takeIf(String::isNotBlank)?.let(appVersions::read),
+                selectorMatchCount = if (decision.actionKind == "click" && decision.resourceIdHint.isNotBlank() &&
+                    rawEvent.viewId.substringAfterLast('/') == decision.resourceIdHint
+                ) {
+                    countRecordedSelectorMatches(event.windowId, decision.targetPackage, rawEvent.viewId)
+                } else {
+                    null
+                },
             )
             is TeachEventSanitizer.Decision.Blocked -> Unit
             TeachEventSanitizer.Decision.Ignored -> Unit
+        }
+    }
+
+    private fun countRecordedSelectorMatches(windowId: Int, packageName: String, viewId: String): Int? {
+        val root = rootInActiveWindow ?: return null
+        return try {
+            // 点击可能已经切换页面，只有仍在同一窗口时的控件树可以作为试跑依据。
+            if (root.windowId != windowId || root.packageName?.toString() != packageName) return null
+            val matches = root.findAccessibilityNodeInfosByViewId(viewId)
+            try {
+                matches.count { it.isVisibleToUser && it.isEnabled && !it.isPassword }
+            } finally {
+                matches.forEach { it.recycle() }
+            }
+        } catch (error: RuntimeException) {
+            Logger.w(TAG, "无法读取示范控件的匹配数", error)
+            null
+        } finally {
+            root.recycle()
         }
     }
 

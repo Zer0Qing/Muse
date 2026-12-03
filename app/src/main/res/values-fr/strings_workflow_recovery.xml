@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workflow_recovery_title">Étapes à vérifier</string>
+    <string name="workflow_recovery_load_failed">Impossible de charger les étapes</string>
+    <string name="workflow_recovery_empty">Aucune étape à vérifier</string>
+    <string name="workflow_recovery_run_date">Exécution %1$s · %2$s</string>
+    <string name="workflow_recovery_run_label">Identifiant d’exécution</string>
+    <string name="workflow_recovery_unknown">Vérifiez d’abord ce qui s’est passé sur l’appareil. Réessayer peut répéter l’action.</string>
+    <string name="workflow_recovery_incomplete">Cette étape a échoué. Choisissez quoi faire, puis revenez à la conversation d’origine.</string>
+    <string name="workflow_recovery_result_label">Résultat à consigner</string>
+    <string name="workflow_recovery_result_hint">Les étapes suivantes pourront utiliser ce texte.</string>
+    <string name="workflow_recovery_copy_run">Copier l’identifiant</string>
+    <string name="workflow_recovery_save">Enregistrer le choix</string>
+    <string name="workflow_recovery_saved">Choix enregistré. Revenez à la conversation d’origine pour reprendre.</string>
+    <string name="workflow_recovery_stale">Ce point de reprise a changé. Ouvrez-le à nouveau.</string>
+    <string name="workflow_recovery_save_failed">Impossible d’enregistrer le choix. Réessayez.</string>
+    <string name="workflow_recovery_step">Étape %1$d · %2$s</string>
+    <string name="workflow_recovery_skip">Ignorer l’étape</string>
+    <string name="workflow_recovery_supply">Consigner le résultat</string>
+    <string name="workflow_recovery_retry">Confirmer la relance</string>
+    <string name="workflow_recovery_action_launch">Ouvrir l’app</string>
+    <string name="workflow_recovery_action_tap">Appuyer</string>
+    <string name="workflow_recovery_action_input">Saisir du texte</string>
+    <string name="workflow_recovery_action_read">Lire l’écran</string>
+    <string name="workflow_recovery_action_script">Exécuter le script</string>
+    <string name="workflow_recovery_action_wait">Attendre</string>
+    <string name="workflow_recovery_action_swipe">Balayer</string>
+    <string name="workflow_recovery_action_device">Action sur l’appareil</string>
+    <string name="workflow_recovery_review_step">Vérifier l’étape en cours</string>
+    <string name="workflow_recovery_task_ready">Vous pouvez reprendre là où le processus s’est arrêté.</string>
+    <string name="workflow_recovery_task_unavailable">Impossible de charger les étapes d’origine. Vérifiez le résultat sur l’appareil.</string>
+    <string name="workflow_recovery_task_checking">Vérification des données de reprise…</string>
+    <string name="workflow_recovery_continue">Reprendre le processus</string>
+</resources>

@@ -6,6 +6,8 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import kotlinx.serialization.Serializable
 
+internal const val SCHEDULED_TASK_IN_PROGRESS = Long.MAX_VALUE
+
 @Serializable
 @Entity(
     tableName = "scheduled_tasks",
@@ -68,4 +70,19 @@ data class ScheduledTaskEntity(
      * v1.0.17: 最大重试次数(达到后不再重试,正常推进到下次计划时间)。
      */
     @ColumnInfo(name = "max_retries", defaultValue = "3") val maxRetries: Int = 3,
+)
+
+internal fun ScheduledTaskEntity.pausedCopy(id: String, name: String, now: Long): ScheduledTaskEntity = copy(
+    id = id,
+    name = name,
+    enabled = false,
+    nextRunAt = 0,
+    lastRunAt = 0,
+    createdAt = now,
+    updatedAt = now,
+    dedicatedSessionId = "",
+    nextTaskIdsJson = "",
+    parentTaskId = "",
+    createdBy = "user",
+    retryCount = 0,
 )

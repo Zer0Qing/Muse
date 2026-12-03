@@ -1,12 +1,11 @@
 package io.zer0.muse.tools.script
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.data.AtomicFileStore
+import io.zer0.muse.tools.ForegroundClipboard
 import io.zer0.muse.tools.TOOL_OUTPUTS_DIR
 import io.zer0.muse.tools.ToolFailureText
 import kotlinx.coroutines.Dispatchers
@@ -556,30 +555,20 @@ object SkillBridge {
 
     private suspend fun execClipboardRead(host: Host?): HandleResult {
         val context = host?.context ?: return HandleResult.Failure("桥接宿主缺少 Context,无法读取剪贴板")
-        return withContext(Dispatchers.Main) {
-            try {
-                val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    ?: return@withContext HandleResult.Failure("剪贴板服务不可用")
-                val text = manager.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                HandleResult.Output(buildJsonObject { put("text", JsonPrimitive(text)) }.toString())
-            } catch (e: Exception) {
-                HandleResult.Failure("clipboard_read 失败: ${e.message ?: "未知错误"}")
-            }
+        return when (val result = ForegroundClipboard(context).read()) {
+            is ForegroundClipboard.Access.Success ->
+                HandleResult.Output(buildJsonObject { put("text", JsonPrimitive(result.value)) }.toString())
+            is ForegroundClipboard.Access.Error -> HandleResult.Failure(context.getString(result.reason.messageId))
         }
     }
 
     private suspend fun execClipboardWrite(host: Host?, params: JsonObject): HandleResult {
         val context = host?.context ?: return HandleResult.Failure("桥接宿主缺少 Context,无法写入剪贴板")
         val text = paramString(params, "text")
-        return withContext(Dispatchers.Main) {
-            try {
-                val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    ?: return@withContext HandleResult.Failure("剪贴板服务不可用")
-                manager.setPrimaryClip(ClipData.newPlainText("muse-skill", text))
-                HandleResult.Output("""{"ok":true}""")
-            } catch (e: Exception) {
-                HandleResult.Failure("clipboard_write 失败: ${e.message ?: "未知错误"}")
-            }
+        val sensitive = (params["sensitive"] as? JsonPrimitive)?.booleanOrNull == true
+        return when (val result = ForegroundClipboard(context).write(text, "muse-skill", sensitive)) {
+            is ForegroundClipboard.Access.Success -> HandleResult.Output("""{"ok":true}""")
+            is ForegroundClipboard.Access.Error -> HandleResult.Failure(context.getString(result.reason.messageId))
         }
     }
 

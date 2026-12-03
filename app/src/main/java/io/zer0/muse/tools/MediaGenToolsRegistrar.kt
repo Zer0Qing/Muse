@@ -8,9 +8,7 @@ import kotlinx.serialization.json.put
 /**
  * P2-23: 媒体生成工具注册器(图片 / 视频 / 二维码)。
  *
- * 从 ChatViewModel.registerMediaTools() 原样迁出 —— ToolDef(name / description /
- * parameters / required / riskLevel / parameterTypes)一字未改,风险等级保持
- * generate_image / generate_video = HIGH、generate_qr_code = SAFE。
+ * 生成图片和视频需要较高风险权限。任务上下文提供原步骤和允许写入的目录，供审核时定位结果。
  *
  * 改为在 App 启动时由 [ToolRegistrarBootstrapper] 强制实例化注册,因此
  * 定时任务 / 群聊 / 子代理等无 UI 链路也能在 [ToolRegistry] 中查到并执行这些工具,
@@ -29,7 +27,7 @@ class MediaGenToolsRegistrar(
     }
 
     fun registerAll() {
-        toolRegistry.register(
+        toolRegistry.registerOutcomeWithContext(
             ToolRegistry.ToolDef(
                 name = "generate_image",
                 description = "根据用户描述生成图片。仅在用户明确要求画图、设计、头像、海报等场景调用。会消耗绘图 API 额度。",
@@ -41,6 +39,7 @@ class MediaGenToolsRegistrar(
                     "style" to "如 vivid / natural",
                     "n" to "生成数量,默认 1",
                     "reference_image" to "参考图 URL 或 base64(图生图/编辑)。本地参考图由用户在审批卡片中选择后注入,LLM 无需填写",
+                    "output_dir" to "任务中必填。填写任务声明的工作区可写目录，生成文件会先暂存审核。",
                 ),
                 required = setOf("prompt"),
                 riskLevel = ToolRiskLevel.HIGH,
@@ -50,13 +49,13 @@ class MediaGenToolsRegistrar(
                     "style" to listOf("vivid", "natural"),
                 ),
             ),
-        ) { args -> impl.execGenerateImage(args) }
+        ) { args, execution -> impl.execGenerateImageOutcome(args, execution) }
 
-        toolRegistry.register(
+        toolRegistry.registerOutcomeWithContext(
             ToolRegistry.ToolDef(
                 name = "generate_video",
                 // v1.0.75 fix (工具审查 02): 补 prompt 示例与返回说明
-                description = "根据用户描述生成短视频。仅在用户明确要求视频/动画时调用。自动选择支持视频输出的供应商/模型,返回视频 URL。",
+                description = "根据用户描述生成短视频。仅在用户明确要求视频或动画时调用。创作工坊保留任务，可继续查询原任务或重试下载。",
                 parameters = mapOf(
                     "prompt" to "视频内容描述,英文或中文均可",
                     "model" to "视频模型 ID;未指定时自动选择第一个支持视频输出的模型",
@@ -65,6 +64,7 @@ class MediaGenToolsRegistrar(
                     "resolution" to "分辨率,如 720p / 1080p,默认 720p",
                     "aspect_ratio" to "画面比例,如 16:9 / 9:16 / 1:1",
                     "reference_image" to "首帧或参考图 URL/base64;本地参考图由用户在审批卡片中选择后注入,LLM 无需填写",
+                    "output_dir" to "任务中必填。填写任务声明的工作区可写目录，下载完成后暂存审核。",
                 ),
                 required = setOf("prompt"),
                 riskLevel = ToolRiskLevel.HIGH,
@@ -80,7 +80,7 @@ class MediaGenToolsRegistrar(
                     },
                 ),
             ),
-        ) { args -> impl.execGenerateVideo(args) }
+        ) { args, execution -> impl.execGenerateVideo(args, execution) }
 
         toolRegistry.register(
             ToolRegistry.ToolDef(

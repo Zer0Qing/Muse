@@ -312,4 +312,5 @@
     <string name="settings_web_search_status_connected">연결됨</string>
     <string name="settings_web_search_status_failed">연결 실패</string>
     <string name="settings_web_search_status_untested">테스트 안 함</string>
+    <string name="diagnostic_export_title">진단 ZIP 공유</string>
 </resources>

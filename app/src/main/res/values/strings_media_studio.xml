@@ -35,9 +35,18 @@
     <string name="media_studio_task_elapsed">已生成 %1$d 秒…</string>
     <string name="media_studio_task_cancel">取消</string>
     <string name="media_studio_task_retry">重试</string>
+    <string name="media_studio_task_query_video">继续查询</string>
+    <string name="media_studio_task_download_video">重新下载</string>
+    <string name="media_studio_task_refresh_video_link">刷新下载链接</string>
+    <string name="media_studio_task_retry_failed">无法恢复任务，请稍后重试</string>
     <string name="media_studio_task_dismiss">移除</string>
     <string name="media_studio_task_interrupted">应用重启导致后台任务中断</string>
     <string name="media_studio_submission_unknown">提交结果未知，请先到供应商查看任务和费用。</string>
+    <string name="media_studio_references_required">任务尚未提交。请在原对话附上参考图后重新发起。</string>
+    <string name="media_studio_task_stopped">已停止</string>
+    <string name="media_studio_task_lookup">按任务编号查找</string>
+    <string name="media_studio_task_not_found">找不到该任务</string>
+    <string name="media_studio_task_asset_missing">此任务没有已保存的作品</string>
 
     <string name="media_studio_filter_all">全部</string>
     <string name="media_studio_filter_images">图片</string>

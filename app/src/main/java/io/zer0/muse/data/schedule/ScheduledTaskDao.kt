@@ -6,6 +6,8 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import io.zer0.muse.data.schedule.AutomationConfig.batteryChangeThreshold
+import io.zer0.muse.data.schedule.AutomationConfig.toCondition
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -38,6 +40,43 @@ interface ScheduledTaskDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(task: ScheduledTaskEntity)
+
+    @Query("UPDATE scheduled_task_executions SET battery_baseline = NULL WHERE task_id = :id AND battery_baseline IS NOT NULL")
+    suspend fun clearBatteryBaselines(id: String)
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM scheduled_task_executions WHERE task_id = :id " +
+            "AND executed_at >= :lastRunAt AND status IN ('success', 'failed', 'skipped'))",
+    )
+    suspend fun hasFinalizedExecution(id: String, lastRunAt: Long): Boolean
+
+    @Transaction
+    suspend fun saveConfiguration(task: ScheduledTaskEntity, expected: ScheduledTaskEntity?): Boolean {
+        val current = getById(task.id)
+        if (expected == null) {
+            if (current != null) return false
+            upsert(task)
+            return true
+        }
+        if (current == null || !current.hasSameSettings(expected)) return false
+        val markedAsClaimed = current.nextRunAt == SCHEDULED_TASK_IN_PROGRESS
+        // 旧记录可能在任务结束后保留领取标记。只在有已完成记录时接受编辑。
+        if (markedAsClaimed && (current.enabled || !hasFinalizedExecution(task.id, current.lastRunAt))) return false
+
+        val previous = current.conditionJson.toCondition().batteryChangeThreshold()
+        val next = task.conditionJson.toCondition().batteryChangeThreshold()
+        if (previous != next) clearBatteryBaselines(task.id)
+        val changesSchedule = task.interval != expected.interval || task.cronExpr != expected.cronExpr ||
+            (task.interval == "once" && task.nextRunAt != expected.nextRunAt)
+        val nextRunAt = if (changesSchedule) task.nextRunAt else current.nextRunAt
+        upsert(task.copy(
+            nextRunAt = nextRunAt.takeUnless { it == SCHEDULED_TASK_IN_PROGRESS } ?: 0L,
+            lastRunAt = current.lastRunAt,
+            dedicatedSessionId = current.dedicatedSessionId,
+            retryCount = if (previous != next) 0 else current.retryCount,
+        ))
+        return true
+    }
 
     @Query("DELETE FROM scheduled_tasks WHERE id = :id")
     suspend fun delete(id: String)
@@ -74,6 +113,12 @@ interface ScheduledTaskDao {
             "WHERE id = :id AND next_run_at = :expectedNextRunAt",
     )
     suspend fun claimTask(id: String, expectedNextRunAt: Long, claimedAt: Long, claimNextRun: Long): Int
+
+    @Transaction
+    suspend fun claimCurrentTask(expected: ScheduledTaskEntity, claimedAt: Long): Int {
+        if (expected.nextRunAt == SCHEDULED_TASK_IN_PROGRESS || getById(expected.id) != expected) return 0
+        return claimTask(expected.id, expected.nextRunAt, claimedAt, SCHEDULED_TASK_IN_PROGRESS)
+    }
 
     @Query("UPDATE scheduled_tasks SET enabled = :enabled, updated_at = :now WHERE id = :id")
     suspend fun setEnabled(id: String, enabled: Boolean, now: Long = System.currentTimeMillis())
@@ -138,8 +183,12 @@ interface ScheduledTaskDao {
     /**
      * v1.137: 把一组任务的下次执行时间设置为现在,触发链式任务在下一轮轮询中执行。
      */
-    @Query("UPDATE scheduled_tasks SET next_run_at = :now, updated_at = :now WHERE id IN (:ids)")
-    suspend fun triggerNextTasks(ids: List<String>, now: Long = System.currentTimeMillis())
+    @Query(
+        "UPDATE scheduled_tasks SET next_run_at = :now, updated_at = :now " +
+            "WHERE id IN (:ids) AND next_run_at != " + SCHEDULED_TASK_IN_PROGRESS +
+            " AND (:requireEnabled = 0 OR enabled = 1)",
+    )
+    suspend fun triggerNextTasks(ids: List<String>, now: Long = System.currentTimeMillis(), requireEnabled: Boolean = false): Int
 
     /**
      * v1.0.17: 更新任务的重试次数(执行失败重试策略)。
@@ -166,12 +215,22 @@ interface ScheduledTaskDao {
         // 导致下一轮重复计数。
         missedExecutions.forEach { insertExecution(it) }
         insertExecution(execution)
-        if (nextRunAt > 0) {
-            updateRunState(taskId, nextRunAt, lastRunAt)
-        } else {
+        updateRunState(taskId, nextRunAt.coerceAtLeast(0), lastRunAt)
+        if (nextRunAt <= 0) {
             // 无下次执行时间(once / 非法 cron),禁用任务避免每分钟重复触发
             setEnabled(taskId, false, lastRunAt)
         }
         updateRetryCount(taskId, retryCount)
     }
+}
+
+private fun ScheduledTaskEntity.hasSameSettings(expected: ScheduledTaskEntity): Boolean {
+    if (interval == "once" && nextRunAt != expected.nextRunAt) return false
+    return copy(
+        nextRunAt = expected.nextRunAt,
+        lastRunAt = expected.lastRunAt,
+        updatedAt = expected.updatedAt,
+        dedicatedSessionId = expected.dedicatedSessionId,
+        retryCount = expected.retryCount,
+    ) == expected
 }

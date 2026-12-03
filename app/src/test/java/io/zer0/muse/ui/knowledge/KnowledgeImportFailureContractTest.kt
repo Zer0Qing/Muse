@@ -108,6 +108,22 @@ class KnowledgeImportFailureContractTest {
             "PARTIAL 要在 UI 上可见",
             source.contains("R.string.knowledge_doc_partial_badge"),
         )
+        assertTrue(
+            "解析块必须保存为不可变工件",
+            source.contains("KnowledgeParsedArtifact.of("),
+        )
+        assertTrue(
+            "索引必须接住结构化定位",
+            source.contains("ragService.indexDocumentSegmented("),
+        )
+        assertTrue(
+            "重索引必须能从已保存工件重读定位",
+            source.contains("ragService.reindexFromArtifact("),
+        )
+        assertTrue(
+            "编辑正文后旧工件必须失效",
+            source.contains("KnowledgeParsedArtifact.markStale("),
+        )
     }
 
     @Test

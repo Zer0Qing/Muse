@@ -77,6 +77,8 @@ class BackupNdJsonFolderRestoreTest {
         "botAnnotation" to "botAnnotationDao().upsert(",
         "botMessageCard" to "botMessageCardDao().upsert(",
         "botRoutine" to "botRoutineDao().upsert(",
+        // 多步骤自动化运行记录走附加表 upsert；缺标记会掩盖漏接线。
+        "routineWorkflow" to "routineWorkflowRunDao().upsert(",
         // v2.7.x: 跟进与目标。清空后必须能按行回填，否则恢复即丢数据。
         "agentWatcher" to "agentWatcherDao().upsert(",
         "agentGoal" to "agentGoalDao().upsert(",

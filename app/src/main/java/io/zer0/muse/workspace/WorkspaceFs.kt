@@ -1,11 +1,23 @@
 package io.zer0.muse.workspace
 
+import android.system.ErrnoException
+import android.system.OsConstants
 import io.zer0.common.Logger
 import io.zer0.common.Result
 import io.zer0.common.resultOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.channels.Channels
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 
 /** 工作区文件系统的一处 IO 失败。消息面向用户，可原样展示。 */
 class WorkspaceIoException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -23,9 +35,44 @@ internal inline fun <T> workspaceIo(op: String, block: () -> T): T {
     if (result is Result.Error) {
         val cause = result.throwable
         if (cause is WorkspaceIoException) throw cause
+        if (cause != null && workspaceStorageFull(cause)) {
+            throw WorkspaceIoException(WORKSPACE_STORAGE_FULL, cause)
+        }
         throw WorkspaceIoException("${op}失败: ${result.message}", cause)
     }
     return result.getOrThrow()
+}
+
+internal const val WORKSPACE_STORAGE_FULL = "目标位置空间不足。清理空间后重试。"
+
+internal fun workspaceStorageFull(error: Throwable): Boolean = generateSequence(error) { it.cause }
+    .any {
+        (it is ErrnoException && (it.errno == OsConstants.ENOSPC || it.errno == OsConstants.EDQUOT)) ||
+            it.message?.let { message ->
+                message.contains("No space left", ignoreCase = true) ||
+                    message.contains("disk quota exceeded", ignoreCase = true) ||
+                    message.contains("ENOSPC") || message.contains("EDQUOT")
+            } == true
+    }
+
+internal fun copyWorkspaceStream(
+    source: InputStream,
+    destination: OutputStream,
+    maxBytes: Long,
+    checkActive: () -> Unit,
+): Long {
+    val buffer = ByteArray(64 * 1024)
+    var written = 0L
+    while (true) {
+        checkActive()
+        val count = source.read(buffer)
+        if (count < 0) return written
+        if (count == 0) continue
+        if (count.toLong() > maxBytes - written) throw WorkspaceIoException("文件过大")
+        checkActive()
+        destination.write(buffer, 0, count)
+        written += count
+    }
 }
 
 /**
@@ -106,7 +153,7 @@ interface WorkspaceFs {
      * 导入外部文件走这条路：流式拷贝，不会把整个文件读进内存。
      * 超过 [maxBytes] 时抛异常并中断。
      */
-    suspend fun writeStream(relative: String, source: java.io.InputStream, maxBytes: Long): Long
+    suspend fun writeStream(relative: String, source: InputStream, maxBytes: Long, replaceExisting: Boolean = true): Long
 
     /** 删除文件或目录。 */
     suspend fun delete(relative: String)
@@ -135,7 +182,11 @@ interface WorkspaceFs {
 // 文件系统门面定死了操作数量（增删改查 + stat + 范围读 + Uri），
 // 方法多不等于职责杂；拆成几个接口只会让调用方同时持有多个引用。与 SafWorkspaceFs 同一处理。
 @Suppress("TooManyFunctions")
-class LocalWorkspaceFs(private val root: File) : WorkspaceFs {
+class LocalWorkspaceFs internal constructor(
+    private val root: File,
+    private val localStages: LocalWorkspaceStages?,
+) : WorkspaceFs {
+    constructor(root: File) : this(root, null)
 
     /**
      * 把相对路径解析成真实文件，并做越界校验。
@@ -163,10 +214,13 @@ class LocalWorkspaceFs(private val root: File) : WorkspaceFs {
         resolve(relative, allowRoot) ?: throw WorkspaceIoException("非法路径或越界访问: $relative")
 
     override suspend fun list(relative: String): List<FsEntry> = withContext(Dispatchers.IO) {
+        val operation = currentCoroutineContext()
+        localStages?.recover(root.toPath()) { operation.ensureActive() }
         val dir = require(relative, allowRoot = true)
         if (!dir.isDirectory) throw WorkspaceIoException("不是文件夹: $relative")
         val rootCanonical = root.canonicalPath
-        (dir.listFiles()?.toList() ?: emptyList()).map { file ->
+        val dirPath = dir.canonicalFile.toPath()
+        (dir.listFiles()?.toList() ?: emptyList()).filterNot { localStages?.isActive(dirPath.resolve(it.name)) == true }.map { file ->
             FsEntry(
                 name = file.name,
                 relativePath = file.canonicalPath
@@ -254,30 +308,48 @@ class LocalWorkspaceFs(private val root: File) : WorkspaceFs {
         }
     }
 
-    override suspend fun writeStream(relative: String, source: java.io.InputStream, maxBytes: Long): Long = withContext(Dispatchers.IO) {
-        val file = require(relative)
-        file.parentFile?.takeIf { !it.exists() }?.mkdirs()
-        var written = 0L
-        val result = resultOf {
-            file.outputStream().buffered().use { output ->
-                val buffer = ByteArray(64 * 1024)
-                var read = source.read(buffer)
-                while (read >= 0) {
-                    if (read > 0) {
-                        written += read
-                        if (written > maxBytes) throw WorkspaceIoException("文件过大")
-                        output.write(buffer, 0, read)
-                    }
-                    read = source.read(buffer)
-                }
+    override suspend fun writeStream(relative: String, source: InputStream, maxBytes: Long, replaceExisting: Boolean): Long =
+        withContext(Dispatchers.IO) {
+            val operation = currentCoroutineContext()
+            writeStaged(require(relative), source, maxBytes, replaceExisting) { operation.ensureActive() }
+        }
+
+    private fun writeStaged(
+        file: File,
+        source: InputStream,
+        maxBytes: Long,
+        replaceExisting: Boolean,
+        checkActive: () -> Unit,
+    ): Long = workspaceIo("写入") {
+        val parent = file.parentFile ?: throw WorkspaceIoException("目标缺少上级目录")
+        if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
+            throw WorkspaceIoException("无法创建目标目录")
+        }
+        localStages?.recover(root.toPath(), checkActive)
+        val registered = localStages?.begin(root.toPath(), parent.canonicalFile.toPath(), LocalWorkspaceStages.ContentType.FILE)
+        val stage = registered?.content ?: File.createTempFile(".muse-write-", ".tmp", parent).toPath()
+        try {
+            if (registered != null) Files.createFile(stage)
+            val bytes = FileChannel.open(stage, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { fileOutput ->
+                val written = copyWorkspaceStream(source, Channels.newOutputStream(fileOutput), maxBytes, checkActive)
+                fileOutput.force(true)
+                written
+            }
+            checkActive()
+            if (replaceExisting) {
+                Files.move(stage, file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            } else {
+                Files.move(stage, file.toPath())
+            }
+            bytes
+        } finally {
+            if (localStages != null && registered != null) {
+                localStages.complete(registered)
+            } else {
+                runCatching { Files.deleteIfExists(stage) }
+                    .onFailure { Logger.w(TAG, "无法清理未完成的工作区文件：${it.javaClass.simpleName}") }
             }
         }
-        if (result is Result.Error) {
-            resultOf { file.delete() }
-            val cause = result.throwable
-            throw if (cause is WorkspaceIoException) cause else WorkspaceIoException("写入失败: ${result.message}", cause)
-        }
-        written
     }
 
     override suspend fun delete(relative: String): Unit = withContext(Dispatchers.IO) {
@@ -303,8 +375,14 @@ class LocalWorkspaceFs(private val root: File) : WorkspaceFs {
         val dst = require(to)
         if (!src.exists()) throw WorkspaceIoException("源路径不存在: $from")
         if (dst.exists()) throw WorkspaceIoException("目标已存在: $to")
+        if (src.isDirectory && dst.toPath().startsWith(src.toPath())) {
+            throw WorkspaceIoException("不能把目录移动到自身的子目录")
+        }
         dst.parentFile?.takeIf { !it.exists() }?.mkdirs()
-        if (!src.renameTo(dst)) throw WorkspaceIoException("移动失败")
+        workspaceIo("移动") {
+            Files.move(src.toPath(), dst.toPath())
+            Unit
+        }
     }
 
     override suspend fun copy(from: String, to: String): Unit = withContext(Dispatchers.IO) {
@@ -312,9 +390,22 @@ class LocalWorkspaceFs(private val root: File) : WorkspaceFs {
         val dst = require(to)
         if (!src.exists()) throw WorkspaceIoException("源路径不存在: $from")
         if (dst.exists()) throw WorkspaceIoException("目标已存在: $to")
-        dst.parentFile?.takeIf { !it.exists() }?.mkdirs()
+        if (src.isDirectory && dst.toPath().startsWith(src.toPath())) {
+            throw WorkspaceIoException("不能把目录复制到自身的子目录")
+        }
+        val operation = currentCoroutineContext()
         workspaceIo("复制") {
-            if (src.isDirectory) src.copyRecursively(dst, overwrite = false) else src.copyTo(dst, overwrite = false)
+            if (src.isDirectory) {
+                localStages?.recover(root.toPath()) { operation.ensureActive() }
+                val parent = dst.parentFile ?: throw WorkspaceIoException("目标缺少上级目录")
+                Files.createDirectories(parent.toPath())
+                copyLocalWorkspaceDirectory(src.toPath(), dst.toPath(), localStages, root.toPath()) { operation.ensureActive() }
+            } else {
+                src.inputStream().use { input ->
+                    writeStaged(dst, input, Long.MAX_VALUE, replaceExisting = false) { operation.ensureActive() }
+                }
+            }
+            Unit
         }
     }
 

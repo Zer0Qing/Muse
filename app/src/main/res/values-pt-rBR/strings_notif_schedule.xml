@@ -43,9 +43,9 @@
     <!-- v2.0+: SafeModeScreen new copy  -->
     <string name="safe_mode_warning_title">O último lançamento falhou</string>
     <string name="safe_mode_continue_normal">Continuar inicialização normal</string>
-    <string name="safe_mode_view_full_log">Ver registro completo de falhas</string>
+    <string name="safe_mode_view_full_log">Compartilhar resumo da falha</string>
     <string name="safe_mode_clear_data_restart">Limpe todos os dados e reinicie</string>
-    <string name="safe_mode_copy_crash_info">Copiar informações de falha</string>
+    <string name="safe_mode_copy_crash_info">Copiar resumo da falha</string>
     <string name="safe_mode_crash_time_label">Hora do acidente</string>
     <string name="safe_mode_stack_trace_label">Rastreamento de pilha</string>
     <string name="safe_mode_no_crash_log">Nenhum registro de falha registrado</string>
@@ -91,12 +91,12 @@
     <string name="workspace_location_failed">Nao foi possivel mover: %1$s</string>
     <string name="workspace_location_restart">Reiniciar app</string>
     <string name="safe_mode_restore_plugins">Restaurar todos os plugins e reiniciar</string>
-    <string name="safe_mode_view_full_log_desc">Veja ou compartilhe o registro completo para ajudar a diagnosticar o problema</string>
+    <string name="safe_mode_view_full_log_desc">Inclui tipos de exceção e chamadas da pilha</string>
     <string name="safe_mode_clear_data_restart_desc">Exclui conversas, configurações e arquivos locais; use apenas quando o Muse não abrir normalmente</string>
     <string name="safe_mode_clear_data_confirm_title">Excluir todos os dados?</string>
     <string name="safe_mode_clear_data_confirm_desc">Isso exclui conversas, configurações, avatares e arquivos locais e não pode ser desfeito. Use apenas se o Muse continuar sem abrir normalmente.</string>
     <string name="safe_mode_clear_data_confirm_action">Excluir todos os dados</string>
-    <string name="safe_mode_copy_crash_info_desc">Copie o horário e a pilha de erros para enviar em um relatório</string>
+    <string name="safe_mode_copy_crash_info_desc">Para colar em um relatório de erros</string>
     <string name="safe_mode_data_recovery_desc_short">Veja o que será mantido e como restaurar um backup</string>
     <string name="notif_auto_backup_success_title">Backup automático concluído</string>
     <string name="notif_auto_backup_success_text">Seus dados foram salvos na nuvem</string>
@@ -135,7 +135,7 @@
         <item>Vou te contar em segredo</item>
     </string-array>
     <string name="schedule_err_tool_id_required">O ID da ferramenta não pode ficar vazio</string>
-    <string name="schedule_err_tool_params_invalid">Os parâmetros da ferramenta não são um JSON válido: %1$s</string>
+    <string name="schedule_err_tool_params_object">Insira um objeto JSON para os parâmetros da ferramenta, como {}.</string>
     <string name="schedule_run_failed_detail">Falha na execução: %1$s</string>
     <string name="schedule_run_success_detail">Executado com sucesso: %1$s</string>
     <string name="schedule_tool_advanced_hint">Dica: recursos avançados costumam ser mais fáceis de descrever com IA</string>
@@ -170,7 +170,6 @@
     <string name="runtime_upgrade_title">O ambiente agora é separado</string>
     <string name="runtime_upgrade_desc">Esta versão move o ambiente Node para fora do APK, deixando o app bem menor. Instale uma vez antes de usar scripts, MCP ou terminal (cerca de 76 MB de download e 230 MB instalado).</string>
     <string name="terminal_send_to_ai_cd">Enviar esta rodada para a IA</string>
-    <string name="settings_provider_test_autofixed">Corrigido e salvo automaticamente: %1$s (%2$s).</string>
     <string name="memory_dream_title">Organizar memória (Dream)</string>
     <string name="memory_dream_desc">Reorganiza as seções; cada publicação pode ser revertida</string>
     <string name="memory_dream_start">Iniciar</string>

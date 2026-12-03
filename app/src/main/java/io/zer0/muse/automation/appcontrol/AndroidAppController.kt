@@ -2,10 +2,15 @@ package io.zer0.muse.automation.appcontrol
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import io.zer0.common.Logger
+import io.zer0.common.Result
+import io.zer0.common.resultOf
+import io.zer0.muse.R
 import io.zer0.muse.automation.core.AutomationManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,12 +31,12 @@ class AndroidAppController(
     /**
      * 列出可启动应用。
      *
-     * 用 `queryIntentActivities(MAIN/LAUNCHER)` 而不是 `getInstalledApplications`：
-     * 前者给出的是**用户真正能打开的应用**（正是 Agent 需要的集合），且不依赖
-     * Android 11+ 的包可见性豁免；后者在未声明 `QUERY_ALL_PACKAGES` 时会被系统阉割。
+     * 只列出当前 Android 用户可见且有启动入口的应用。
      */
-    suspend fun listLaunchableApps(): List<InstalledAppInfo> = withContext(Dispatchers.IO) {
-        runCatching {
+    suspend fun listLaunchableApps(): List<InstalledAppInfo> = queryLaunchableApps().getOrNull().orEmpty()
+
+    internal suspend fun queryLaunchableApps(): Result<List<InstalledAppInfo>> = withContext(Dispatchers.IO) {
+        resultOf {
             val pm = context.packageManager
             val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             // 两个重载的返回类型无法在同一个 if 表达式里统一（Kotlin 会推成 Any），
@@ -47,12 +52,12 @@ class AndroidAppController(
                     pm.queryIntentActivities(intent, 0)
                 }
             resolved.mapNotNull { info ->
-                val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-                val appInfo = runCatching { info.activityInfo.applicationInfo }.getOrNull()
+                val activity = info.activityInfo ?: return@mapNotNull null
+                val pkg = activity.packageName
+                val appInfo = activity.applicationInfo
                 InstalledAppInfo(
                     packageName = pkg,
-                    label = runCatching { pm.getApplicationLabel(appInfo!!).toString().trim() }
-                        .getOrDefault(pkg),
+                    label = appInfo?.let { appLabel(pm, it, pkg) } ?: pkg,
                     versionName = runCatching {
                         @Suppress("DEPRECATION")
                         pm.getPackageInfo(pkg, 0).versionName.orEmpty()
@@ -61,11 +66,13 @@ class AndroidAppController(
                     self = pkg == context.packageName,
                 )
             }.distinctBy { it.packageName }
-        }.onFailure { Logger.w(TAG, "列出应用失败: ${it.message}") }.getOrDefault(emptyList())
+        }.onError { _, error -> Logger.w(TAG, "Application query failed: ${error?.javaClass?.simpleName}") }
     }
 
-    /** 按包名或用户可见名称定位应用。 */
-    suspend fun findApp(query: String): InstalledAppInfo? = AppControlCore.matchApp(listLaunchableApps(), query)
+    private fun appLabel(pm: PackageManager, info: ApplicationInfo, fallback: String): String =
+        resultOf { pm.getApplicationLabel(info).toString().trim() }
+            .onError { _, error -> Logger.w(TAG, "Application label unavailable: ${error?.javaClass?.simpleName}") }
+            .getOrNull()?.takeIf(String::isNotEmpty) ?: fallback
 
     /** 当前通道可用性（探测失败一律视为不可用，不谎报能力）。 */
     suspend fun channels(): ChannelAvailability = runCatching {
@@ -88,21 +95,38 @@ class AndroidAppController(
      * @param query 包名或应用名
      */
     suspend fun perform(action: AppControlAction, query: String): AppActionResult {
-        val channels = channels()
-        // 先按包名原样判定；不是合法包名时再尝试按名称解析（模型常给中文名）。
-        val direct = if (AppControlCore.isValidPackageName(query)) query else null
-        val target = if (direct != null) {
-            listLaunchableApps().firstOrNull { it.packageName == direct }
+        val input = query.trim()
+        val direct = input.takeIf(AppControlCore::isValidPackageName)
+        val needsElevation = action in AppControlCore.actionsNeedingElevation()
+        val candidates = if (direct == null) {
+            val installed = queryLaunchableApps().getOrNull()
+                ?: return AppActionResult.Failed(context.getString(R.string.tool_installed_apps_failed))
+            AppControlCore.matchCandidates(installed, input)
         } else {
-            findApp(query)
+            emptyList()
         }
-        val packageName = direct ?: target?.packageName
-        if (packageName == null) {
-            return AppActionResult.Unavailable(UnavailableReason.PACKAGE_NOT_FOUND)
+        if (candidates.size > 1) {
+            return AppActionResult.Unavailable(
+                UnavailableReason.AMBIGUOUS_TARGET,
+                candidates.map { it.packageName }.sorted().take(10),
+            )
         }
-
-        // evaluate 不通过时原样返回（含"缺通道"与"系统应用/自身拦截"等可解释原因）；
-        // 通过后 local 变量已非空，可直接进动作分发。
+        val packageName = direct ?: candidates.singleOrNull()?.packageName
+            ?: return AppActionResult.Unavailable(UnavailableReason.PACKAGE_NOT_FOUND)
+        val target = if (needsElevation) {
+            when (val result = inspectPackage(packageName)) {
+                is Result.Success -> result.data
+                is Result.Error -> {
+                    if (result.throwable is PackageManager.NameNotFoundException) {
+                        return AppActionResult.Unavailable(UnavailableReason.PACKAGE_NOT_FOUND)
+                    }
+                    return AppActionResult.Failed(context.getString(R.string.tool_installed_apps_failed))
+                }
+            }
+        } else {
+            candidates.singleOrNull()
+        }
+        val channels = if (needsElevation) channels() else ChannelAvailability(shell = false, root = false)
         val decision = AppControlCore.evaluate(action, packageName, channels, target)
         return if (decision !is AppActionResult.Success) {
             decision
@@ -116,6 +140,21 @@ class AndroidAppController(
                 -> runDeviceCommand(action, packageName)
             }
         }
+    }
+
+    private suspend fun inspectPackage(packageName: String): Result<InstalledAppInfo> = withContext(Dispatchers.IO) {
+        resultOf {
+            val pm = context.packageManager
+            @Suppress("DEPRECATION")
+            val info = pm.getApplicationInfo(packageName, 0)
+            InstalledAppInfo(
+                packageName = packageName,
+                label = packageName,
+                versionName = "",
+                system = info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0,
+                self = packageName == context.packageName,
+            )
+        }.onError { _, error -> Logger.w(TAG, "Target application metadata unavailable: ${error?.javaClass?.simpleName}") }
     }
 
     /** 启动应用：优先应用自身 Intent（无需授权），失败再退到无障碍/通道。 */
@@ -154,7 +193,8 @@ class AndroidAppController(
     /** 越过应用沙盒的动作：统一走 execTiered（Shizuku 优先、Root 兜底）。 */
     private suspend fun runDeviceCommand(action: AppControlAction, packageName: String): AppActionResult {
         val command = AppControlCore.buildCommand(action, packageName)
-        val executed = command?.let { manager.execTiered(it) }
+        // A failed or interrupted transport can leave the action applied. Do not send it through a second channel.
+        val executed = command?.let { manager.execTiered(it, retryOnFailure = false) }
         return when {
             command == null -> AppActionResult.Failed("内部错误：动作 $action 未登记设备命令")
             // 两档通道都不可用：如实回报缺少能力，让模型向用户说明
@@ -162,13 +202,11 @@ class AndroidAppController(
             else -> {
                 val (channelName, detail) = executed
                 val via = if (channelName == "Root") ExecutionChannel.ROOT else ExecutionChannel.SHELL
-                // ExecDetail.output 是 stdout+stderr 合并文本（没有 isSuccess()，以 exitCode 为准）；
-                // pm clear / pm uninstall 成功回 "Success"，am force-stop 成功无输出。
-                val ok = detail.exitCode == 0 || detail.output.contains("Success", ignoreCase = true)
+                val ok = AppControlCore.reportsSuccess(action, detail.exitCode, detail.output)
                 if (ok) {
                     AppActionResult.Success(via)
                 } else {
-                    AppActionResult.Failed(detail.output.ifBlank { "命令失败（退出码 ${detail.exitCode}）" })
+                    AppActionResult.Failed(detail.output.take(512).ifBlank { "系统未确认操作完成（退出码 ${detail.exitCode}）" })
                 }
             }
         }

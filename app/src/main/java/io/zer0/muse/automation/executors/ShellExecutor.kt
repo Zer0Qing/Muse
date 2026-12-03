@@ -448,7 +448,7 @@ open class ShellExecutor(
             }
 
             // 只要有信息的节点
-            if (text != null || desc != null || clickable || editable) {
+            if (isPassword || text != null || desc != null || clickable || editable) {
                 nodes.add(
                     UiNode(
                         text = text,
@@ -464,6 +464,8 @@ open class ShellExecutor(
                         isScrollable = scrollable,
                         isChecked = checked,
                         isEnabled = enabled,
+                        isProtectedInput = isPassword,
+                        packageName = attr("package"),
                     ),
                 )
             }

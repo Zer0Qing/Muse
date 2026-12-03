@@ -2,6 +2,7 @@ package io.zer0.muse.data.agentbot
 
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.session.MuseDb
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -65,17 +66,19 @@ class AgentBotRedesignEngineTest {
             status = StepExecutionStatus.SUCCEEDED,
             summary = "已生成 12 行对比表",
         )
-        bus.enqueueSteer("t1", "预算控制在 3000 以内")
-        bus.enqueueSteer("t1", "优先直飞")
+        val target = TaskSteeringTarget("t1", "bot-1", "session-1", 0)
+        val generation = ProcessWriteGate.generation
+        bus.enqueueSteer(target, generation, "预算控制在 3000 以内")
+        bus.enqueueSteer(target, generation, "优先直飞")
 
         assertEquals(1, bus.liveSteps.value["t1"]?.size)
         assertEquals(StepExecutionStatus.SUCCEEDED, bus.liveSteps.value["t1"]?.first()?.status)
-        assertEquals(2, bus.pendingSteerCounts.value["t1"])
+        assertEquals(2, bus.currentSteering(target, generation)?.instructions?.size)
         assertTrue(bus.sandboxLogs.value.isNotEmpty())
 
-        val drained = bus.drainSteer("t1")
+        val drained = bus.drainSteer(target, generation)
         assertEquals(listOf("预算控制在 3000 以内", "优先直飞"), drained)
-        assertNull(bus.pendingSteerCounts.value["t1"])
+        assertNull(bus.pendingSteering.value["t1"])
     }
 
     @Test

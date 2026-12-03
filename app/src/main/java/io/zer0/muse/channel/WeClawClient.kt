@@ -6,6 +6,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -15,12 +16,20 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -49,6 +58,7 @@ internal object WeClawClient {
     }
 
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    private val FILE_HTTP by lazy { HTTP.newBuilder().followRedirects(false).followSslRedirects(false).build() }
 
     /** 绑定二维码信息。 */
     data class QrCodeInfo(val qrcode: String, val imgContent: String)
@@ -187,11 +197,110 @@ internal object WeClawClient {
                     "Authorization" to "Bearer $botToken",
                     "AuthorizationType" to "ilink_bot_token",
                 ),
+                delivery = true,
             ).getOrThrow()
-            val obj = runCatching { AppJson.parseToJsonElement(resp).jsonObject }.getOrNull()
-            val ret = obj?.get("ret")?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+            val obj = channelDeliveryObject(resp)
+            val ret = obj["ret"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
             if (ret != null && ret != 0) error("iLink send ret=$ret: ${resp.take(200)}")
         }
+    }
+
+    suspend fun sendWorkflowFile(config: ChannelConfig, file: ChannelOutgoingFile, canSend: suspend () -> Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val token = requireNotNull(file.replyContextToken?.takeIf(String::isNotBlank))
+                val headers = mapOf(
+                    "Authorization" to "Bearer ${config.appSecret.trim()}",
+                    "AuthorizationType" to "ilink_bot_token",
+                    "X-WECHAT-UIN" to randomUin(),
+                )
+                val rawKey = ByteArray(16).also(SecureRandom()::nextBytes)
+                val key = rawKey.joinToString("") { "%02x".format(it) }
+                val fileKey = UUID.randomUUID().toString().replace("-", "")
+                val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding").apply {
+                    init(Cipher.ENCRYPT_MODE, SecretKeySpec(rawKey, "AES"))
+                }
+                val encrypted = cipher.doFinal(file.bytes)
+                if (!canSend()) throw ChannelWorkflowFileRouteChanged()
+                val upload = workflowFilePreparation { requestWorkflowFileUpload(file, fileKey, key, encrypted.size, headers) }
+                if (!canSend()) throw ChannelWorkflowFileRouteChanged()
+                val download = workflowFilePreparation { uploadWorkflowFile(upload, encrypted) }
+                if (!canSend()) throw ChannelWorkflowFileRouteChanged()
+                val body = buildJsonObject {
+                    putJsonObject("msg") {
+                        put("from_user_id", "")
+                        put("to_user_id", file.target)
+                        put("client_id", file.dispatchId)
+                        put("message_type", 2)
+                        put("message_state", 2)
+                        put("context_token", token)
+                        putJsonArray("item_list") {
+                            addJsonObject {
+                                put("type", 4)
+                                putJsonObject("file_item") {
+                                    put("file_name", file.name)
+                                    put("len", file.bytes.size.toString())
+                                    putJsonObject("media") {
+                                        put("encrypt_query_param", download)
+                                        put("aes_key", Base64.getEncoder().encodeToString(key.encodeToByteArray()))
+                                        put("encrypt_type", 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    put("base_info", workflowFileBaseInfo())
+                }
+                val raw = request(
+                    "POST", "$DEFAULT_BASE_URL/ilink/bot/sendmessage", body.toString(), headers,
+                    delivery = true, fileTransfer = true,
+                ).getOrThrow()
+                val receipt = channelDeliveryObject(raw)
+                val ret = (receipt["ret"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                val errorCode = (receipt["errcode"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                check((ret == null || ret == 0) && (errorCode == null || errorCode == 0)) { "WeChat file message rejected" }
+                if (ret == null) throw ChannelDeliveryUnconfirmed()
+            }
+        }
+
+    private fun requestWorkflowFileUpload(
+        file: ChannelOutgoingFile, fileKey: String, key: String, encryptedBytes: Int, headers: Map<String, String>,
+    ): HttpUrl {
+        val md5 = MessageDigest.getInstance("MD5").digest(file.bytes).joinToString("") { "%02x".format(it) }
+        val body = buildJsonObject {
+            put("filekey", fileKey)
+            put("media_type", 3)
+            put("to_user_id", file.target)
+            put("rawsize", file.bytes.size)
+            put("rawfilemd5", md5)
+            put("filesize", encryptedBytes)
+            put("no_need_thumb", true)
+            put("aeskey", key)
+            put("base_info", workflowFileBaseInfo())
+        }
+        val raw = request(
+            "POST", "$DEFAULT_BASE_URL/ilink/bot/getuploadurl", body.toString(), headers, fileTransfer = true,
+        ).getOrThrow()
+        val receipt = channelDeliveryObject(raw)
+        val ret = (receipt["ret"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+        check(ret == null || ret == 0) { "WeChat rejected file upload setup" }
+        val fullUrl = (receipt["upload_full_url"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val param = (receipt["upload_param"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        return requireNotNull(weClawWorkflowUploadUrl(fullUrl, param, fileKey)) { "WeChat file upload URL unavailable" }
+    }
+
+    private fun uploadWorkflowFile(upload: HttpUrl, encrypted: ByteArray): String {
+        val request = Request.Builder().url(upload)
+            .post(encrypted.toRequestBody("application/octet-stream".toMediaType())).build()
+        return FILE_HTTP.newCall(request).execute().use { response ->
+            check(response.code == 200) { "WeChat file upload rejected" }
+            response.header("x-encrypted-param")?.takeIf(String::isNotBlank) ?: error("WeChat file upload receipt has no key")
+        }
+    }
+
+    private fun workflowFileBaseInfo(): JsonObject = buildJsonObject {
+        put("channel_version", io.zer0.muse.BuildConfig.VERSION_NAME)
+        put("bot_agent", "Muse")
     }
 
     /**
@@ -401,15 +510,23 @@ internal object WeClawClient {
     }
 
     /** 发起 HTTP 请求;非 2xx 抛带响应片段的异常。 */
-    private fun request(method: String, url: String, body: String? = null, headers: Map<String, String> = emptyMap()): Result<String> =
+    private fun request(
+        method: String,
+        url: String,
+        body: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        delivery: Boolean = false,
+        fileTransfer: Boolean = false,
+    ): Result<String> =
         runCatching {
             val builder = Request.Builder().url(url)
             headers.forEach { (k, v) -> builder.header(k, v) }
             when (method) {
                 "GET" -> builder.get()
-                else -> builder.post((body ?: "{}").toRequestBody(JSON_MEDIA))
+                else -> builder.post((body ?: "{}").toRequestBody(JSON_MEDIA).forChannelDelivery(delivery))
             }
-            HTTP.newCall(builder.build()).execute().use { resp ->
+            val client = if (fileTransfer) FILE_HTTP else HTTP
+            client.newCall(builder.build()).execute().use { resp ->
                 val text = resp.body.string()
                 if (!resp.isSuccessful) error("HTTP ${resp.code}: ${text.take(300)}")
                 text
@@ -420,6 +537,19 @@ internal object WeClawClient {
     private fun randomUin(): String {
         val bytes = ByteArray(12).also { java.util.Random().nextBytes(it) }
         return android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+    }
+}
+
+internal fun weClawWorkflowUploadUrl(fullUrl: String, param: String, fileKey: String): HttpUrl? {
+    if (fullUrl.isBlank()) {
+        if (param.isBlank()) return null
+        return "https://novac2c.cdn.weixin.qq.com/c2c/upload".toHttpUrl().newBuilder()
+            .addQueryParameter("encrypted_query_param", param).addQueryParameter("filekey", fileKey).build()
+    }
+    val url = fullUrl.toHttpUrlOrNull() ?: return null
+    return url.takeIf {
+        it.isHttps && it.port == 443 && it.username.isEmpty() && it.password.isEmpty() && it.fragment == null &&
+            it.host.endsWith(".weixin.qq.com")
     }
 }
 
@@ -438,11 +568,11 @@ internal class MediaTooLargeException(message: String) : Exception(message)
  * 接收器在收到消息时写入,发送器在回发时读取。
  */
 internal object WeClawContextCache {
-    private val tokens = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val tokens = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, String>()
 
-    fun put(userId: String, token: String) {
-        if (userId.isNotBlank() && token.isNotBlank()) tokens[userId] = token
+    fun put(scope: String, userId: String, token: String) {
+        if (userId.isNotBlank() && token.isNotBlank()) tokens[scope to userId] = token
     }
 
-    fun get(userId: String): String? = tokens[userId]
+    fun get(scope: String, userId: String): String? = tokens[scope to userId]
 }

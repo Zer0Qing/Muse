@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_history_title">Ausführungsverlauf</string>
+    <string name="agent_history_search">Verlauf durchsuchen</string>
+    <string name="agent_history_no_matches">Keine passenden Einträge</string>
+    <string name="agent_history_show_earlier">Ältere Einträge anzeigen</string>
+    <string name="agent_history_outputs">Ergebnisse im Arbeitsbereich</string>
+    <string name="agent_history_file_current">Aktuelle Datei im Arbeitsbereich</string>
+    <string name="agent_history_read_failed">Der Verlauf konnte nicht geladen werden. Öffne die Aufgabe erneut.</string>
+    <string name="agent_history_output_unavailable">Die Vorschau konnte nicht geladen werden. Die Datei wurde möglicherweise verschoben oder der Ordnerzugriff entzogen.</string>
+    <string name="agent_history_planned">Aufgabe zum Plan hinzugefügt</string>
+    <string name="agent_history_instructions_updated">Aufgabenanweisungen aktualisiert</string>
+    <string name="agent_history_run_started">Lauf %1$d gestartet</string>
+    <string name="agent_history_run_finished">Lauf %1$d: %2$s</string>
+    <string name="agent_history_run_execution_ended">Ausführung beendet</string>
+    <string name="agent_history_step">Lauf %1$d · Schritt %2$d</string>
+    <string name="agent_history_review">Ergebnisprüfung: %1$s</string>
+    <string name="agent_history_usage">%1$d Eingabetoken, %2$d Ausgabetoken</string>
+    <string name="agent_history_usage_coverage">%1$d von %2$d Modellantworten meldeten den Verbrauch</string>
+    <string name="agent_history_approval_requested">Genehmigung angefordert</string>
+    <string name="agent_history_approved">Genehmigt</string>
+    <string name="agent_history_denied">Abgelehnt</string>
+    <string name="agent_history_approval_expired">Genehmigung abgelaufen</string>
+    <string name="agent_history_approval_invalidated">Genehmigung ungültig</string>
+    <string name="agent_history_approval_cancelled">Genehmigung abgebrochen</string>
+    <string name="agent_history_source_workspace">Arbeitsbereich</string>
+    <string name="agent_history_source_knowledge">Wissensdatenbank</string>
+    <string name="agent_history_source_memory">Gedächtnis</string>
+    <string name="agent_history_source_web">Webquellen</string>
+    <string name="agent_history_source_phone">Smartphone-Bildschirm</string>
+    <string name="agent_history_source_mcp">MCP-Dienst</string>
+    <string name="agent_history_source_tool">Werkzeug</string>
+</resources>

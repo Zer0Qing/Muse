@@ -2,7 +2,9 @@ package io.zer0.muse.data.notification
 
 import io.zer0.common.Logger
 import kotlinx.serialization.Serializable
+import java.io.BufferedWriter
 import java.io.File
+import java.io.FileWriter
 
 /**
  * 通知历史的**有界**存储（对比清单 P2-02「通知历史」）。
@@ -23,6 +25,9 @@ class NotificationHistoryStore(
     private val maxEntries: Int = MAX_ENTRIES,
 ) {
 
+    /** 常驻追加句柄；@Synchronized 方法保证单写者，prune 重写前会关闭它。 */
+    private var writer: BufferedWriter? = null
+
     @Serializable
     data class Entry(
         val atMillis: Long,
@@ -40,7 +45,10 @@ class NotificationHistoryStore(
         )
         runCatching {
             file.parentFile?.mkdirs()
-            file.appendText(io.zer0.common.AppJson.encodeToString(Entry.serializer(), normalized) + "\n")
+            val stream = writer ?: FileWriter(file, true).buffered().also { writer = it }
+            stream.write(io.zer0.common.AppJson.encodeToString(Entry.serializer(), normalized))
+            stream.newLine()
+            stream.flush()
         }.onFailure { Logger.w(TAG, "写入通知历史失败: ${it.message}") }
     }
 
@@ -66,6 +74,7 @@ class NotificationHistoryStore(
         val kept = all.filter { it.atMillis >= cutoff }.takeLast(maxEntries.coerceAtLeast(1))
         if (kept.size == all.size && file.length() > 0) return kept.size
         runCatching {
+            closeWriter()
             file.parentFile?.mkdirs()
             file.writeText(
                 kept.joinToString("") { io.zer0.common.AppJson.encodeToString(Entry.serializer(), it) + "\n" },
@@ -76,6 +85,7 @@ class NotificationHistoryStore(
 
     /** 读全部条目；坏行跳过（一行坏了不该让整份历史不可用）。 */
     private fun readAll(): List<Entry> {
+        writer?.flush()
         if (!file.isFile) return emptyList()
         return runCatching { file.readLines() }.getOrDefault(emptyList())
             .mapNotNull { line ->
@@ -88,6 +98,12 @@ class NotificationHistoryStore(
                     }.getOrNull()
                 }
             }
+    }
+
+    private fun closeWriter() {
+        runCatching { writer?.close() }
+            .onFailure { Logger.w(TAG, "关闭通知历史写入句柄失败: ${it.message}") }
+        writer = null
     }
 
     companion object {

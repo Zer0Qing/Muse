@@ -56,6 +56,7 @@ import io.zer0.muse.data.schedule.ScheduledTaskEntity
 import io.zer0.muse.data.schedule.ScheduledTaskExecutionDao
 import io.zer0.muse.data.schedule.ScheduledTaskExecutionEntity
 import io.zer0.muse.data.skill.SkillDao
+import io.zer0.muse.data.skill.ScopedSkillDao
 import io.zer0.muse.data.skill.SkillEntity
 import io.zer0.muse.data.stats.AutoBackupLogDao
 import io.zer0.muse.data.stats.AutoBackupLogEntity
@@ -233,6 +234,7 @@ import java.io.File
         // 对话流动态交互卡片与可复用惯例。
         io.zer0.muse.data.agentbot.BotMessageCardEntity::class,
         io.zer0.muse.data.agentbot.BotRoutineEntity::class,
+        io.zer0.muse.data.agentbot.RoutineWorkflowRun::class,
         // v2.7.x: 帮你跟进（Watcher）与长期目标（Goal）—— 纯新增表，不动既有行。
         io.zer0.muse.data.agentbot.AgentWatcherEntity::class,
         io.zer0.muse.data.agentbot.AgentGoalEntity::class,
@@ -241,6 +243,8 @@ import java.io.File
         // M4: 媒体创作台后台任务与本地资产持久表。
         io.zer0.muse.data.media.MediaGenTaskEntity::class,
         io.zer0.muse.data.media.MediaGenAssetEntity::class,
+        io.zer0.muse.web.a2a.A2aTaskReceipt::class,
+        io.zer0.muse.web.a2a.A2aContextBinding::class,
     ],
     version = MuseDb.LATEST_SCHEMA_VERSION,
     exportSchema = true,
@@ -261,6 +265,7 @@ abstract class MuseDb : RoomDatabase() {
     abstract fun quickMessageDao(): QuickMessageDao
     abstract fun promptInjectionDao(): PromptInjectionDao
     abstract fun skillDao(): SkillDao
+    abstract fun scopedSkillDao(): ScopedSkillDao
     abstract fun folderDao(): FolderDao
     abstract fun scheduledTaskDao(): ScheduledTaskDao
     abstract fun knowledgeDocDao(): KnowledgeDocDao
@@ -391,6 +396,7 @@ abstract class MuseDb : RoomDatabase() {
 
     /** 可复用惯例与触发规则。 */
     abstract fun botRoutineDao(): io.zer0.muse.data.agentbot.BotRoutineDao
+    abstract fun routineWorkflowRunDao(): io.zer0.muse.data.agentbot.RoutineWorkflowRunDao
 
     /** 帮你跟进（Watcher）：有变化才说话的持续托管项。 */
     abstract fun agentWatcherDao(): io.zer0.muse.data.agentbot.AgentWatcherDao
@@ -404,9 +410,11 @@ abstract class MuseDb : RoomDatabase() {
     /** M4: 媒体创作台任务与本地资产。 */
     abstract fun mediaGenDao(): io.zer0.muse.data.media.MediaGenDao
 
+    abstract fun a2aLedgerDao(): io.zer0.muse.web.a2a.A2aLedgerDao
+
     companion object {
         /** Single schema-version source; must match the latest exported JSON. */
-        const val LATEST_SCHEMA_VERSION = 142
+        const val LATEST_SCHEMA_VERSION = 143
 
         @Volatile
         private var dbInstance: MuseDb? = null
@@ -729,6 +737,7 @@ abstract class MuseDb : RoomDatabase() {
             MuseDbMigrations.MIGRATION_139_140,
             MuseDbMigrations.MIGRATION_140_141,
             MuseDbMigrations.MIGRATION_141_142,
+            MuseDbMigrations.MIGRATION_142_143,
         )
 
         // SpreadOperator:展开 126 个已包装的迁移对象。这里必须用 vararg 形式交给 Room 的

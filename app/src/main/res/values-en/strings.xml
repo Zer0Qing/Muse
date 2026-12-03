@@ -72,7 +72,17 @@
 <!-- 前端修复 (i18n-6): stop button a11y label on voice message bar -->
 <string name="voice_stop_recording">Stop recording</string>
     <string name="voice_conversation_cd_idle">Tap to start conversation</string>
-    <string name="voice_conversation_cd_listening">Recording, tap to finish and send</string>
+    <string name="voice_conversation_open">Voice conversation</string>
+    <string name="voice_conversation_recognition_local">Transcription runs on this device</string>
+    <string name="voice_conversation_recognition_cloud">Audio is sent to your selected online speech recognition service</string>
+    <string name="voice_conversation_recognition_setup">Choose on-device or online recognition in speech settings</string>
+    <string name="voice_conversation_transcript">Transcript</string>
+    <string name="voice_conversation_record_more">Record more</string>
+    <string name="voice_conversation_finishing">Finishing transcription…</string>
+    <string name="voice_conversation_send_failed">Couldn’t send. Try again.</string>
+    <string name="voice_conversation_reply_failed">No reply received. Check the chat for this turn.</string>
+    <string name="voice_conversation_playback_failed">Couldn’t read aloud. Open the chat to read the reply.</string>
+    <string name="voice_conversation_cd_listening">Recording. Tap to finish.</string>
     <string name="voice_conversation_cd_listening_waiting">Tap to start speaking</string>
     <string name="voice_conversation_cd_thinking">AI thinking, tap to interrupt</string>
     <string name="voice_conversation_cd_speaking">Speaking, tap to interrupt</string>
@@ -258,9 +268,9 @@
     <string name="voice_conversation_change_voice">Change voice</string>
     <string name="voice_conversation_close_cd">Close voice conversation</string>
     <string name="voice_conversation_idle_hint">Tap the button below to start</string>
-    <string name="voice_conversation_idle_tap_hint">Speak to auto-recognize and send; replies will be read aloud</string>
+    <string name="voice_conversation_idle_tap_hint">Review the transcript before sending. Replies are read aloud.</string>
     <string name="voice_conversation_listening">Listening...</string>
-    <string name="voice_conversation_listening_finish_hint">Tap the button when you\'re done</string>
+    <string name="voice_conversation_listening_finish_hint">Tap when you’re done to review the transcript.</string>
     <string name="voice_conversation_retry_hint">Didn\'t catch that, please say it again</string>
     <string name="voice_conversation_no_voices">No system voice found. Install a TTS engine in system settings first</string>
     <string name="voice_conversation_pick_voice_title">Choose voice</string>

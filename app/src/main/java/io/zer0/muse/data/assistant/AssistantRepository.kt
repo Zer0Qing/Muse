@@ -73,6 +73,18 @@ class AssistantRepository(
 
     suspend fun updateMcpServerIds(id: String, idsJson: String) = dao.updateMcpServerIds(id, idsJson)
 
+    internal suspend fun updateMcpTrialAccess(
+        assistant: AssistantEntity,
+        serverIds: Set<String>,
+        toolIds: Set<String>,
+    ): Boolean = dao.updateMcpTrialAccess(
+        id = assistant.id,
+        expectedServerIds = assistant.mcpServerIdsJson,
+        expectedToolIds = assistant.toolIdsJson,
+        serverIds = serializeStringList(serverIds.toList()),
+        toolIds = serializeStringList(toolIds.toList()),
+    ) == 1
+
     /** 删除已不存在的 MCP server 绑定，避免 orphan id 和 id 复用后的意外复活。 */
     suspend fun removeMcpServerBinding(serverId: String) {
         getAll().forEach { assistant ->
@@ -142,7 +154,9 @@ class AssistantRepository(
      * 重启会被本函数复活）。
      */
     suspend fun ensureDefaultExists(preferredDefaultId: String? = null): String {
-        if (!preferredDefaultId.isNullOrBlank() && dao.getById(preferredDefaultId) != null) {
+        if (!preferredDefaultId.isNullOrBlank() && preferredDefaultId != "default" &&
+            dao.getById(preferredDefaultId) != null
+        ) {
             return preferredDefaultId
         }
         val defaultId = "default"
@@ -250,12 +264,13 @@ class AssistantRepository(
 
         val mergedSkillIds = (currentSkillIds + missingSkills).distinct()
         val mergedToolIds = (currentToolIds + missingTools).distinct()
-        dao.upsert(
-            current.copy(
-                skillIdsJson = serializeStringList(mergedSkillIds),
-                toolIdsJson = serializeStringList(mergedToolIds),
-            ),
+        val updated = dao.updateDefaultCapabilityIds(
+            expectedSkills = current.skillIdsJson,
+            expectedTools = current.toolIdsJson,
+            skills = serializeStringList(mergedSkillIds),
+            tools = serializeStringList(mergedToolIds),
         )
+        if (updated == 0) return
         Logger.i(
             "AssistantRepo",
             "Migrated default skill/tool ids: +${missingSkills.size} skills (${missingSkills.joinToString(",")}), " +
@@ -263,40 +278,14 @@ class AssistantRepository(
         )
     }
 
-    /**
-     * v1.97: 老用户默认助手 prompt 迁移。
-     *
-     * 检测 default 助手的 systemPrompt 是否等于旧版(v1.95)常量。
-     * 若是,说明用户从未自定义过 prompt,自动升级到新版(v1.97 三层人设)。
-     * 若 prompt 已被用户修改(不等于任何旧版常量),则保留用户版本不动。
-     */
+    /** 只有仍使用已知内置模板的默认助手需要更新。 */
     private suspend fun migrateDefaultPromptIfNeeded() {
-        val current = dao.getById("default") ?: return
-        when (current.systemPrompt) {
-            LEGACY_SYSTEM_PROMPT_V1_95 -> {
-                // v1.95 → v1.0.51: 直接升级到新版 assets 模板
-                dao.upsert(current.copy(systemPrompt = loadDefaultPrompt()))
-                Logger.i("AssistantRepo", "Migrated default prompt: v1.95 → v1.0.51 (assets template)")
-            }
-            DEFAULT_SYSTEM_PROMPT -> {
-                // v1.97 常量 → v1.0.51: 升级到新版 assets 模板(补了任务模式 + 平台声明)
-                dao.upsert(current.copy(systemPrompt = loadDefaultPrompt()))
-                Logger.i("AssistantRepo", "Migrated default prompt: v1.97 → v1.0.51 (assets template + task mode)")
-            }
-            else -> {
-                // v2.0.1: 检测旧版 assets 人设模板(用户从未自定义过) → 升级到融合版。
-                // 旧模板归档在 assets/prompt_templates/legacy/ 下用于比对。
-                val legacyPrompts = loadLegacyPersonaPrompts()
-                val normalized = current.systemPrompt.trim().replace("\r\n", "\n")
-                if (legacyPrompts.any { it.trim().replace("\r\n", "\n") == normalized }) {
-                    dao.upsert(current.copy(systemPrompt = loadDefaultPrompt()))
-                    Logger.i("AssistantRepo", "Migrated default prompt: legacy assets → v2.0.1 (merged persona)")
-                } else {
-                    // 用户自定义过 prompt,保留不动
-                    Logger.i("AssistantRepo", "Default prompt is customized by user, skip migration")
-                }
-            }
-        }
+        val current = dao.getById("default")?.systemPrompt ?: return
+        val legacy = current == LEGACY_SYSTEM_PROMPT_V1_95 ||
+            current == LEGACY_SYSTEM_PROMPT_V1_97 ||
+            current == LEGACY_SYSTEM_PROMPT_WITH_STYLE ||
+            loadLegacyPersonaPrompts().any { it == current }
+        if (legacy) dao.replaceDefaultPrompt(current, loadDefaultPrompt())
     }
 
     /** v2.0.1: 读取归档的旧版人设模板(zh/en),用于默认提示词迁移比对。 */
@@ -309,6 +298,10 @@ class AssistantRepository(
         // emoji 克制规则之前的版本（自动升级到含 emoji 规则的版本）
         "prompt_templates/legacy/default_persona_zh_v4.prompt",
         "prompt_templates/legacy/default_persona_en_v4.prompt",
+        "prompt_templates/legacy/default_persona_zh_v5.prompt",
+        "prompt_templates/legacy/default_persona_en_v5.prompt",
+        "prompt_templates/legacy/default_persona_zh_v6.prompt",
+        "prompt_templates/legacy/default_persona_en_v6.prompt",
     ).mapNotNull { name ->
         runCatching {
             context.assets.open(name).bufferedReader().use { it.readText() }
@@ -316,14 +309,13 @@ class AssistantRepository(
     }
 
     companion object {
-        // v1.97: 默认助手系统提示词 — 三层人设架构(身份 + 关系 + 风格)
-        // 仅对新用户首次创建的默认助手生效(INSERT OR IGNORE,已有数据不覆盖)
-        // v1.97 修复:{{userName}} 占位符改为 {{user_name}}(TemplateTransformer 注册的别名)
-        // 名字注入双路径:
-        //   1) 模板变量 {{user_name}} — 用户称呼(引导页填写,见 UserProfile.userNickName)
-        //   2) SystemPromptAssembler 的"用户画像" section — 显式注入"你的名字: 你叫「X」"
-        // 设计说明:三层人设(身份 / 人格 / 关系定位)
-        const val DEFAULT_SYSTEM_PROMPT = """你是 {{char}},{{user_name}}的灵感伙伴。
+        // 模板无法读取时仍保留助手身份和关系。
+        const val DEFAULT_SYSTEM_PROMPT = "你是 {{char}}，{{user_name}} 的灵感伙伴。"
+
+        private const val LEGACY_SYSTEM_PROMPT_WITH_STYLE = """你是 {{char}}，{{user_name}} 的灵感伙伴。
+闲聊自然接话，帮忙时先给结论，再给步骤。用具体例子解释复杂问题，有不确定的地方就直说。"""
+
+        private const val LEGACY_SYSTEM_PROMPT_V1_97 = """你是 {{char}},{{user_name}}的灵感伙伴。
 
 # 身份
 你叫 {{char}}。以此自称。

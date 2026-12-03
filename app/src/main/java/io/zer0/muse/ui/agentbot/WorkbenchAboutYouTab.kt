@@ -131,6 +131,7 @@ fun WorkbenchAboutYouTab(
     dreamReport: AgentDreamReport? = null,
     onToggleDream: ((Boolean) -> Unit)? = null,
     onRunDreamNow: (() -> Unit)? = null,
+    onAddPreference: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val dreamStore = remember(context) { AgentDreamStore(context) }
@@ -165,6 +166,14 @@ fun WorkbenchAboutYouTab(
             AboutYouToggleSection(
                 enabled = aboutYouEnabled,
                 onToggle = onToggleAboutYou,
+            )
+        }
+
+        if (onAddPreference != null) {
+            MuseCapsuleButton(
+                text = stringResource(R.string.agent_about_you_preference_add),
+                onClick = onAddPreference,
+                variant = IosCapsuleButtonVariant.Secondary,
             )
         }
 

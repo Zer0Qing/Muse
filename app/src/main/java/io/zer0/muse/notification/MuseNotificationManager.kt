@@ -261,6 +261,48 @@ class MuseNotificationManager(private val context: Context) {
         }
     }
 
+    internal fun shouldPostCompletionNotice(policy: String): Boolean =
+        policy != "never" && (policy == "always" || !isAppInForeground())
+
+    internal fun postWorkflowCompletionNotice(
+        policy: String,
+        runId: String,
+        target: MuseNotificationTarget,
+        title: String,
+    ): QueuedNotificationDelivery.PostResult {
+        if (policy == "never") return QueuedNotificationDelivery.PostResult.HANDLED
+        val tag = "routine-workflow:$runId"
+        if (nm.activeNotifications.any { it.tag == tag && it.id == NOTIF_ID_CHAT_COMPLETED }) {
+            return QueuedNotificationDelivery.PostResult.HANDLED
+        }
+        if (!shouldPostCompletionNotice(policy)) return QueuedNotificationDelivery.PostResult.DEFERRED
+        val filter = nm.currentInterruptionFilter
+        if (filter == NotificationManager.INTERRUPTION_FILTER_NONE || filter == NotificationManager.INTERRUPTION_FILTER_ALARMS) {
+            return QueuedNotificationDelivery.PostResult.DEFERRED
+        }
+        val channel = nm.getNotificationChannel(CHANNEL_CHAT_COMPLETED)
+        if (!nm.areNotificationsEnabled() || channel == null || channel.importance == NotificationManager.IMPORTANCE_NONE) {
+            return QueuedNotificationDelivery.PostResult.RETRY
+        }
+        val notification = NotificationCompat.Builder(context, CHANNEL_CHAT_COMPLETED)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentIntent(buildMainActivityPendingIntent(target))
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .build()
+        if (resultOf { nm.notify(tag, NOTIF_ID_CHAT_COMPLETED, notification) }
+                .onError { _, error ->
+                    if (error is SecurityException) NotificationPermissionBus.needed.value = true
+                    Logger.w(TAG, "Workflow notification failed: ${error?.javaClass?.simpleName}")
+                }.isSuccess
+        ) {
+            return QueuedNotificationDelivery.PostResult.HANDLED
+        }
+        return QueuedNotificationDelivery.PostResult.RETRY
+    }
+
     /**
      * v0.32: 检查应用是否在前台(用 ActivityManager)。
      * 用于通知策略判断,避免在前台时打扰用户。
@@ -591,7 +633,12 @@ class MuseNotificationManager(private val context: Context) {
      * @param message 通知正文
      * @param notificationId 通知 id(用提醒 id 的 hashCode,便于取消)
      */
-    fun notifyReminder(title: String, message: String, notificationId: Int, target: MuseNotificationTarget = MuseNotificationTarget.Home) {
+    fun notifyReminder(
+        title: String,
+        message: String,
+        notificationId: Int,
+        target: MuseNotificationTarget = MuseNotificationTarget.Home,
+    ): Boolean {
         val notif = NotificationCompat.Builder(context, CHANNEL_PROACTIVE_MESSAGE)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
@@ -601,12 +648,18 @@ class MuseNotificationManager(private val context: Context) {
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
-        resultOf { nm.notify(notificationId, notif) }
+        return resultOf {
+            nm.notify(notificationId, notif)
+            val channelEnabled = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                nm.getNotificationChannel(CHANNEL_PROACTIVE_MESSAGE)?.let { it.importance > NotificationManager.IMPORTANCE_NONE } == true
+            nm.areNotificationsEnabled() && channelEnabled
+        }
             .onError { msg, t ->
                 Logger.w(TAG, "notifyReminder failed: $msg")
                 // 权限被拒不是普通失败:记下来,让前台界面在合适的时机提出授权请求
                 if (t is SecurityException) NotificationPermissionBus.needed.value = true
             }
+            .getOrNull() == true
     }
 
     /**

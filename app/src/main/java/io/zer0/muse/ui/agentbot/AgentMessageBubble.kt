@@ -183,8 +183,10 @@ fun AgentMessageBubble(
     onSaveAsRoutine: () -> Unit = {},
     modifier: Modifier = Modifier,
     chatPreferences: ChatPreferences = ChatPreferences(),
-    modelLabel: String = "",
     onOpenMediaViewer: ((List<String>, Int) -> Unit)? = null,
+    onSavePreference: (() -> Unit)? = null,
+    onSaveSkill: (() -> Unit)? = null,
+    readOnly: Boolean = false,
 ) {
     val isUser = message.role == AgentBotUiState.Role.USER
     val haptic = LocalHapticFeedback.current
@@ -237,7 +239,7 @@ fun AgentMessageBubble(
                 onToggleReasoning = { reasoningExpanded = !reasoningExpanded },
                 onLongPress = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    menuExpanded = true
+                    if (readOnly) showSelectTextDialog = appearance.displayText.isNotBlank() else menuExpanded = true
                 },
                 bubbleShape = appearance.bubbleShape,
                 baseSurfaceColor = appearance.baseSurfaceColor,
@@ -248,7 +250,7 @@ fun AgentMessageBubble(
                 bodyStyle = appearance.bodyStyle,
                 displayText = appearance.displayText,
                 inlineLinks = appearance.inlineLinks,
-                modelLabel = modelLabel,
+                modelLabel = message.modelId.takeIf { chatPreferences.agentShowModelName }.orEmpty(),
                 bubbleFullWidth = chatPreferences.bubbleFullWidth,
                 showThinking = chatPreferences.agentShowThinking,
                 showTimestamp = chatPreferences.showTimestamp,
@@ -265,8 +267,10 @@ fun AgentMessageBubble(
                 onQuote = onQuote,
                 onEdit = onEdit,
                 onSaveAsRoutine = onSaveAsRoutine,
+                onSavePreference = onSavePreference,
+                onSaveSkill = onSaveSkill,
             ),
-            menuExpanded = menuExpanded,
+            menuExpanded = !readOnly && menuExpanded,
             onMenuExpandedChange = { menuExpanded = it },
             showSelectTextDialog = showSelectTextDialog,
             onSelectTextDialogChange = { showSelectTextDialog = it },
@@ -308,6 +312,8 @@ private data class AgentMessageBubbleActions(
     val onQuote: () -> Unit,
     val onEdit: () -> Unit,
     val onSaveAsRoutine: () -> Unit,
+    val onSavePreference: (() -> Unit)?,
+    val onSaveSkill: (() -> Unit)?,
 )
 
 @Composable
@@ -390,6 +396,8 @@ private fun AgentMessageBubbleContent(
                 onEdit = actions.onEdit,
                 onRetry = actions.onRetry,
                 onSaveAsRoutine = actions.onSaveAsRoutine,
+                onSavePreference = actions.onSavePreference,
+                onSaveSkill = actions.onSaveSkill,
                 onShare = {
                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
@@ -622,6 +630,8 @@ private fun AgentMessageActionMenu(
     onEdit: () -> Unit,
     onRetry: () -> Unit,
     onSaveAsRoutine: () -> Unit,
+    onSavePreference: (() -> Unit)?,
+    onSaveSkill: (() -> Unit)?,
     onShare: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -653,9 +663,18 @@ private fun AgentMessageActionMenu(
         }
         if (isUser && hasText) {
             AgentMessageMenuItem(MuseIcons.edit, stringResource(R.string.common_edit), onDismiss, onEdit)
+            if (onSavePreference != null) {
+                AgentMessageMenuItem(
+                    MuseIcons.brain, stringResource(R.string.agent_about_you_preference_from_message),
+                    onDismiss, onSavePreference,
+                )
+            }
         }
         AgentMessageMenuItem(MuseIcons.refresh, stringResource(R.string.agent_screen_retry_message), onDismiss, onRetry)
         if (hasText) {
+            if (onSaveSkill != null) {
+                AgentMessageMenuItem(MuseIcons.bookOpen, stringResource(R.string.agent_chat_skill_create), onDismiss, onSaveSkill)
+            }
             AgentMessageMenuItem(MuseIcons.bolt, stringResource(R.string.agent_hub_mission_save_routine), onDismiss, onSaveAsRoutine)
             AgentMessageMenuItem(MuseIcons.share, stringResource(R.string.chat_share_action), onDismiss, onShare)
         }

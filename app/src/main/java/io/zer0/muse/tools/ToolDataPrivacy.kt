@@ -35,6 +35,7 @@ internal object ToolDataPrivacy {
         "settings_get",
         "get_recent_notifications",
         "get_contacts_list",
+        "calendar_today",
         "logcat_tail",
     )
 
@@ -42,6 +43,8 @@ internal object ToolDataPrivacy {
         """(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie|password|passwd|secret|private[_-]?key|jwt|pin|webhook|token)""",
     )
     private val sensitiveTextKeys = setOf("text", "content", "input", "body", "value")
+
+    internal fun isSensitiveFieldLabel(label: String): Boolean = sensitiveKeyPattern.matches(label.trim().replace(' ', '_'))
 
     fun safeArgumentsForPersistence(toolName: String, arguments: String): String {
         val parsed = runCatching { AppJson.parseToJsonElement(arguments) }.getOrNull()

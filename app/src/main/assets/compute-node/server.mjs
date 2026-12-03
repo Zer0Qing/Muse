@@ -26,6 +26,8 @@ const SERVER_VERSION = '1.0.0';
 const DEFAULT_PORT = 18765;
 const DEFAULT_TIMEOUT_SEC = 120;
 const MAX_TIMEOUT_SEC = 3600;
+const EXEC_CANCEL_FENCE_MS = MAX_TIMEOUT_SEC * 1000;
+const MAX_EXEC_CANCEL_FENCES = 1024;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_BODY_BYTES = 12 * 1024 * 1024;
 const MAX_JOB_BUFFER_BYTES = 2 * 1024 * 1024;
@@ -385,6 +387,7 @@ class MuseNodeServer {
     this.httpServer = null;
     this.workspaceReal = this.workspaceDir;
     this.jobs = new Map();
+    this.execCancelFences = new Map();
     this.watcherTimers = new Map();
     this.watcherRunning = new Set();
     this.watcherConfigs = new Map();
@@ -520,7 +523,7 @@ class MuseNodeServer {
       if (job.timer) clearTimeout(job.timer);
       if (job.retentionTimer) clearTimeout(job.retentionTimer);
       if (job.child && job.status === 'running') {
-        try { job.child.kill('SIGKILL'); } catch { /* already gone */ }
+        this.signalExecJob(job, 'SIGKILL');
       }
       for (const socket of job.subscribers) {
         sendWsClose(socket);
@@ -528,6 +531,7 @@ class MuseNodeServer {
       }
     }
     this.jobs.clear();
+    this.execCancelFences.clear();
     await this.closeBrowser();
     for (const session of [...this.browserSessions.values()]) {
       await this.closeBrowserSession(session, 'server_stop').catch(() => {});
@@ -573,6 +577,11 @@ class MuseNodeServer {
       }
       if (method === 'POST' && url.pathname === '/exec') {
         await this.handleExecStart(req, res);
+        return;
+      }
+      const execCancel = /^\/exec\/([^/]+)\/cancel$/.exec(url.pathname);
+      if (method === 'POST' && execCancel) {
+        this.handleExecCancel(res, decodeURIComponent(execCancel[1]));
         return;
       }
       if (method === 'POST' && url.pathname === '/env/ensure') {
@@ -839,12 +848,13 @@ class MuseNodeServer {
     if (kind === 'shell' && !command.trim()) throw httpError(400, 'INVALID_COMMAND', 'shell 任务必须提供 command');
     if (kind !== 'shell' && !(code.trim() || command.trim())) throw httpError(400, 'INVALID_CODE', 'python/node 任务必须提供 code');
 
-    const existing = this.jobs.get(runId);
-    if (existing && existing.status === 'running') throw httpError(409, 'RUN_EXISTS', 'runId 正在执行');
-
     const cwdRequested = typeof payload.cwd === 'string' && payload.cwd.trim() ? payload.cwd : '~/muse-workspace';
     const cwd = await this.resolveWorkspacePath(cwdRequested, { mustExist: true, expectDirectory: true });
     const timeoutSec = toInt(payload.timeoutSec, DEFAULT_TIMEOUT_SEC, 1, MAX_TIMEOUT_SEC);
+    this.pruneExecCancelFences();
+    if (this.execCancelFences.has(runId)) throw httpError(409, 'RUN_CANCELLED', '该运行已取消');
+    const existing = this.jobs.get(runId);
+    if (existing && existing.status === 'running') throw httpError(409, 'RUN_EXISTS', 'runId 正在执行');
 
     const job = {
       runId,
@@ -876,6 +886,28 @@ class MuseNodeServer {
     sendJson(res, 200, { ok: true, runId, status: 'running' });
   }
 
+  handleExecCancel(res, runId) {
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(runId)) {
+      throw httpError(400, 'INVALID_RUN_ID', 'runId 缺失或格式不合法');
+    }
+    this.pruneExecCancelFences();
+    const job = this.jobs.get(runId);
+    if (job?.status === 'running') this.cancelJob(job);
+    if (!this.execCancelFences.has(runId) && this.execCancelFences.size >= MAX_EXEC_CANCEL_FENCES) {
+      throw httpError(429, 'CANCEL_FENCE_LIMIT', '当前取消请求过多');
+    }
+    this.execCancelFences.set(runId, Date.now() + EXEC_CANCEL_FENCE_MS);
+    const status = !job ? 'fenced' : job.status === 'running' ? 'stopping' : 'finished';
+    sendJson(res, 200, { ok: true, runId, status });
+  }
+
+  pruneExecCancelFences() {
+    const now = Date.now();
+    for (const [runId, expiresAt] of this.execCancelFences) {
+      if (expiresAt <= now) this.execCancelFences.delete(runId);
+    }
+  }
+
   buildJobCommand(job) {
     if (job.kind === 'shell') {
       if (process.platform === 'win32') {
@@ -904,6 +936,7 @@ class MuseNodeServer {
         cwd: job.cwd,
         env: this.buildChildEnvironment(),
         shell: spec.shell,
+        detached: process.platform !== 'win32',
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -923,9 +956,9 @@ class MuseNodeServer {
       if (job.status !== 'running') return;
       job.timedOut = true;
       this.pushChunk(job, 'stderr', Buffer.from('\n[muse-node] timeout after ' + job.timeoutSec + 's\n', 'utf8'));
-      try { job.child.kill('SIGTERM'); } catch { /* already gone */ }
+      this.signalExecJob(job, 'SIGTERM');
       const killTimer = setTimeout(() => {
-        try { job.child.kill('SIGKILL'); } catch { /* already gone */ }
+        if (job.status === 'running') this.signalExecJob(job, 'SIGKILL');
       }, 2000);
       if (typeof killTimer.unref === 'function') killTimer.unref();
     }, job.timeoutSec * 1000);
@@ -986,14 +1019,25 @@ class MuseNodeServer {
   }
 
   cancelJob(job) {
-    if (!job || job.status !== 'running') return;
+    if (!job || job.status !== 'running' || job.cancelled) return;
     job.cancelled = true;
     this.pushChunk(job, 'stderr', Buffer.from('\n[muse-node] cancelled by client\n', 'utf8'));
-    try { job.child?.kill('SIGTERM'); } catch { /* already gone */ }
+    this.signalExecJob(job, 'SIGTERM');
     const killTimer = setTimeout(() => {
-      try { job.child?.kill('SIGKILL'); } catch { /* already gone */ }
+      if (job.status === 'running') this.signalExecJob(job, 'SIGKILL');
     }, 1500);
     if (typeof killTimer.unref === 'function') killTimer.unref();
+  }
+
+  signalExecJob(job, signal) {
+    const child = job.child;
+    if (!child?.pid) return;
+    try {
+      if (process.platform === 'win32') child.kill(signal);
+      else process.kill(-child.pid, signal);
+    } catch (error) {
+      if (error.code !== 'ESRCH') this.logger.warn('Unable to stop exec job ' + job.runId);
+    }
   }
 
   async writeOutboxEvent(event) {

@@ -77,6 +77,21 @@ class SkillImportJournalTest {
     }
 
     @Test
+    fun `recovery keeps a committed skill and only removes an uncommitted sibling`() {
+        val committed = File(root, "committed").apply { mkdirs() }
+        val pending = File(root, "pending").apply { mkdirs() }
+        File(committed, "SKILL.md").writeText("committed instructions")
+        assertTrue(journal.begin("committed", committed))
+        assertTrue(journal.begin("pending", pending))
+
+        assertEquals(listOf("pending"), journal.recover(installed = setOf("committed")))
+
+        assertEquals("committed instructions", File(committed, "SKILL.md").readText())
+        assertFalse(pending.exists())
+        assertTrue(journal.pendingIds().isEmpty())
+    }
+
+    @Test
     fun `recovery on a missing root is a no-op`() {
         val missing = SkillImportJournal(File(root, "nope"))
 
@@ -123,9 +138,8 @@ class SkillImportJournalTest {
         assertTrue(markerExists("boom"))
     }
 
-    /** 注释里承诺"写失败不阻断导入"，那就得真的不抛；同时这条路径要留痕。 */
     @Test
-    fun `begin never throws even when the journal cannot be written`() {
+    fun `failed registration reports failure before the caller writes the package`() {
         // root 落在一个普通文件下面：mkdirs() 与 writeText 都会失败
         val blocker = File(root, "blocker").apply { writeText("我是文件不是目录") }
         val blocked = SkillImportJournal(File(blocker, "journal-dir"))
@@ -133,12 +147,12 @@ class SkillImportJournalTest {
         io.zer0.common.Logger.sink = { _, tag, msg, _ -> seen += "$tag|$msg" }
 
         try {
-            blocked.begin("demo", File(blocker, "demo"))
+            assertFalse(blocked.begin("demo", File(blocker, "demo")))
         } finally {
             io.zer0.common.Logger.sink = null
         }
 
-        assertTrue("没有崩溃保险这件事必须进日志：$seen", seen.any { it.contains("崩溃保险") })
+        assertTrue(seen.any { it.contains("无法登记技能导入") })
     }
 
     private fun markerExists(skillId: String): Boolean = File(root, ".importing-$skillId.journal").exists()

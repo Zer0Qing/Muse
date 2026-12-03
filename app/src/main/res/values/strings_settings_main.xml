@@ -57,11 +57,15 @@
     <string name="settings_unsaved_discard">放弃</string>
     <string name="settings_provider_new">新增模型供应商</string>
     <!-- F-12: 端点测试按钮(仅调 /models 轻量校验连通性) -->
-    <string name="settings_provider_test_connection_endpoint">测试并自动识别</string>
-    <string name="settings_provider_test_connection_endpoint_sub">自动尝试各协议，通了就保存</string>
-    <string name="settings_provider_test_success_chat_ok">连接正常 · %1$s 可用</string>
+    <string name="settings_provider_test_connection_endpoint">检查连接</string>
+    <string name="settings_provider_test_success_chat_ok">%1$s 已响应</string>
     <!-- v2.4: 独立连接测试结果文案(短消息,与 fetchModels 错误分级区分) -->
-    <string name="settings_provider_test_success_count">连接正常 · %1$d 个模型</string>
+    <string name="settings_provider_probe_alternative">可用地址 %1$s（%2$s）</string>
+    <string name="settings_provider_probe_save_alternative">保存此配置</string>
+    <string name="settings_provider_probe_quota">账号余额或额度不足，请到供应商查看。</string>
+    <string name="settings_provider_probe_model">此模型无法响应文字检查，请换一个对话模型。</string>
+    <string name="settings_provider_probe_failed">连接检查失败，请核对配置后重试。</string>
+    <string name="settings_provider_test_success_count">已读取 %1$d 个模型，对话待检查</string>
     <string name="settings_provider_test_error_auth">API Key 无效</string>
     <string name="settings_provider_test_error_404">URL 不支持</string>
     <string name="settings_provider_test_error_timeout">连接超时</string>
@@ -184,6 +188,17 @@
     <string name="settings_backup_plaintext_export_title">导出未加密备份？</string>
     <string name="settings_backup_plaintext_export_message">此本地备份文件未加密，任何拿到文件的人都能读取其中内容。继续后才会创建文件。</string>
     <string name="settings_backup_plaintext_export_action">继续导出明文</string>
+    <string name="settings_backup_preview_check">检查备份</string>
+    <string name="settings_backup_preview_reading">正在读取备份…</string>
+    <string name="settings_backup_preview_title">恢复预览</string>
+    <string name="settings_backup_preview_date">备份于 %1$s</string>
+    <string name="settings_backup_preview_has_settings">包含应用设置</string>
+    <string name="settings_backup_preview_snapshot_chats">会话和应用数据</string>
+    <string name="settings_backup_preview_snapshot_summaries">对话摘要</string>
+    <string name="settings_backup_preview_snapshot_facts">记忆条目</string>
+    <string name="settings_backup_preview_declared">数量以备份标注为准。</string>
+    <string name="settings_backup_preview_legacy">这份旧备份仅支持覆盖恢复。</string>
+    <string name="settings_backup_preview_password_error">请检查这份备份的密码，然后重试。</string>
     <string name="settings_backup_import">导入备份</string>
     <string name="settings_backup_export_success">导出成功：%1$d 个会话 / %2$d 条消息</string>
     <string name="settings_backup_export_failed">导出失败：%1$s</string>

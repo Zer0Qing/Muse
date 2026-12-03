@@ -312,4 +312,5 @@
     <string name="settings_web_search_status_connected">Подключено</string>
     <string name="settings_web_search_status_failed">Ошибка подключения</string>
     <string name="settings_web_search_status_untested">Не проверялось</string>
+    <string name="diagnostic_export_title">Поделиться ZIP диагностики</string>
 </resources>

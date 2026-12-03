@@ -2,6 +2,8 @@ package io.zer0.muse.data.agentbot
 
 import android.content.Context
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
+import io.zer0.muse.channel.ChannelWorkflowNoticeDelivery
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.notification.MuseNotificationTarget
@@ -28,12 +30,14 @@ import kotlinx.coroutines.launch
  * 审核要求用户决定时，发布持久的待决定消息和回到原任务的通知；不重新调用模型。
  * 原始执行结果不对外发言。其余事件交给对应的前台或调度流程。
  */
-class AgentBotBackgroundDriver(
+internal class AgentBotBackgroundDriver(
     private val context: Context,
     private val repository: AgentBotRepository,
     private val inbox: BotInboxProcessor,
     private val results: AgentBotResultPublisher,
     private val settings: SettingsRepository,
+    private val workflowDelivery: RoutineWorkflowDelivery? = null,
+    private val channelWorkflowNotices: ChannelWorkflowNoticeDelivery? = null,
 ) {
 
     private var job: Job? = null
@@ -56,6 +60,10 @@ class AgentBotBackgroundDriver(
     }
 
     internal suspend fun tick() {
+        resultOf { workflowDelivery?.tick() }
+            .onError { _, error -> Logger.w(LOG_TAG, "Workflow delivery failed: ${error?.javaClass?.simpleName}") }
+        resultOf { channelWorkflowNotices?.tick() }
+            .onError { _, error -> Logger.w(LOG_TAG, "Channel workflow notice failed: ${error?.javaClass?.simpleName}") }
         val bindings = repository.enabledBindings()
         if (bindings.isEmpty()) return
         for (binding in bindings) {
@@ -77,7 +85,9 @@ class AgentBotBackgroundDriver(
                         // "被拒绝"也是有结论的处理结果，但用户不该收到一条
                         // 声称完成、实际没发的通知。
                         AgentBotResultPublisher.Outcome.PUBLISHED -> {
-                            if (event.kind != BotEventKind.REVIEW_READY) landed = results.textOf(event)
+                            if (event.kind != BotEventKind.REVIEW_READY && repository.getTask(event.taskId)?.isRoutineWorkflowStep != true) {
+                                landed = results.textOf(event)
+                            }
                             true
                         }
                         AgentBotResultPublisher.Outcome.HANDLED,

@@ -132,7 +132,7 @@ class SkillManagementToolsImpl(
         if (existing.implementationKotlin.startsWith(PLUGIN_IMPLEMENTATION_PREFIX) || existing.category == "plugin") {
             return context.getString(R.string.skill_uninstall_plugin_rejected, existing.name, targetId)
         }
-        repo.delete(targetId)
+        io.zer0.muse.data.skill.SkillPackageImporter(context, repo).uninstall(existing)
         return context.getString(R.string.skill_uninstalled, existing.name, targetId)
     }
 
@@ -267,7 +267,10 @@ class SkillManagementToolsImpl(
                     text.replace(PROMPT_INPUT_PLACEHOLDER, input).replace(PROMPT_ARGS_PLACEHOLDER, input)
                 else -> text + "\n\n输入:\n" + input
             }
-        return context.getString(R.string.skill_prompt_instruction_result, skill.name, skill.id, rendered)
+        val instructions = io.zer0.muse.data.agentbot.TeachSkillCompatibility.annotate(
+            skill, rendered, io.zer0.muse.data.agentbot.TeachAppVersionReader.installed(context),
+        )
+        return context.getString(R.string.skill_prompt_instruction_result, skill.name, skill.id, instructions)
     }
 
     private companion object {

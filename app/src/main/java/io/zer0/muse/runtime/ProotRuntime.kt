@@ -2,6 +2,8 @@ package io.zer0.muse.runtime
 
 import android.content.Context
 import io.zer0.common.Logger
+import io.zer0.muse.workspace.WorkspaceScriptScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -63,31 +65,32 @@ class ProotRuntime(
             binds = binds,
             env = env,
             workdirGuest = workdirGuest,
+            terminateChildrenOnExit = true,
         )
 
         runCatching {
-            val process = builder.start()
-            val stdoutF = readAsync(process.inputStream)
-            val stderrF = readAsync(process.errorStream)
-            val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
-            if (!finished) {
-                process.destroyForcibly()
-                return@withContext ExecResult(
-                    exitCode = -1,
-                    stdout = stdoutF.get(2, TimeUnit.SECONDS).orEmpty(),
-                    stderr = stderrF.get(2, TimeUnit.SECONDS).orEmpty(),
-                    timedOut = true,
-                )
-            }
-            ExecResult(
-                exitCode = process.exitValue(),
-                stdout = stdoutF.get(5, TimeUnit.SECONDS).orEmpty(),
-                stderr = stderrF.get(5, TimeUnit.SECONDS).orEmpty(),
-            )
+            WorkspaceScriptScope.useProcess(builder::start) { process, _ ->
+                collectOutput(process, timeoutMs)
+            } ?: ExecResult.failure(WorkspaceScriptScope.REFUSED)
         }.getOrElse { e ->
+            if (e is CancellationException) throw e
             Logger.e(TAG, "proot 启动失败: ${e.message}", e)
             ExecResult.failure(e.message ?: "proot 启动失败")
         }
+    }
+
+    private fun collectOutput(process: Process, timeoutMs: Long): ExecResult {
+        val stdout = readAsync(process.inputStream)
+        val stderr = readAsync(process.errorStream)
+        val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        if (!finished) process.destroyForcibly()
+        val drainTimeout = if (finished) 5L else 2L
+        return ExecResult(
+            exitCode = if (finished) process.exitValue() else -1,
+            stdout = stdout.get(drainTimeout, TimeUnit.SECONDS).orEmpty(),
+            stderr = stderr.get(drainTimeout, TimeUnit.SECONDS).orEmpty(),
+            timedOut = !finished,
+        )
     }
 
     /**
@@ -102,11 +105,12 @@ class ProotRuntime(
         binds: List<String> = emptyList(),
         env: Map<String, String> = emptyMap(),
         workdirGuest: String? = null,
+        terminateChildrenOnExit: Boolean = false,
     ): ProcessBuilder? {
         val state = store.state(id) as? RuntimeState.Ready ?: return null
         if (!isAvailable()) return null
         val rootfs = store.installDir(id, state.revision).takeIf { it.isDirectory } ?: return null
-        return buildProcessBuilder(rootfs, argv, binds, env, workdirGuest)
+        return buildProcessBuilder(rootfs, argv, binds, env, workdirGuest, terminateChildrenOnExit)
     }
 
     private fun buildProcessBuilder(
@@ -115,9 +119,11 @@ class ProotRuntime(
         binds: List<String>,
         env: Map<String, String>,
         workdirGuest: String?,
+        terminateChildrenOnExit: Boolean,
     ): ProcessBuilder {
         val command = buildList {
             add(prootBin.absolutePath)
+            if (terminateChildrenOnExit) add("--kill-on-exit")
             add("--link2symlink")
             add("-0")
             add("-r")

@@ -85,7 +85,8 @@ class ChannelReplyWindowPrecheckTest {
 
         val blockIdx = body.indexOf("preDispatchBlock(inbound, config)")
         val appendIdx = body.indexOf("ChannelConversationStore.appendTurn")
-        val prepareIdx = body.indexOf("prepareReply(inbound, config)")
+        // 只锁方法名：prepareReply 的实参在附件/配置筛选接入后已改为 (preparedMedia, replyConfig, generation)。
+        val prepareIdx = body.indexOf("prepareReply(")
 
         assertTrue("handleMessage 必须有回复前预检", blockIdx >= 0)
         assertTrue("预检必须在 appendTurn 之前", blockIdx < appendIdx)

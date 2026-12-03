@@ -45,9 +45,9 @@
     <!-- v2.0+: SafeModeScreen new copy  -->
     <string name="safe_mode_warning_title">Last launch crashed</string>
     <string name="safe_mode_continue_normal">Continue normal startup</string>
-    <string name="safe_mode_view_full_log">View full crash log</string>
+    <string name="safe_mode_view_full_log">Share crash summary</string>
     <string name="safe_mode_clear_data_restart">Clear all data and restart</string>
-    <string name="safe_mode_copy_crash_info">Copy crash info</string>
+    <string name="safe_mode_copy_crash_info">Copy crash summary</string>
     <string name="safe_mode_crash_time_label">Crash time</string>
     <string name="safe_mode_stack_trace_label">Stack trace</string>
     <string name="safe_mode_no_crash_log">No crash log recorded</string>
@@ -114,12 +114,12 @@
     <string name="workspace_location_failed">Could not move: %1$s</string>
     <string name="workspace_location_restart">Restart app</string>
     <string name="safe_mode_restore_plugins">Restore all plugins and restart</string>
-    <string name="safe_mode_view_full_log_desc">View or share the full log to help diagnose the problem</string>
+    <string name="safe_mode_view_full_log_desc">Includes exception types and stack frames</string>
     <string name="safe_mode_clear_data_restart_desc">Deletes chats, settings and local files; use only when Muse cannot open normally</string>
     <string name="safe_mode_clear_data_confirm_title">Delete all data?</string>
     <string name="safe_mode_clear_data_confirm_desc">This deletes chats, settings, avatars and local files and cannot be undone. Use only if Muse still cannot open normally.</string>
     <string name="safe_mode_clear_data_confirm_action">Delete all data</string>
-    <string name="safe_mode_copy_crash_info_desc">Copy the time and stack trace to send with a bug report</string>
+    <string name="safe_mode_copy_crash_info_desc">Paste into a bug report</string>
     <string name="safe_mode_data_recovery_desc_short">Learn what will be kept and how to restore a backup</string>
     <string name="notif_auto_backup_success_title">Auto backup succeeded</string>
     <string name="notif_auto_backup_success_text">Your data was backed up to the cloud</string>
@@ -138,7 +138,7 @@
         <item>Just so you know</item>
     </string-array>
     <string name="schedule_err_tool_id_required">Tool ID cannot be empty</string>
-    <string name="schedule_err_tool_params_invalid">Tool parameters are not valid JSON: %1$s</string>
+    <string name="schedule_err_tool_params_object">Enter a JSON object for the tool parameters, such as {}.</string>
     <string name="schedule_run_failed_detail">Execution failed: %1$s</string>
     <string name="schedule_run_success_detail">Executed successfully: %1$s</string>
     <string name="schedule_tool_advanced_hint">Tip: advanced features are usually easier to describe with AI</string>
@@ -173,7 +173,6 @@
     <string name="runtime_upgrade_title">Runtime is now separate</string>
     <string name="runtime_upgrade_desc">Install the runtime once before using scripts, MCP, or the terminal (about 76 MB download, 230 MB installed).</string>
     <string name="terminal_send_to_ai_cd">Send this round to AI</string>
-    <string name="settings_provider_test_autofixed">Auto-fixed and saved a working setup: %1$s (%2$s).</string>
     <string name="memory_dream_title">Tidy memory (Dream)</string>
     <string name="memory_dream_desc">Re-summarize memory sections; every publish can be rolled back</string>
     <string name="memory_dream_start">Start</string>

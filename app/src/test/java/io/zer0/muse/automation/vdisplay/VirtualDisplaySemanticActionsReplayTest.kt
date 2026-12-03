@@ -9,6 +9,7 @@ import io.zer0.muse.automation.core.UiNode
 import io.zer0.muse.automation.executors.ShellExecutor
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,6 +39,34 @@ class VirtualDisplaySemanticActionsReplayTest {
         screenHeight = 800,
         source = "test",
     )
+
+    @Test
+    fun identicalSemanticPageStopsFurtherScrolling() = runTest {
+        val manager = mockk<AutomationManager>()
+        val displayManager = mockk<VirtualDisplayServerManager>()
+        coEvery { manager.readScreenOnDisplay(1) } returns screen()
+        coEvery { displayManager.exec(any()) } returns ShellExecutor.ExecDetail(0, "")
+
+        val result = VirtualDisplaySemanticActions.tapText(manager, displayManager, 1, "Next page", maxSwipes = 5)
+
+        assertFalse(result.success)
+        assertEquals(2, result.attempts)
+        assertTrue(result.error.orEmpty().contains("同一组控件"))
+        coVerify(exactly = 1) { displayManager.exec(any()) }
+    }
+
+    @Test
+    fun systemPermissionPageStopsSemanticSearchBeforeInput() = runTest {
+        val manager = mockk<AutomationManager>()
+        val displayManager = mockk<VirtualDisplayServerManager>()
+        coEvery { manager.readScreenOnDisplay(1) } returns screen().copy(packageName = "com.android.permissioncontroller")
+
+        val result = VirtualDisplaySemanticActions.tapViewId(manager, displayManager, 1, "allow", maxSwipes = 5)
+
+        assertFalse(result.success)
+        assertTrue(result.error.orEmpty().contains("用户"))
+        coVerify(exactly = 0) { displayManager.exec(any()) }
+    }
 
     @Test
     fun `failed virtual tap is not replayed and reports unknown outcome`() = runTest {

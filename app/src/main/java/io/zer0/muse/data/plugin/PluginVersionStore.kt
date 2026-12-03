@@ -101,10 +101,10 @@ class PluginVersionStore(
         }.onFailure { Logger.w(TAG, "删除历史版本失败: $pluginId@$version", it) }
     }
 
-    fun deleteAll(pluginId: String) {
+    fun deleteAll(pluginId: String): Boolean =
         runCatching { pluginIdDirectory(pluginId).deleteRecursively() }
             .onFailure { Logger.w(TAG, "删除插件历史版本失败: $pluginId", it) }
-    }
+            .getOrDefault(false)
 
     /** 只保留最新的 [maxRetained] 个版本，超出部分按旧到新删除。 */
     fun prune(pluginId: String) {

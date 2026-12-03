@@ -149,8 +149,10 @@ object ToolStatusTool {
         Channel.CONTACTS -> "联系人"
         Channel.SMS -> "短信"
         Channel.PHONE_CALL -> "电话"
-        Channel.CALENDAR -> "日历"
+        Channel.CALENDAR -> "日历读取"
+        Channel.CALENDAR_WRITE -> "日历写入"
         Channel.LOCATION -> "定位"
+        Channel.WRITE_SYSTEM_SETTINGS -> "修改系统设置"
         Channel.RUNTIME -> "运行时权限"
     }
 }

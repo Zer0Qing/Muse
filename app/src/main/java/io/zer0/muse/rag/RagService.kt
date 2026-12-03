@@ -940,6 +940,136 @@ class RagService(
     }
 
     /**
+     * 结构化段落索引 — 每个解析块独立分块并携带自己的 locator。
+     *
+     * 与 [indexDocumentStreamed] 共用写入/校验/清理语义,但不把不同定位的块放入同一个
+     * 滑窗,避免块边界处定位串段。解析块本身已经是解析器给出的内容单元。
+     */
+    suspend fun indexDocumentSegmented(
+        docId: String,
+        segments: List<Pair<String, String>>,
+        ragConfig: RagConfig,
+        onProgress: (indexedChunks: Int) -> Unit = {},
+    ): Int = withContext(Dispatchers.Default) {
+        val perfTimer = Perf.start("rag-index-segmented-$docId")
+        val chunker = TextChunker(
+            targetSize = ragConfig.chunkSize,
+            overlap = ragConfig.chunkOverlap,
+            markdownAware = ragConfig.markdownAware,
+            chunkByToken = ragConfig.chunkByToken,
+        )
+        val provider = embeddingService.getProvider(ragConfig)
+        loadVectorIndexIfNeeded(provider)
+        val pending = mutableListOf<TextChunker.Chunk>()
+        var nextIndex = 0
+        var totalIndexed = 0
+        var destructiveStarted = false
+        val prepared = mutableListOf<Pair<List<KnowledgeChunkEntity>, List<FloatArray>>>()
+
+        suspend fun prepareBatch(batch: List<TextChunker.Chunk>) {
+            if (batch.isEmpty()) return
+            val vectors = resultOf { provider.embed(batch.map { it.content }) }
+                .onError { msg, e ->
+                    Logger.e("RagService", "结构化索引 embedding 批次失败(docId=$docId,已索引 $totalIndexed 块): $msg", e)
+                    embeddingFailureUntil = System.currentTimeMillis() + EMBEDDING_CIRCUIT_BREAKER_MS
+                }
+                .getOrThrow()
+            check(vectors.size == batch.size) {
+                "Provider returned ${vectors.size} vectors for ${batch.size} chunks"
+            }
+            prepared.add(createChunkEntities(docId, batch, vectors, chunker, System.currentTimeMillis()) to vectors)
+        }
+
+        suspend fun storeBatch(entities: List<KnowledgeChunkEntity>, vectors: List<FloatArray>) {
+            chunkDao.insertAll(entities)
+            addChunksToVectorIndex(entities, vectors, provider)
+            val ftsRows = entities.map {
+                KnowledgeChunkFtsRow(
+                    chunkId = it.id,
+                    docId = it.docId,
+                    content = MessageFtsManager.toNgram(it.content),
+                )
+            }
+            resultOf { withFtsSelfHeal { ftsDao.insertAll(ftsRows) } }
+                .onError { msg, e -> Logger.w("RagService", "FTS 同步失败(不影响向量检索): $msg", e) }
+            totalIndexed += entities.size
+            onProgress(totalIndexed)
+        }
+
+        try {
+            segments.forEach { (text, locator) ->
+                if (text.isBlank()) return@forEach
+                chunker.split(text).forEach { raw ->
+                    val chunk = raw.copy(metadata = raw.metadata + ("locator" to locator))
+                    splitOversizedPlainChunk(chunk, ragConfig.chunkSize, ragConfig.chunkOverlap)
+                        .forEach { pending.add(it.copy(index = nextIndex++)) }
+                }
+                while (pending.size >= embedBatchSize) {
+                    val batch = pending.subList(0, embedBatchSize).toList()
+                    pending.subList(0, embedBatchSize).clear()
+                    prepareBatch(batch)
+                }
+            }
+            prepareBatch(pending.toList())
+            if (prepared.isEmpty()) return@withContext 0
+
+            val newDim = prepared.first().second.first().size
+            check(newDim > 0 && prepared.all { (_, vectors) -> vectors.all { it.size == newDim } }) {
+                "Embedding vectors have inconsistent dimensions (doc=$docId)"
+            }
+            val existingDim = resultOf { chunkDao.getFirstIndexedEmbeddingDim() }.getOrNull()
+            if (shouldRejectDimensionChange(existingDim, newDim, allowDimensionChange = false)) {
+                throwDimensionMismatch(docId, checkNotNull(existingDim), newDim)
+            }
+            // 先完成全部嵌入和维度检查。后续批次失败时旧索引仍能查询。
+            destructiveStarted = true
+            removeDocChunksFromVectorIndex(docId)
+            chunkDao.deleteByDoc(docId)
+            withFtsSelfHeal { ftsDao.deleteByDoc(docId) }
+            prepared.forEach { (entities, vectors) -> storeBatch(entities, vectors) }
+            if (totalIndexed > 0) {
+                vectorSearch.invalidateCache()
+                invalidateTitlesCache()
+            }
+            perfTimer.end()
+            Logger.d("RagService", "文档 $docId 结构化索引完成:$totalIndexed 块")
+            return@withContext totalIndexed
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            if (destructiveStarted) cleanupFailedIndexReplacement(docId)
+            throw cancelled
+        } catch (error: Exception) {
+            if (destructiveStarted) cleanupFailedIndexReplacement(docId)
+            throw error
+        }
+    }
+
+    /**
+     * 从已保存的不可变解析块重建索引 — 定位与正文一起从持久化工件读回。
+     * 调用方必须先用 artifact.contentHash 与 doc.contentHash 核对归属。
+     */
+    suspend fun reindexFromArtifact(
+        docId: String,
+        segments: List<Pair<String, String>>,
+        ragConfig: RagConfig,
+        expectedContentHash: String,
+    ): Int {
+        val chunkCount = indexDocumentSegmented(docId, segments, ragConfig)
+        check(chunkCount > 0) { "Stored parsed artifact produced no indexable chunks" }
+        val document = docDao.getById(docId)
+            ?: error("document vanished after artifact reindex: $docId")
+        docDao.upsert(
+            document.copy(
+                chunkCount = chunkCount,
+                embeddingModel = RagConfig.embeddingModelKey(ragConfig),
+                contentHash = expectedContentHash,
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+        saveVectorIndex()
+        return chunkCount
+    }
+
+    /**
      * v2.x: 流式摄取保底切分 — 窗口内超长纯文本块二次切分。
      *
      * TextChunker 的 markdown-aware 模式按结构边界(标题/代码块/表格)切分,

@@ -66,6 +66,18 @@ class ChatInputControllerTest {
     }
 
     @Test
+    fun `updating input with a screenshot keeps existing pending images`() {
+        val (controller, accessor) = controller(
+            ChatUiState(inputState = ChatInputState(input = "原草稿", pendingImages = listOf("existing"))),
+        )
+
+        controller.updateInput("原草稿\n\n屏幕资料", imageBase64 = "screenshot")
+
+        assertEquals("原草稿\n\n屏幕资料", accessor.snapshot.input)
+        assertEquals(listOf("existing", "screenshot"), accessor.snapshot.pendingImages)
+    }
+
+    @Test
     fun `updateInput with blank text clears input`() {
         val (controller, accessor) = controller(
             ChatUiState(inputState = ChatInputState(input = "x", hasDraft = true)),

@@ -2,10 +2,16 @@ package io.zer0.muse.tools
 
 import io.zer0.common.Logger
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -43,15 +49,23 @@ object TerminalExecTool {
         riskLevel = ToolRiskLevel.HIGH,
     )
 
-    suspend fun execute(args: Map<String, String>, workspaceDir: File, outputDirectory: File): String {
+    internal suspend fun execute(
+        args: Map<String, String>,
+        workspaceDir: File,
+        outputDirectory: File,
+        // 默认路径直接走本文件的 collectOutput；测试要注入替代实现时才传 runProcess。
+        // 这里用可空参数而不是带 suspend lambda 的默认值：后者会让 K2 的 IR 降级在
+        // SuspendFunction2 上断言失败（AddContinuationLowering），整包编译直接中断。
+        runProcess: (suspend (() -> Process, suspend (Process, Deferred<Unit>) -> ToolOutcome) -> ToolOutcome?)? = null,
+    ): ToolOutcome {
         val command = args["command"]?.trim().orEmpty()
-        if (command.isEmpty()) return "Error: command is required."
+        if (command.isEmpty()) return ToolOutcome.error("Error: command is required.")
         // 安全检查:命令硬边界第一档(与 execute_shell 黑名单同层的地板,判据按破坏力而不是字符串形状)。
         // 放在执行之前、审批之后:TRUSTED 模式与「始终允许本工具」都不能越过它。
         val forbidden = ShellCommandBoundary.forbidReason(command, workspaceDir)
         if (forbidden != null) {
             Logger.w(TAG, "硬边界拒绝:$forbidden")
-            return "Error: 命令被安全边界拒绝 — $forbidden。"
+            return ToolOutcome.error("Error: 命令被安全边界拒绝 — $forbidden。")
         }
         // 第二档:有破坏力但属于正常工作,不在这里拦(由 HIGH 风险的逐次审批承担),只留可回溯的日志。
         ShellCommandBoundary.cautionReason(command)?.let { note ->
@@ -60,52 +74,93 @@ object TerminalExecTool {
         val timeoutMs = (args["timeout_ms"]?.toIntOrNull() ?: 15_000).coerceIn(1_000, 60_000)
         return withContext(Dispatchers.IO) {
             val capture = ToolOutputCapture(outputDirectory, "terminal_exec")
-            val process = runCatching {
-                ProcessBuilder("/system/bin/sh", "-c", command)
-                    .directory(workspaceDir)
-                    .redirectErrorStream(true)
-                    .start()
-            }.getOrElse {
-                capture.close()
-                return@withContext "启动失败: ${it.message ?: "未知错误"}"
+            var publishOutput = false
+            try {
+                val start = {
+                    ProcessBuilder("/system/bin/sh", "-c", command)
+                        .directory(workspaceDir)
+                        .redirectErrorStream(true)
+                        .start()
+                }
+                val output = if (runProcess == null) {
+                    collectOutput(start(), CompletableDeferred(), capture, timeoutMs)
+                } else {
+                    runProcess(start) { process, revoked -> collectOutput(process, revoked, capture, timeoutMs) }
+                }
+                publishOutput = output != null
+                output ?: workspaceRestricted()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w(TAG, "终端命令失败", error)
+                ToolOutcome.error("命令执行失败。")
+            } finally {
+                synchronized(capture) {
+                    runCatching { capture.close() }.onFailure { Logger.w(TAG, "关闭终端输出失败", it) }
+                    if (!publishOutput) {
+                        val file = capture.savedFile
+                        if (file != null && !file.delete() && file.exists()) {
+                            Logger.w(TAG, "清理未交付的终端输出失败")
+                        }
+                    }
+                }
             }
+        }
+    }
 
-            val readerFailure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
-            val readerJob = scope.launch {
-                try {
-                    val buffer = CharArray(4096)
-                    process.inputStream.bufferedReader().use { reader ->
-                        while (true) {
-                            val n = reader.read(buffer)
-                            if (n < 0) break
+    private suspend fun collectOutput(
+        process: Process,
+        revoked: Deferred<Unit>,
+        capture: ToolOutputCapture,
+        timeoutMs: Int,
+    ): ToolOutcome {
+        val readerFailure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val readerJob = scope.launch {
+            try {
+                val buffer = CharArray(4096)
+                process.inputStream.bufferedReader().use { reader ->
+                    while (true) {
+                        val n = reader.read(buffer)
+                        if (n < 0) break
+                        synchronized(capture) {
+                            ensureActive()
                             capture.append(String(buffer, 0, n))
                         }
                     }
-                } catch (error: Throwable) {
-                    readerFailure.set(error)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                readerFailure.set(error)
             }
-
-            val finished = process.waitFor(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            if (!finished) {
-                process.destroyForcibly()
-                readerJob.join()
-                readerFailure.get()?.let { error ->
-                    capture.close()
-                    return@withContext "命令超时，且完整输出无法保存: ${error.message ?: "存储失败"}"
-                }
-                return@withContext capture.finish(
-                    header = "命令超时(${timeoutMs / 1000}s)已终止",
-                    emptyMessage = "(无输出)",
-                )
+        }
+        try {
+            val finished = runInterruptible { process.waitFor(timeoutMs.toLong(), TimeUnit.MILLISECONDS) }
+            if (!finished) process.destroyForcibly()
+            val drained = select {
+                revoked.onAwait { false }
+                readerJob.onJoin { true }
             }
-            readerJob.join()
+            if (!drained || revoked.isCompleted) return workspaceRestricted()
             readerFailure.get()?.let { error ->
-                capture.close()
-                return@withContext "命令结束，但完整输出无法保存: ${error.message ?: "存储失败"}"
+                Logger.w(TAG, "无法完整保存命令输出", error)
+                val message = if (finished) "命令结束，但完整输出无法保存。" else "命令超时，且完整输出无法保存。"
+                return ToolOutcome.error(message)
             }
-            val exit = process.exitValue()
-            capture.finish(header = "exit=$exit", emptyMessage = "(无输出)")
+            val header = if (finished) "exit=${process.exitValue()}" else "命令超时(${timeoutMs / 1000}s)已终止"
+            val output = capture.finish(header = header, emptyMessage = "(无输出)")
+            return if (finished) ToolOutcome.ok(output) else ToolOutcome.error(output)
+        } finally {
+            readerJob.cancel()
+            runCatching {
+                if (process.isAlive) process.destroyForcibly()
+                Unit
+            }.onFailure { Logger.w(TAG, "无法终止会话前台命令", it) }
         }
     }
+
+    private fun workspaceRestricted() = ToolOutcome.error(
+        "会话目录权限已变更，请使用工作区工具。",
+        details = mapOf("errorType" to "workspace_directory_scope"),
+    )
 }

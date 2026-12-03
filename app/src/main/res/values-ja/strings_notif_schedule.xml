@@ -43,9 +43,9 @@
     <!-- v2.0+: SafeModeScreen new copy  -->
     <string name="safe_mode_warning_title">前回の起動はクラッシュしました</string>
     <string name="safe_mode_continue_normal">通常の起動を継続する</string>
-    <string name="safe_mode_view_full_log">完全なクラッシュ ログを表示する</string>
+    <string name="safe_mode_view_full_log">クラッシュの概要を共有</string>
     <string name="safe_mode_clear_data_restart">すべてのデータをクリアして再起動する</string>
-    <string name="safe_mode_copy_crash_info">クラッシュ情報をコピーする</string>
+    <string name="safe_mode_copy_crash_info">クラッシュの概要をコピー</string>
     <string name="safe_mode_crash_time_label">クラッシュタイム</string>
     <string name="safe_mode_stack_trace_label">スタックトレース</string>
     <string name="safe_mode_no_crash_log">クラッシュログは記録されません</string>
@@ -91,12 +91,12 @@
     <string name="workspace_location_failed">移動できませんでした: %1$s</string>
     <string name="workspace_location_restart">アプリを再起動</string>
     <string name="safe_mode_restore_plugins">すべてのプラグインを復元して再起動</string>
-    <string name="safe_mode_view_full_log_desc">問題の調査に役立つ完全なログを表示または共有します</string>
+    <string name="safe_mode_view_full_log_desc">例外の種類とスタックフレームを含みます</string>
     <string name="safe_mode_clear_data_restart_desc">チャット、設定、ローカル ファイルを削除します。Muse が通常起動できない場合だけ使用してください</string>
     <string name="safe_mode_clear_data_confirm_title">すべてのデータを削除しますか？</string>
     <string name="safe_mode_clear_data_confirm_desc">チャット、設定、アバター、ローカル ファイルを削除します。元に戻せません。Muse が通常起動できない場合だけ使用してください。</string>
     <string name="safe_mode_clear_data_confirm_action">すべてのデータを削除</string>
-    <string name="safe_mode_copy_crash_info_desc">時刻とスタック トレースをコピーして、問題の報告に使用します</string>
+    <string name="safe_mode_copy_crash_info_desc">不具合の報告に貼り付けられます</string>
     <string name="safe_mode_data_recovery_desc_short">保持されるデータとバックアップの復元方法を確認します</string>
     <string name="notif_auto_backup_success_title">自動バックアップ成功</string>
     <string name="notif_auto_backup_success_text">データはクラウドにバックアップされました</string>
@@ -135,7 +135,7 @@
         <item>こっそりお知らせ</item>
     </string-array>
     <string name="schedule_err_tool_id_required">ツール ID は空にできません</string>
-    <string name="schedule_err_tool_params_invalid">ツールパラメータが有効な JSON ではありません：%1$s</string>
+    <string name="schedule_err_tool_params_object">ツールのパラメータには {} のような JSON オブジェクトを入力してください。</string>
     <string name="schedule_run_failed_detail">実行に失敗しました：%1$s</string>
     <string name="schedule_run_success_detail">実行に成功しました：%1$s</string>
     <string name="schedule_tool_advanced_hint">ヒント：高度な機能は通常 AI での記述のほうが簡単です</string>
@@ -170,7 +170,6 @@
     <string name="runtime_upgrade_title">実行環境を分離しました</string>
     <string name="runtime_upgrade_desc">このバージョンでは Node 実行環境を APK から分離し、アプリが大幅に小さくなりました。スクリプト・MCP・ターミナルを使う前に一度インストールしてください（約76MBのダウンロード、インストール後約230MB）。</string>
     <string name="terminal_send_to_ai_cd">この結果をAIに送る</string>
-    <string name="settings_provider_test_autofixed">利用可能な設定に自動修正して保存しました：%1$s（%2$s）。</string>
     <string name="memory_dream_title">記憶を整理（Dream）</string>
     <string name="memory_dream_desc">記憶セクションを再構成。公開前に巻き戻し可能</string>
     <string name="memory_dream_start">開始</string>

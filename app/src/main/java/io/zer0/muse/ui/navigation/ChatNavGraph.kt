@@ -56,6 +56,8 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
                 onOpenWorkspace = { path -> navController.navigateSingleTop(WorkspaceRoute(path)) },
                 onOpenArtifactCenter = { navController.navigateSingleTop(ArtifactCenterRoute) },
                 // v1.30: 群聊卡片点击 → 群聊详情页(右滑入场)
+                onOpenCollaboration = { navController.navigateSingleTop(SettingsMultiAgentRoute) },
+                onOpenAgentInbox = { navController.navigateSingleTop(AgentDmRoute) },
                 onOpenGroupChat = { chatId ->
                     navController.navigateSingleTop(GroupChatDetailRoute(chatId))
                 },
@@ -345,7 +347,6 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
             onBack = { navController.popBackStackSafe() },
         )
     }
-    // 通知点击:打开指定定时任务并自动展开最近执行记录。
     composable<ScheduledTaskRoute>(
         enterTransition = { MuseTransitions.horizontalPushEnter() },
         popExitTransition = { MuseTransitions.horizontalPushPopExit() },
@@ -354,6 +355,7 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
         io.zer0.muse.ui.schedule.ScheduledTasksScreen(
             onBack = { navController.popBackStackSafe() },
             initialTaskId = route.taskId,
+            initialExecutionId = route.executionId,
         )
     }
     // v1.136: 快速记录(首页大方块入口替代原知识库)

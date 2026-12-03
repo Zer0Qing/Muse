@@ -75,6 +75,23 @@ class TerminalJobRegistryTest {
     }
 
     @Test
+    fun onlyTheOwningConversationCanSeeOrStopAJob() {
+        val launcher = FakeLauncher(0)
+        val first = registry.submit("First", "echo first", launcher, "session-a")
+        val second = registry.submit("Second", "echo second", launcher, "session-b")
+        val firstId = (first as TerminalJobRegistry.SubmitResult.Accepted).job.id
+        val secondId = (second as TerminalJobRegistry.SubmitResult.Accepted).job.id
+
+        assertEquals(listOf(firstId), registry.list("session-a").map { it.id })
+        assertNull(registry.get(firstId, "session-b"))
+        assertFalse(registry.kill(firstId, "session-b"))
+        registry.stopSession("session-a")
+        assertEquals(TerminalJobRegistry.State.KILLED, registry.get(firstId, "session-a")?.state)
+        assertEquals(TerminalJobRegistry.State.RUNNING, registry.get(secondId, "session-b")?.state)
+        registry.stopSession("session-b")
+    }
+
+    @Test
     fun `a submitted job is running and has an id`() {
         val result = submit(FakeLauncher(0))
 

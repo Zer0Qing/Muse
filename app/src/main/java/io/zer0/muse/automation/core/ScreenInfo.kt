@@ -28,6 +28,10 @@ data class ScreenInfo(
      */
     val incompleteReason: String? = null,
 ) {
+    internal fun requiresUserAction(): Boolean =
+        packageName?.let(USER_ACTION_PACKAGES::contains) == true ||
+            nodes.any { it.isProtectedInput || it.packageName?.let(USER_ACTION_PACKAGES::contains) == true }
+
     /**
      * 在控件树中选择最有可能代表用户目标的节点。
      * 评分优先级：可用性 → 精确匹配 → 前缀/包含匹配 → 可点击性 → 文本字段。
@@ -37,7 +41,7 @@ data class ScreenInfo(
         val normalized = query.trim()
         if (normalized.isEmpty()) return null
         return nodes.asSequence()
-            .filter { it.isEnabled }
+            .filter { it.isEnabled && !it.isProtectedInput }
             .mapNotNull { node ->
                 val text = node.text?.trim()?.takeIf { it.isNotEmpty() }
                 val description = node.contentDescription?.trim()?.takeIf { it.isNotEmpty() }
@@ -75,7 +79,7 @@ data class ScreenInfo(
         val query = viewId.trim().removePrefix("@").removePrefix("id/")
         if (query.isEmpty()) return null
         return nodes.asSequence()
-            .filter { it.isEnabled }
+            .filter { it.isEnabled && !it.isProtectedInput }
             .mapNotNull { node ->
                 val candidate = node.viewIdResourceName?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
                 val suffix = candidate.substringAfterLast('/')
@@ -94,8 +98,10 @@ data class ScreenInfo(
         appendLine("当前应用: ${packageName ?: "未知"}")
         if (!activityName.isNullOrBlank()) appendLine("界面: $activityName")
         appendLine("分辨率: ${screenWidth}x$screenHeight")
+        if (source.isNotBlank()) appendLine("控件来源: $source")
         appendLine("控件数: ${nodes.size}")
         incompleteReason?.let { appendLine("⚠ 本次读取不完整：$it") }
+        AppUsageGuides.hintFor(this@ScreenInfo)?.let { appendLine("应用使用指南：$it") }
         appendLine("---")
         val selected = selectPrioritizedNodes(maxNodes)
         selected.forEachIndexed { i, n ->
@@ -127,6 +133,13 @@ data class ScreenInfo(
         return result
     }
 }
+
+private val USER_ACTION_PACKAGES = setOf(
+    "com.android.permissioncontroller",
+    "com.google.android.permissioncontroller",
+    "com.android.packageinstaller",
+    "com.google.android.packageinstaller",
+)
 
 /**
  * 坐标越界的确定原因（纯函数，供工具层与执行器层共用同一句措辞）。
@@ -189,14 +202,16 @@ data class UiNode(
     val isScrollable: Boolean = false,
     val isChecked: Boolean? = null,
     val isEnabled: Boolean = true,
+    val isProtectedInput: Boolean = false,
+    val packageName: String? = null,
 ) {
     /** 中心 x,供 AI 返回点击目标时换算。 */
     val centerX: Int get() = (boundsLeft + boundsRight) / 2
     val centerY: Int get() = (boundsTop + boundsBottom) / 2
 
     fun toShortString(): String {
-        val rawId = viewIdResourceName?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-        val label = text?.take(30)
+        val rawId = viewIdResourceName?.substringAfterLast('/')?.takeIf { it.isNotBlank() && !isProtectedInput }
+        val label = if (isProtectedInput) "受保护输入" else text?.take(30)
             ?: contentDescription?.take(30)
             ?: rawId
             ?: className?.substringAfterLast('.')

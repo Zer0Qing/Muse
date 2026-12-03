@@ -65,4 +65,7 @@
     <string name="onboarding_button_open_home">Open home</string>
     <string name="onboarding_button_finish">Start chatting</string>
     <string name="onboarding_step_progress">Step %1$d of %2$d</string>
+    <string name="onboarding_progress_load_failed">Could not load setup progress. Try again.</string>
+    <string name="onboarding_progress_save_failed">Could not save this step. Try again.</string>
+    <string name="onboarding_provider_keep_model">Keep verified model</string>
 </resources>

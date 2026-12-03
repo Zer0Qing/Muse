@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="routine_workflow_mode">ステップごとに実行</string>
+    <string name="routine_workflow_steps">実行ステップ</string>
+    <string name="routine_workflow_step_limit">1行に1ステップずつ、2〜20ステップを入力します。各ステップは最大2,000文字です。</string>
+    <string name="routine_workflow_input">今回の入力（任意）</string>
+    <string name="routine_workflow_paused">一時停止中</string>
+    <string name="routine_workflow_pausing">このステップの終了後に一時停止します</string>
+    <string name="routine_workflow_pause">このステップの後で一時停止</string>
+    <string name="routine_workflow_stop">ワークフローを停止</string>
+    <string name="routine_workflow_stop_message">現在のステップと残りのステップを停止します。すでに行った操作はそのままです。</string>
+    <string name="routine_workflow_review_message">先にこのステップの結果を確認してください。再試行すると、実行済みの操作を繰り返す場合があります。</string>
+    <string name="routine_workflow_read_failed">この実行のステップを読み込めませんでした。</string>
+    <string name="routine_workflow_update_failed">実行状況が変わったか、更新できませんでした。開き直して再試行してください。</string>
+    <string name="routine_workflow_result">今回の結果</string>
+    <string name="routine_workflow_result_entered">結果を手動で入力済み</string>
+    <string name="routine_workflow_step_skipped">ステップをスキップ済み</string>
+    <string name="routine_workflow_retry_confirmed">再試行を確認済み</string>
+    <string name="routine_workflow_summary_complete">「%1$s」が完了しました。</string>
+    <string name="routine_workflow_summary_partial">「%1$s」が終了しました。%2$d ステップをスキップしました。</string>
+    <string name="routine_workflow_notice_complete">自動化が完了しました</string>
+    <string name="routine_workflow_notice_partial">一部のステップをスキップして自動化が終了しました</string>
+    <string name="routine_workflow_result_unavailable">この実行記録は利用できなくなりました。</string>
+    <string name="routine_workflow_find_run">実行 ID で検索</string>
+    <string name="routine_workflow_lookup_no_match">一致する実行記録はありません。</string>
+</resources>

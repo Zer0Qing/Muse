@@ -7,6 +7,14 @@
     <string name="local_adb_scope">配对会授予 Muse 设备调试权限。助手只可在你批准后操作 Muse 的前台界面。</string>
     <string name="local_adb_assistant_help">回到对话，可以说「用本机无线调试查看 Muse 当前界面」。关闭系统无线调试会断开连接。</string>
     <string name="local_adb_disconnect">断开连接</string>
+    <string name="local_adb_check_connection">检查连接</string>
+    <string name="local_adb_check_success">连接正常</string>
+    <string name="local_adb_switch_on">系统无线调试已开启</string>
+    <string name="local_adb_switch_off">请先在系统设置中开启无线调试。</string>
+    <string name="local_adb_switch_unknown">无法读取开关状态，请在系统设置中确认。</string>
+    <string name="local_adb_start_pair">开始配对</string>
+    <string name="local_adb_skip_pair">已配对，去连接</string>
+    <string name="local_adb_pair_again">重新配对</string>
     <string name="local_adb_open_settings">打开开发者选项</string>
     <string name="local_adb_settings_unavailable">请在系统设置中打开「开发者选项」。</string>
     <string name="local_adb_pair_help">首次使用时，开启系统「无线调试」。用分屏同时打开 Muse 和系统设置，选择「使用配对码配对设备」，并保持配对弹窗打开。</string>
@@ -21,7 +29,17 @@
     <string name="local_adb_pair_success">已配对。请填写连接端口。</string>
     <string name="local_adb_invalid_input">请检查端口和配对码。</string>
     <string name="local_adb_pair_failed">配对失败。请保持系统配对弹窗打开，并使用新配对码和端口重试。</string>
+    <string name="local_adb_pair_timed_out">配对超时。请重新打开系统配对弹窗，获取新配对码。</string>
     <string name="local_adb_connect_failed">连接失败。请确认无线调试已开启，并检查连接端口。若已撤销配对，请重新配对。</string>
+    <string name="local_adb_connect_timed_out">连接超时。请在系统设置中核对当前连接端口。</string>
+    <string name="local_adb_not_paired">本机没有 Muse 的配对信息，请先配对。</string>
+    <string name="local_adb_shell_unavailable">系统调试未就绪。请重新连接后检查。</string>
+    <string name="local_adb_setup_failed">未能完成操作，请重试。</string>
     <string name="local_adb_forget_failed">未能清除 Muse 配对，请重试。</string>
     <string name="local_adb_forgotten">Muse 的配对已清除。也可在系统「无线调试」的已配对设备中移除 Muse。</string>
+    <string name="local_adb_find_port">查找本机端口</string>
+    <string name="local_adb_port_found">已填入本机连接端口，请确认后连接。</string>
+    <string name="local_adb_port_not_found">未找到本机端口。请打开无线调试，或手动填写连接端口。</string>
+    <string name="local_adb_discovery_failed">无法查找端口。可重试或手动填写。</string>
+    <string name="local_adb_pair_rejected">配对未通过。请核对配对码，已过期时重新获取。</string>
 </resources>

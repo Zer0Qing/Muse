@@ -1,16 +1,30 @@
 package io.zer0.muse.data.skill
 
 import android.content.Context
+import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.util.SafePaths
 import io.zer0.muse.util.copyZipEntryWithLimit
 import io.zer0.muse.util.isStrictlyInside
 import io.zer0.muse.util.readZipEntryWithLimit
 import java.io.File
-import java.io.FileInputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import java.security.MessageDigest
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
+import java.util.zip.ZipFile
 
 /**
  * `SKILL.md` 能力包的落盘与读取（P1-B）。
@@ -43,20 +57,99 @@ class SkillPackageStore(context: Context) {
     /** 写进 `implementationKotlin` 的相对路径写法。 */
     fun relativeManifestPath(skillId: String): String = "$RELATIVE_ROOT/$skillId/$SKILL_FILE"
 
-    /** 导入一个包：[source] 是目录或 `.zip`。失败一律给可读中文原因。 */
-    fun import(source: File): Outcome {
-        // 先把上次中断留下的半成品清掉：否则同名包会被判成"已存在"，
-        // 而那个目录其实是残缺的。
-        journal.recover().takeIf { it.isNotEmpty() }?.let { recovered ->
-            Logger.w(TAG, "已清理中断的导入：${recovered.joinToString(",")}")
+    internal suspend fun install(
+        source: File,
+        reservedIds: Set<String>,
+        hasRow: suspend (String) -> Boolean,
+        persist: suspend (List<Imported>) -> Unit,
+    ): Outcome {
+        val generation = ProcessWriteGate.generation
+        return withContext(Dispatchers.IO) {
+            importLock.withLock { installLocked(source, reservedIds, hasRow, persist, generation) }
         }
-        return importNow(source)
     }
 
-    private fun importNow(source: File): Outcome = when {
-        !source.exists() -> Outcome.fail("包不存在：${source.absolutePath}")
-        source.isDirectory -> importDirectory(source)
-        else -> importZip(source)
+    private suspend fun installLocked(
+        source: File,
+        reservedIds: Set<String>,
+        hasRow: suspend (String) -> Boolean,
+        persist: suspend (List<Imported>) -> Unit,
+        generation: Long,
+    ): Outcome {
+        val staged = mutableListOf<Imported>()
+        var committed = false
+        try {
+            ensureWritable(generation)
+            val installed = journal.pendingIds().filter { hasRow(it) }.toSet()
+            ensureWritable(generation)
+            journal.recover(installed)
+            val prepared = prepare(source)
+            val packages = prepared.manifests.map { text ->
+                val result = SkillPackage.parse(text)
+                val definition = result.getOrNull()
+                    ?: error((result as? io.zer0.common.Result.Error)?.message ?: "SKILL.md 无效")
+                val id = deriveSkillId(definition.name)
+                check(id !in reservedIds) { "技能名与内置工具重名。请修改 SKILL.md 中的 name 后重试。" }
+                Imported(id, definition, dirFor(id))
+            }
+            check(packages.distinctBy(Imported::skillId).size == packages.size) { "包内有同名技能。请修改重复的 SKILL.md 名称后重试。" }
+            for (item in packages) {
+                check(!item.dir.exists() && !hasRow(item.skillId)) { existingPackageMessage(item.skillId) }
+            }
+            ensureWritable(generation)
+            for (item in packages) {
+                check(journal.begin(item.skillId, item.dir)) { "无法登记技能导入。请检查可用空间后重试。" }
+                if (!item.dir.mkdir()) {
+                    journal.commit(item.skillId)
+                    error("无法创建技能目录。请检查存储空间或同名技能。")
+                }
+                staged += item
+            }
+            prepared.extract(packages.map(Imported::dir))
+            currentCoroutineContext().ensureActive()
+            ensureWritable(generation)
+            // Once the Room insert starts, keep the related files until its outcome is known.
+            withContext(NonCancellable) {
+                ensureWritable(generation)
+                persist(packages)
+                committed = true
+                packages.forEach { journal.commit(it.skillId) }
+            }
+            return Outcome(packages)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Logger.w(TAG, "技能包导入失败：${error.javaClass.simpleName}")
+            return Outcome(reason = error.message ?: "技能包导入失败")
+        } finally {
+            if (!committed && ProcessWriteGate.generation == generation && !ProcessWriteGate.restoring) {
+                for (item in staged) {
+                    if (delete(item.skillId) || !item.dir.exists()) journal.commit(item.skillId)
+                }
+            }
+        }
+    }
+
+    private fun ensureWritable(generation: Long) {
+        check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation) { "数据正在恢复。恢复完成后再导入技能。" }
+    }
+
+    private data class Prepared(val manifests: List<String>, val extract: (List<File>) -> Unit)
+
+    private fun prepare(source: File): Prepared {
+        check(source.exists()) { "找不到技能包" }
+        if (source.isDirectory) {
+            val direct = File(source, SKILL_FILE)
+            val directory = if (direct.isFile) source else source.listFiles()?.singleOrNull { it.isDirectory }
+            val manifest = directory?.let { File(it, SKILL_FILE) }?.takeIf(File::isFile) ?: error(zip.missingManifestReason)
+            val text = manifest.readText()
+            return Prepared(listOf(text)) { targets ->
+                check(manifest.parentFile?.copyRecursively(targets.single(), overwrite = false) == true) { "无法复制技能包文件" }
+                check(File(targets.single(), SKILL_FILE).readText() == text) { "技能清单在导入时发生变化" }
+            }
+        }
+        val scanned = zip.inspect(source).getOrThrow()
+        return Prepared(scanned.skills.map(SkillPackageZip.Part::manifestText)) { targets -> zip.extractTo(scanned, targets) }
     }
 
     /** 读出技能正文（去掉 frontmatter）。文件缺失返回 null，由调用方给可读提示。 */
@@ -82,101 +175,17 @@ class SkillPackageStore(context: Context) {
 
     /** 删除技能包目录（卸载/更新时调用）。 */
     fun delete(skillId: String): Boolean {
-        val dir = dirFor(skillId)
-        if (!dir.isDirectory) return false
-        val removed = dir.deleteRecursively()
-        if (!removed) Logger.w(TAG, "技能包目录未能完全删除：${dir.absolutePath}")
-        return removed
-    }
-
-    private fun importDirectory(source: File): Outcome {
-        val manifest = manifestIn(source) ?: return Outcome.fail(zip.missingManifestReason)
-        val (definition, parseError) = parseManifest(manifest.readText())
-        if (definition == null) return Outcome.fail(parseError ?: "SKILL.md 无效")
-        val (plan, conflict) = planFor(definition)
-        if (plan == null) return Outcome.fail(conflict ?: "无法准备目标目录")
-        // 打标记再复制：复制到一半进程被杀时，下次导入能把残目录清掉
-        journal.begin(plan.skillId, plan.target)
-        return runCatching { source.copyRecursively(plan.target, overwrite = false) }.fold(
-            onSuccess = {
-                journal.commit(plan.skillId)
-                Outcome.ok(plan.imported(definition))
-            },
-            onFailure = { failAfterFailedCopy(plan.target, it) },
-        )
-    }
-
-    private fun importZip(source: File): Outcome = zip.inspect(source).fold(
-        onSuccess = { scanned ->
-            val (definition, parseError) = parseManifest(scanned.manifestText)
-            if (definition == null) {
-                Outcome.fail(parseError ?: "SKILL.md 无效")
-            } else {
-                val (plan, conflict) = planFor(definition)
-                if (plan == null) {
-                    Outcome.fail(conflict ?: "无法准备目标目录")
-                } else {
-                    journal.begin(plan.skillId, plan.target)
-                    runCatching { zip.extractTo(scanned, plan.target) }.fold(
-                        onSuccess = {
-                            journal.commit(plan.skillId)
-                            Outcome.ok(plan.imported(definition))
-                        },
-                        onFailure = { failAfterFailedCopy(plan.target, it) },
-                    )
-                }
+        if (!SafePaths.isSafeRelative(skillId) || '/' in skillId || '\\' in skillId) return false
+        return runCatching {
+            val dir = SafePaths.safeResolve(root, skillId)?.canonicalFile ?: return false
+            if (dir.parentFile != root.canonicalFile || dir.name != skillId || !dir.isDirectory) return false
+            dir.deleteRecursively().also { removed ->
+                if (!removed) Logger.w(TAG, "未能完全移除技能目录")
             }
-        },
-        onFailure = { Outcome.fail("ZIP 校验失败：${it.message ?: it.javaClass.simpleName}") },
-    )
-
-    /**
-     * 规划落盘位置。已有同名包时返回可读拒绝原因，**不覆盖** ——
-     * 覆盖会把"更新"和"重装"两种意图混成一个动作，用户连反悔的余地都没有。
-     *
-     * 刻意返回二元组而不是 `require` 抛异常：这两个调用点都在 `runCatching` 之外，
-     * 抛出去就只是崩溃日志里一条 IllegalArgumentException，界面上看不到原因。
-     */
-    private fun planFor(definition: SkillPackage.Parsed): Pair<Plan?, String?> {
-        val skillId = deriveSkillId(definition.name)
-        val target = dirFor(skillId)
-        return if (target.exists()) {
-            null to existingPackageMessage(skillId)
-        } else {
-            Plan(skillId, target) to null
-        }
-    }
-
-    private data class Plan(val skillId: String, val target: File) {
-        fun imported(definition: SkillPackage.Parsed) = SkillPackageStore.Imported(skillId, definition, target)
-    }
-
-    /** 清单允许在根目录，也允许在**唯一的**单层子目录里（很多人是直接把文件夹压进去的）。 */
-    private fun manifestIn(dir: File): File? {
-        val direct = File(dir, SKILL_FILE)
-        if (direct.isFile) return direct
-        val onlyChild = dir.listFiles()?.singleOrNull { it.isDirectory } ?: return null
-        return File(onlyChild, SKILL_FILE).takeIf { it.isFile }
-    }
-
-    /** 解析 SKILL.md：返回 (定义, null) 或 (null, 可读原因)。 */
-    private fun parseManifest(text: String): Pair<SkillPackage.Parsed?, String?> {
-        val result = SkillPackage.parse(text)
-        val parsed = result.getOrNull()
-        return if (parsed != null) {
-            parsed to null
-        } else {
-            null to ("SKILL.md 无效：" + ((result as? io.zer0.common.Result.Error)?.message ?: "解析失败"))
-        }
+        }.onFailure { error -> Logger.w(TAG, "无法移除技能目录", error) }.getOrDefault(false)
     }
 
     private fun existingPackageMessage(skillId: String): String = "技能包已存在（id=$skillId）。先删除旧版本，或改 $SKILL_FILE 里的 name"
-
-    private fun failAfterFailedCopy(target: File, error: Throwable): Outcome {
-        target.deleteRecursively()
-        val message = error.message ?: error.javaClass.simpleName
-        return if (message.contains("技能包已存在")) Outcome.fail(message) else Outcome.fail("落盘失败：$message")
-    }
 
     /**
      * id **只由显示名派生**，不看来源文件夹叫什么。
@@ -191,10 +200,12 @@ class SkillPackageStore(context: Context) {
         return if (SafePaths.isSafeRelative(candidate)) candidate else "skill-" + digest(displayName)
     }
 
+    private val DASH_RUN = Regex("-+")
+
     private fun slugify(text: String): String = text.lowercase()
         .map { if (it.isLetterOrDigit() && it.code < 128) it else '-' }
         .joinToString("")
-        .let { Regex("-+").replace(it, "-") }
+        .let { DASH_RUN.replace(it, "-") }
         .trim('-')
 
     private fun digest(text: String): String = MessageDigest.getInstance("SHA-1")
@@ -203,14 +214,7 @@ class SkillPackageStore(context: Context) {
         .take(8)
 
     /** 导入结果。 */
-    data class Outcome(val imported: Imported?, val reason: String?) {
-        val success get() = imported != null
-
-        companion object {
-            fun ok(value: Imported) = Outcome(value, null)
-            fun fail(reason: String) = Outcome(null, reason)
-        }
-    }
+    internal data class Outcome(val packages: List<Imported> = emptyList(), val reason: String? = null)
 
     /** 一个已落盘的包。 */
     data class Imported(val skillId: String, val definition: SkillPackage.Parsed, val dir: File)
@@ -223,6 +227,7 @@ class SkillPackageStore(context: Context) {
         private const val RELATIVE_ROOT = "workspace/skills"
         private const val SKILL_FILE = SKILL_FILE_NAME
         private const val MAX_ID_BASE_CHARS = 40
+        private val importLock = Mutex()
     }
 }
 
@@ -242,51 +247,104 @@ class SkillPackageStore(context: Context) {
  */
 internal class SkillPackageZip {
 
-    /** 第一趟的结果：清单文本 + 要落盘的条目名与顶层前缀。 */
-    class Scanned(val manifestText: String, val source: File, val prefix: String, val entryNames: List<String>)
+    /** 每个技能只取得声明目录下的资源。 */
+    data class Part(val manifestText: String, val prefix: String, val entryNames: List<String>)
+    data class Scanned(val source: File, val skills: List<Part>)
 
     val missingManifestReason: String get() = "$SKILL_FILE 不在包根目录（也不在唯一的单层子目录里）"
 
     /** 扫描并校验：条目名合法性、条目数、清单存在与可解析。 */
     fun inspect(source: File): Result<Scanned> = runCatching {
-        ZipInputStream(FileInputStream(source)).use { zip ->
-            val names = mutableListOf<String>()
-            var manifest: String? = null
-            var unsafe: String? = null
-            generateSequence { zip.nextEntry }.filterNot { it.isDirectory }.take(MAX_ZIP_ENTRIES + 1).forEach { entry ->
-                val name = entry.name.replace('\\', '/')
-                if (!SafePaths.isSafeRelative(name) && unsafe == null) unsafe = name
-                names += name
-                if (name.endsWith(SKILL_FILE) && manifest == null) {
-                    manifest = readZipEntryWithLimit(zip, MAX_MANIFEST_BYTES, name).toString(Charsets.UTF_8)
+        ZipFile(source).use { zip ->
+            val entries = zip.entries().asSequence().take(MAX_ZIP_ENTRIES + 1).toList()
+            require(entries.size <= MAX_ZIP_ENTRIES) { "条目数超过 $MAX_ZIP_ENTRIES 上限" }
+            val entriesByName = entries.filterNot { it.isDirectory }.associateBy { it.name.replace('\\', '/') }
+            require(entriesByName.size == entries.count { !it.isDirectory }) { "技能包包含重复文件" }
+            val names = entriesByName.keys.toList()
+            require(names.all(SafePaths::isSafeRelative)) { "技能包包含不安全的路径（疑似目录穿越）" }
+            fun readText(name: String): String = zip.getInputStream(checkNotNull(entriesByName[name])).use { input ->
+                readZipEntryWithLimit(input, MAX_MANIFEST_BYTES, name).toString(Charsets.UTF_8)
+            }
+            val rootPrefix = commonTopLevelDir(names)
+            val manifestPath = rootPrefix + CAPABILITY_MANIFEST
+            val hasRootSkill = rootPrefix + SKILL_FILE in entriesByName
+            val capability = if (manifestPath in entriesByName) {
+                val manifest = runCatching { AppJson.parseToJsonElement(readText(manifestPath)) as? JsonObject }
+                if (!hasRootSkill) manifest.getOrThrow() else manifest.getOrNull()
+            } else {
+                null
+            }
+            val prefixes = if (capability != null && capability.declaresCapabilityPackage()) {
+                capabilityPackPrefixes(capability, names.map { it.removePrefix(rootPrefix) }).map { rootPrefix + it }
+            } else {
+                require(hasRootSkill) { missingManifestReason }
+                listOf(rootPrefix)
+            }
+            Scanned(source, prefixes.map { prefix ->
+                Part(readText(prefix + SKILL_FILE), prefix, names.filter { it.startsWith(prefix) })
+            })
+        }
+    }
+
+    /** 第二趟只读取检查过的文件，避免解压未选中的内容。 */
+    fun extractTo(scanned: Scanned, targets: List<File>) {
+        ZipFile(scanned.source).use { zip ->
+            val entries = zip.entries().asSequence().take(MAX_ZIP_ENTRIES + 1).toList()
+            require(entries.size <= MAX_ZIP_ENTRIES) { "技能包内容已变更" }
+            val files = entries.filterNot { it.isDirectory }
+            val entriesByName = files.associateBy { it.name.replace('\\', '/') }
+            require(entriesByName.size == files.size) { "技能包包含重复文件" }
+            var remaining = MAX_PACKAGE_BYTES
+            for ((part, target) in scanned.skills.zip(targets)) {
+                for (name in part.entryNames) {
+                    val entry = checkNotNull(entriesByName[name]) { "技能包内容已变更" }
+                    val relative = name.removePrefix(part.prefix)
+                    val out = SafePaths.safeResolve(target, relative) ?: error("落盘路径被拒绝：$name")
+                    out.parentFile?.mkdirs()
+                    check(out.createNewFile()) { "技能包内有冲突的文件路径" }
+                    val entryLimit = if (relative == SKILL_FILE) MAX_MANIFEST_BYTES else MAX_ENTRY_BYTES
+                    remaining -= zip.getInputStream(entry).use { input ->
+                        out.outputStream().use { output ->
+                            copyZipEntryWithLimit(input, output, minOf(entryLimit, remaining), name)
+                        }
+                    }
                 }
-            }
-            require(names.size <= MAX_ZIP_ENTRIES) { "条目数超过 $MAX_ZIP_ENTRIES 上限" }
-            require(unsafe == null) { "包内路径非法（疑似目录穿越）：$unsafe" }
-            val prefix = commonTopLevelDir(names)
-            require(manifest != null && names.contains(prefix + SKILL_FILE)) { missingManifestReason }
-            Scanned(requireNotNull(manifest), source, prefix, names)
-        }
-    }
-
-    /** 第二趟：把 [Scanned.prefix] 下的条目流式写到 [target]。 */
-    fun extractTo(scanned: Scanned, target: File) {
-        target.mkdirs()
-        ZipInputStream(FileInputStream(scanned.source)).use { zip ->
-            generateSequence { zip.nextEntry }.filterNot { it.isDirectory }.forEach { entry ->
-                writeEntry(zip, entry, scanned.prefix, target)
+                check(File(target, SKILL_FILE).readText() == part.manifestText) { "技能清单在导入时发生变化" }
             }
         }
     }
 
-    private fun writeEntry(zip: ZipInputStream, entry: ZipEntry, prefix: String, target: File) {
-        val name = entry.name.replace('\\', '/')
-        if (!name.startsWith(prefix)) return
-        val relative = name.removePrefix(prefix)
-        if (relative.isBlank()) return
-        val out = SafePaths.safeResolve(target, relative) ?: error("落盘路径被拒绝：$name")
-        out.parentFile?.mkdirs()
-        out.outputStream().use { write -> copyZipEntryWithLimit(zip, write, MAX_ENTRY_BYTES, name) }
+    private fun capabilityPackPrefixes(manifest: JsonObject, names: List<String>): List<String> {
+        require((manifest["schema"] as? JsonPrimitive)?.intOrNull == 1) { "技能包清单版本不受支持" }
+        for (field in listOf("permissions", "tools", "pages", "settings")) {
+            val declaration = manifest[field]
+            require(declaration == null || (declaration is JsonArray && declaration.isEmpty())) {
+                "此入口只导入纯技能，请先移除需要额外权限的功能"
+            }
+        }
+        require(manifest["promptTransform"] == null || manifest["promptTransform"] == JsonNull) {
+            "此入口只导入纯技能，不支持提示词脚本"
+        }
+        val skills = manifest["skills"] as? JsonArray ?: error("技能包未声明技能")
+        require(skills.size in 1..MAX_SKILLS) { "技能包需要包含 1 到 $MAX_SKILLS 个技能" }
+        val prefixes = skills.map { item ->
+            val skill = item as? JsonObject ?: error("技能包清单中有无效的技能")
+            val name = (skill["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val path = (skill["path"] as? JsonPrimitive)?.contentOrNull
+            val prefix = "skills/$name/"
+            require(SKILL_NAME.matches(name) && path == prefix.removeSuffix("/") && prefix + SKILL_FILE in names) {
+                "技能包清单中的目录或 SKILL.md 无效"
+            }
+            prefix
+        }
+        require(prefixes.distinct().size == prefixes.size) { "技能包清单重复声明了同一个目录" }
+        require(names.all { file ->
+            if (file == CAPABILITY_MANIFEST || file.lowercase() in PACKAGE_DOCS) return@all true
+            val prefix = prefixes.firstOrNull(file::startsWith) ?: return@all false
+            file.removePrefix(prefix).split('/').none { it.equals("scripts", ignoreCase = true) } &&
+                file.substringAfterLast('.', "").lowercase() in TEXT_EXTENSIONS
+        }) { "此入口只导入技能说明和文本资料" }
+        return prefixes
     }
 
     /**
@@ -306,8 +364,23 @@ internal class SkillPackageZip {
 
     private companion object {
         const val SKILL_FILE = "SKILL.md"
+        const val CAPABILITY_MANIFEST = "manifest.json"
         const val MAX_ZIP_ENTRIES = 2_000
+        const val MAX_SKILLS = 32
         const val MAX_ENTRY_BYTES = 8L * 1024 * 1024
+        const val MAX_PACKAGE_BYTES = 128L * 1024 * 1024
         const val MAX_MANIFEST_BYTES = 64L * 1024
+        val SKILL_NAME = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
+        val TEXT_EXTENSIONS = setOf("md", "txt", "json", "yaml", "yml", "csv")
+        val PACKAGE_DOCS = setOf("readme", "readme.md", "license", "license.md", "license.txt", "changelog.md")
     }
+}
+
+private val capabilityDeclarations = setOf("skills", "permissions", "tools", "pages", "settings", "promptTransform")
+
+internal fun JsonObject.declaresCapabilityPackage(): Boolean {
+    val kind = this["kind"]
+    if (kind != null) return (kind as? JsonPrimitive)?.contentOrNull == "capability"
+    // A root skill may carry unrelated metadata. Only infer the default kind from a package declaration.
+    return "schema" in this && capabilityDeclarations.any(::containsKey)
 }

@@ -363,6 +363,14 @@ object ToolExposurePolicy {
             ),
             ToolFamily(
                 keywords = setOf(
+                    "打开诊断", "运行诊断", "打开模型设置", "打开助手设置", "打开定时任务", "打开任务详情",
+                    "打开产物", "查看产物", "open diagnostics", "model settings", "agent settings",
+                    "open scheduled tasks", "open task", "open artifact", "view artifact",
+                ),
+                toolNames = setOf(NativeChatDestination.TOOL_NAME),
+            ),
+            ToolFamily(
+                keywords = setOf(
                     "对比", "比较", "清单", "勾选", "compare", "comparison", "checklist", "check list",
                     "比較", "チェックリスト", "비교", "체크리스트", "comparar", "comparación", "lista de verificación",
                     "comparação", "lista de tarefas", "сравн", "чек-лист",
@@ -460,6 +468,7 @@ object ToolExposurePolicy {
                     "workspace_list",
                     "workspace_read",
                     "workspace_write",
+                    WorkspaceDocumentTool.NAME,
                     "workspace_edit",
                     "workspace_delete",
                     "workspace_mkdir",
@@ -468,6 +477,10 @@ object ToolExposurePolicy {
                     "workspace_grep",
                     "workspace_mounts",
                 ),
+            ),
+            ToolFamily(
+                keywords = setOf("生成文档", "图表", "条形图", "pdf", "docx", "xlsx", "spreadsheet", "chart"),
+                toolNames = setOf(WorkspaceDocumentTool.NAME),
             ),
             ToolFamily(
                 keywords = setOf("浏览器", "网页", "打开网站", "网址", "browser", "webpage"),

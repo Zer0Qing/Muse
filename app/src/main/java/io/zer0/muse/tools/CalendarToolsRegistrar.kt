@@ -1,434 +1,430 @@
 package io.zer0.muse.tools
 
+import android.Manifest
+import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
+import android.provider.CalendarContract.Calendars
+import android.provider.CalendarContract.Events
+import android.provider.CalendarContract.Instances
+import androidx.annotation.StringRes
 import io.zer0.common.Logger
+import io.zer0.common.Result
 import io.zer0.common.resultOf
 import io.zer0.muse.R
-import io.zer0.muse.ui.theme.MuseDateFormats
-import java.text.SimpleDateFormat
-import java.util.Date
+import io.zer0.muse.tools.CalendarSemantics.EventTime
+import io.zer0.muse.tools.CalendarSemantics.EventWindow
+import io.zer0.muse.tools.CalendarSemantics.MutationRejection
+import io.zer0.muse.tools.CalendarSemantics.RecurrenceScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.util.Locale
-import java.util.TimeZone
 
-/**
- * P1-3b 拆域：日历工具注册器。
- *
- * 从 ToolRegistry.kt 抽出的 calendar_today / add_calendar_event，
- * 自带日期格式 ThreadLocal，不依赖 ToolRegistry 内部状态。
- */
 class CalendarToolsRegistrar(
     private val context: Context,
     private val toolRegistry: ToolRegistry,
 ) {
+    private val calendarWrites = Mutex()
+
     init {
         registerAll()
     }
 
     fun registerAll() {
-        toolRegistry.register(
+        toolRegistry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "calendar_today",
-                description = "获取今日日历事件列表。需要 READ_CALENDAR 权限。",
+                description = "读取可见日历中的事件及重复实例。后续按 occurrence_time 指定单次实例时使用回传的精确时间。",
                 parameters = mapOf(
-                    "date" to "指定日期 YYYY-MM-DD,默认今天",
-                    "days" to "查询未来几天,默认 0=只今天",
+                    "date" to "起始日期 YYYY-MM-DD，默认今天",
+                    "days" to "从起始日再查几天（0–365），默认 0",
                 ),
-                required = emptySet(),
                 parameterTypes = mapOf("days" to "integer"),
-                category = "built-in",
                 riskLevel = ToolRiskLevel.NORMAL,
             ),
-        ) { args ->
-            val cr = context.contentResolver
-            val cal = java.util.Calendar.getInstance()
-            val dateStr = args["date"]?.takeIf { it.isNotBlank() }
-            if (dateStr != null) {
-                val parts = dateStr.split("-")
-                if (parts.size != 3) return@register context.getString(R.string.tool_date_format_error, dateStr)
-                val y = parts[0].toIntOrNull() ?: return@register context.getString(R.string.tool_date_year_invalid, parts[0])
-                val m = parts[1].toIntOrNull() ?: return@register context.getString(R.string.tool_date_month_invalid, parts[1])
-                val d = parts[2].toIntOrNull() ?: return@register context.getString(R.string.tool_date_day_invalid, parts[2])
-                try {
-                    java.time.LocalDate.of(y, m, d)
-                } catch (e: java.time.DateTimeException) {
-                    return@register context.getString(R.string.tool_date_illegal, e.message ?: "", dateStr)
-                }
-                cal.set(y, m - 1, d)
-            }
-            cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
-            cal.set(java.util.Calendar.MINUTE, 0)
-            cal.set(java.util.Calendar.SECOND, 0)
-            cal.set(java.util.Calendar.MILLISECOND, 0)
-            val startDay = cal.timeInMillis
-            val days = args["days"]?.toIntOrNull() ?: 0
-            if (days < 0) return@register context.getString(R.string.tool_days_negative)
-            cal.add(java.util.Calendar.DAY_OF_MONTH, days + 1)
-            val endDay = cal.timeInMillis
-            val dateLabel = FMT_DATE.get()?.format(Date(startDay)) ?: startDay.toString()
-            val sb = StringBuilder(
-                context.getString(
-                    R.string.tool_calendar_header,
-                    dateLabel,
-                    if (days > 0) context.getString(R.string.tool_calendar_days_suffix, days + 1) else "",
-                ),
-            )
-            var count = 0
-            // 查 Instances 而不是 Events：重复日程在 Events 里只有一行，
-            // 查它会漏掉今天之后的每一次（"每天的站会今天不见了"）。
-            val uri = CalendarSemantics.instancesUri(startDay, endDay)
-            try {
-                cr.query(
-                    uri,
-                    CalendarSemantics.INSTANCE_PROJECTION,
-                    null,
-                    null,
-                    "${android.provider.CalendarContract.Instances.BEGIN} ASC",
-                )?.use { cursor ->
-                    val titleIdx = cursor.getColumnIndexOrThrow(android.provider.CalendarContract.Instances.TITLE)
-                    val beginIdx = cursor.getColumnIndexOrThrow(android.provider.CalendarContract.Instances.BEGIN)
-                    val endIdx = cursor.getColumnIndexOrThrow(android.provider.CalendarContract.Instances.END)
-                    val locIdx = cursor.getColumnIndexOrThrow(android.provider.CalendarContract.Instances.EVENT_LOCATION)
-                    val idIdx = cursor.getColumnIndexOrThrow(android.provider.CalendarContract.Instances.EVENT_ID)
-                    val fmt = FMT_DATETIME_MIN.get() ?: SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
-                    while (cursor.moveToNext()) {
-                        val title = cursor.getString(titleIdx) ?: context.getString(R.string.tool_no_title)
-                        val startMs = cursor.getLong(beginIdx)
-                        val endMs = if (cursor.isNull(endIdx)) null else cursor.getLong(endIdx)
-                        val loc = cursor.getString(locIdx)
-                        val eventId = cursor.getLong(idIdx)
-                        val timeRange = if (endMs != null && endMs > startMs) {
-                            "${fmt.format(Date(startMs))} ~ ${fmt.format(Date(endMs))}"
-                        } else {
-                            fmt.format(Date(startMs))
-                        }
-                        // 带上 event_id：后续更新/删除要靠它，模型看不到就没法做对象级操作
-                        sb.appendLine("  - $timeRange $title${if (loc.isNullOrBlank()) "" else " @$loc"} (id=$eventId)")
-                        count++
-                    }
-                }
-            } catch (e: SecurityException) {
-                return@register context.getString(R.string.tool_calendar_no_permission)
-            }
-            if (count == 0) context.getString(R.string.tool_no_calendar_events) else sb.toString().trimEnd()
-        }
-
-        toolRegistry.register(
+            ::readEvents,
+        )
+        toolRegistry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "add_calendar_event",
-                description = "向系统日历添加一个新事件。需要 WRITE_CALENDAR 权限。",
-                parameters = mapOf(
-                    "title" to "事件标题",
-                    "start_time" to "开始时间 ISO 8601 或 yyyy-MM-dd HH:mm,如 2026-07-10 09:00",
-                    "end_time" to "结束时间,默认开始时间+1小时",
-                    "description" to "事件描述",
-                    "location" to "地点",
-                    "all_day" to "true/false,默认 false;全天事件按 UTC 午夜写入",
-                    "calendar_id" to "写入哪个日历;有多个可写日历时必须指定(不指定会列出候选)",
-                ),
+                description = "向可写的系统日历添加单条日程。",
+                parameters = eventFields + ("calendar_id" to "目标日历 ID，有多个可写日历时需要指定"),
                 required = setOf("title", "start_time"),
-                category = "built-in",
                 riskLevel = ToolRiskLevel.HIGH,
             ),
-        ) { args ->
-            val cr = context.contentResolver
-            val title = args["title"]?.takeIf { it.isNotBlank() }
-                ?: return@register context.getString(R.string.tool_missing_param_title_event)
-            val startTimeStr = args["start_time"] ?: return@register context.getString(R.string.tool_missing_param_start_time)
-            val startMs = parseDateTime(startTimeStr)
-                ?: return@register context.getString(R.string.tool_start_time_format_error)
-            val allDay = args["all_day"].equals("true", ignoreCase = true)
-            val requestedEnd = parseDateTime(args["end_time"] ?: "")
-            // 全天事件必须落 UTC 午夜（DTEND 不含当日）；用本地毫秒会让西半球整体前移一天。
-            val requestedStart = startMs
-            val (eventStartMs, eventEndMs) = if (allDay) {
-                CalendarSemantics.normalizeAllDay(requestedStart, requestedEnd ?: (requestedStart + DAY_MS))
-            } else {
-                requestedStart to (requestedEnd ?: (requestedStart + HOUR_MS))
-            }
-            val requestedCalendarId = args["calendar_id"]?.trim()?.toLongOrNull()
-            val calendarId = when (
-                val choice = CalendarSemantics.chooseCalendar(listWritableCalendars(cr), requestedCalendarId)
-            ) {
-                is CalendarSemantics.CalendarChoice.Chosen -> choice.id
-                is CalendarSemantics.CalendarChoice.Ambiguous -> return@register context.getString(
-                    R.string.tool_calendar_choose_required,
-                    choice.candidates.joinToString("、") { "${it.second}(id=${it.first})" },
-                )
-                is CalendarSemantics.CalendarChoice.UnknownId ->
-                    return@register context.getString(R.string.tool_calendar_unknown_id, choice.id.toString())
-                CalendarSemantics.CalendarChoice.None ->
-                    return@register context.getString(R.string.tool_no_calendar_account)
-            }
-            val values = android.content.ContentValues().apply {
-                put(android.provider.CalendarContract.Events.TITLE, title)
-                put(android.provider.CalendarContract.Events.DTSTART, eventStartMs)
-                put(android.provider.CalendarContract.Events.DTEND, eventEndMs)
-                put(android.provider.CalendarContract.Events.ALL_DAY, if (allDay) 1 else 0)
-                args["description"]?.takeIf { it.isNotBlank() }?.let {
-                    put(android.provider.CalendarContract.Events.DESCRIPTION, it)
-                }
-                args["location"]?.takeIf { it.isNotBlank() }?.let {
-                    put(android.provider.CalendarContract.Events.EVENT_LOCATION, it)
-                }
-                put(android.provider.CalendarContract.Events.CALENDAR_ID, calendarId)
-                put(android.provider.CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
-            }
-            resultOf {
-                val uri = cr.insert(android.provider.CalendarContract.Events.CONTENT_URI, values)
-                if (uri != null) {
-                    // 把 event_id 交回去：没有它，下一步"改时间/删掉"就只能靠标题猜
-                    context.getString(
-                        R.string.tool_calendar_added_with_id,
-                        title,
-                        uri.lastPathSegment ?: "?",
-                    )
-                } else {
-                    context.getString(R.string.tool_calendar_add_failed_perm)
-                }
-            }.onError { msg, _ -> Logger.w("CalendarTools", "添加日历事件失败: $msg") }
-                .getOrNull() ?: context.getString(R.string.tool_calendar_add_failed)
-        }
-
-        toolRegistry.register(
+            ::addEvent,
+        )
+        toolRegistry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "update_calendar_event",
-                description = "按 event_id 修改一个日历事件。需要 WRITE_CALENDAR 权限。",
-                parameters = mapOf(
-                    "event_id" to "事件 id(calendar_today 输出里的 id=...)",
-                    "title" to "新标题",
-                    "start_time" to "新开始时间 ISO 8601 或 yyyy-MM-dd HH:mm",
-                    "end_time" to "新结束时间",
-                    "description" to "新描述",
-                    "location" to "新地点",
-                    "all_day" to "true/false;为 true 时按 UTC 午夜写入",
-                    "scope" to "all(默认,整个系列) / this(仅单次;当前不支持修改)",
-                    "occurrence_time" to "scope=this 时该次的开始时间",
-                ),
+                description = "修改指定日程。重复系列需要明确 scope=all。只改开始时保留现有时长。",
+                parameters = eventFields + mutationFields,
                 required = setOf("event_id"),
-                category = "built-in",
                 riskLevel = ToolRiskLevel.HIGH,
             ),
-        ) { args ->
-            val cr = context.contentResolver
-            val eventIdRaw = args["event_id"]
-            val eventId = eventIdRaw?.trim()?.toLongOrNull()
-            val scope = CalendarSemantics.RecurrenceScope.parse(args["scope"])
-                ?: return@register context.getString(R.string.tool_calendar_invalid_scope, args["scope"].orEmpty())
-            val occurrenceTime = parseDateTime(args["occurrence_time"] ?: "")
-            val allDay = args["all_day"]?.takeIf { it.isNotBlank() }?.equals("true", ignoreCase = true)
-            val startMs = parseDateTime(args["start_time"] ?: "")
-            val endMs = parseDateTime(args["end_time"] ?: "")
-            val values = android.content.ContentValues()
-            var hasField = false
-            args["title"]?.takeIf { it.isNotBlank() }?.let {
-                values.put(android.provider.CalendarContract.Events.TITLE, it)
-                hasField = true
-            }
-            if (startMs != null) {
-                values.put(android.provider.CalendarContract.Events.DTSTART, startMs)
-                hasField = true
-            }
-            if (endMs != null) {
-                values.put(android.provider.CalendarContract.Events.DTEND, endMs)
-                hasField = true
-            }
-            args["description"]?.let {
-                values.put(android.provider.CalendarContract.Events.DESCRIPTION, it)
-                hasField = true
-            }
-            args["location"]?.let {
-                values.put(android.provider.CalendarContract.Events.EVENT_LOCATION, it)
-                hasField = true
-            }
-            allDay?.let {
-                values.put(android.provider.CalendarContract.Events.ALL_DAY, if (it) 1 else 0)
-                hasField = true
-            }
-            CalendarSemantics.checkUpdate(eventId, scope, hasField, occurrenceTime)?.let { rejection ->
-                return@register when (rejection) {
-                    CalendarSemantics.MutationRejection.INVALID_ID ->
-                        context.getString(R.string.tool_calendar_invalid_event_id, eventIdRaw.orEmpty())
-                    CalendarSemantics.MutationRejection.NOTHING_TO_UPDATE ->
-                        context.getString(R.string.tool_calendar_nothing_to_update)
-                    CalendarSemantics.MutationRejection.THIS_SCOPE_NEEDS_OCCURRENCE_TIME ->
-                        context.getString(R.string.tool_calendar_this_needs_occurrence)
-                    CalendarSemantics.MutationRejection.THIS_SCOPE_UPDATE_UNSUPPORTED ->
-                        context.getString(R.string.tool_calendar_this_update_unsupported)
-                }
-            }
-            // 改成全天时同样要落 UTC 午夜，否则和新增路径不一致（西半球会前移一天）
-            if (allDay == true && startMs != null) {
-                val (utcStart, utcEnd) = CalendarSemantics.normalizeAllDay(
-                    startMs,
-                    endMs ?: (startMs + DAY_MS),
-                )
-                values.put(android.provider.CalendarContract.Events.DTSTART, utcStart)
-                values.put(android.provider.CalendarContract.Events.DTEND, utcEnd)
-            }
-            val id = eventId ?: 0L
-            resultOf {
-                val rows = cr.update(
-                    android.provider.CalendarContract.Events.CONTENT_URI,
-                    values,
-                    "${android.provider.CalendarContract.Events._ID} = ?",
-                    arrayOf(id.toString()),
-                )
-                if (rows > 0) {
-                    context.getString(R.string.tool_calendar_updated, id.toString())
-                } else {
-                    context.getString(R.string.tool_calendar_event_not_found, id.toString())
-                }
-            }.onError { msg, _ -> Logger.w("CalendarTools", "更新日历事件失败: $msg") }
-                .getOrNull() ?: context.getString(R.string.tool_calendar_update_failed, "")
-        }
-
-        toolRegistry.register(
+            ::updateEvent,
+        )
+        toolRegistry.registerOutcome(
             ToolRegistry.ToolDef(
                 name = "delete_calendar_event",
-                description = "按 event_id 删除日历事件；重复日程可只取消某一次。需要 WRITE_CALENDAR 权限。",
-                parameters = mapOf(
-                    "event_id" to "事件 id",
-                    "scope" to "all(默认,整个系列) / this(只取消这一次)",
-                    "occurrence_time" to "scope=this 必填:该次的开始时间",
-                ),
+                description = "删除日程。重复系列需要明确 scope=all 或 scope=this。scope=this 只取消指定实例。",
+                parameters = mutationFields,
                 required = setOf("event_id"),
-                category = "built-in",
                 riskLevel = ToolRiskLevel.HIGH,
             ),
-        ) { args ->
-            val cr = context.contentResolver
-            val eventIdRaw = args["event_id"]
-            val eventId = eventIdRaw?.trim()?.toLongOrNull()
-            val scope = CalendarSemantics.RecurrenceScope.parse(args["scope"])
-                ?: return@register context.getString(R.string.tool_calendar_invalid_scope, args["scope"].orEmpty())
-            val occurrenceTime = parseDateTime(args["occurrence_time"] ?: "")
-            CalendarSemantics.checkDelete(eventId, scope, occurrenceTime)?.let { rejection ->
-                return@register when (rejection) {
-                    CalendarSemantics.MutationRejection.INVALID_ID ->
-                        context.getString(R.string.tool_calendar_invalid_event_id, eventIdRaw.orEmpty())
-                    CalendarSemantics.MutationRejection.THIS_SCOPE_NEEDS_OCCURRENCE_TIME ->
-                        context.getString(R.string.tool_calendar_this_needs_occurrence)
-                    else -> context.getString(R.string.tool_calendar_delete_failed, "")
-                }
-            }
-            val id = eventId ?: 0L
-            if (scope == CalendarSemantics.RecurrenceScope.THIS) {
-                // 取消单次 = 写一条"例外行"（STATUS_CANCELED），而不是删整条重复规则
-                return@register cancelSingleOccurrence(cr, id, occurrenceTime ?: 0L)
-            }
-            resultOf {
-                val rows = cr.delete(
-                    android.provider.CalendarContract.Events.CONTENT_URI,
-                    "${android.provider.CalendarContract.Events._ID} = ?",
-                    arrayOf(id.toString()),
-                )
-                if (rows > 0) {
-                    context.getString(R.string.tool_calendar_deleted, id.toString())
-                } else {
-                    context.getString(R.string.tool_calendar_event_not_found, id.toString())
-                }
-            }.onError { msg, _ -> Logger.w("CalendarTools", "删除日历事件失败: $msg") }
-                .getOrNull() ?: context.getString(R.string.tool_calendar_delete_failed, "")
-        }
+            ::deleteEvent,
+        )
     }
 
-    /**
-     * 取消重复日程中的某一次。
-     *
-     * CalendarContract 的做法是写一条**例外行**：`ORIGINAL_ID` 指向原事件、
-     * `ORIGINAL_INSTANCE_TIME` 指向该次开始、`STATUS = STATUS_CANCELED`。
-     * 直接删原事件会把整个系列删掉 —— 那是完全不同的语义。
-     */
-    private fun cancelSingleOccurrence(cr: android.content.ContentResolver, eventId: Long, occurrenceTime: Long): String = resultOf {
-        val original = readEventForException(cr, eventId)
-            ?: return@resultOf context.getString(R.string.tool_calendar_event_not_found, eventId.toString())
-        val values = android.content.ContentValues().apply {
-            put(android.provider.CalendarContract.Events.ORIGINAL_ID, eventId)
-            put(android.provider.CalendarContract.Events.ORIGINAL_INSTANCE_TIME, occurrenceTime)
-            put(android.provider.CalendarContract.Events.STATUS, android.provider.CalendarContract.Events.STATUS_CANCELED)
-            put(android.provider.CalendarContract.Events.CALENDAR_ID, original.first)
-            put(android.provider.CalendarContract.Events.DTSTART, occurrenceTime)
-            put(android.provider.CalendarContract.Events.DTEND, occurrenceTime)
-            put(android.provider.CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
-        }
-        val uri = cr.insert(android.provider.CalendarContract.Events.CONTENT_EXCEPTION_URI, values)
-        if (uri != null) {
-            context.getString(R.string.tool_calendar_canceled_this, eventId.toString())
-        } else {
-            context.getString(R.string.tool_calendar_delete_failed, "")
-        }
-    }.onError { msg, _ -> Logger.w("CalendarTools", "取消单次日程失败: $msg") }
-        .getOrNull() ?: context.getString(R.string.tool_calendar_delete_failed, "")
-
-    /** 读原事件的日历 id 与时间（写例外行需要）。 */
-    private fun readEventForException(cr: android.content.ContentResolver, eventId: Long): Pair<Long, Long>? = resultOf {
-        cr.query(
-            android.provider.CalendarContract.Events.CONTENT_URI,
-            arrayOf(
-                android.provider.CalendarContract.Events.CALENDAR_ID,
-                android.provider.CalendarContract.Events.DTSTART,
+    private suspend fun readEvents(args: Map<String, String>): ToolOutcome = withCalendar(write = false) { cr ->
+        val zone = ZoneId.systemDefault()
+        val day = args["date"]?.let { CalendarSemantics.date(it) ?: return@withCalendar invalid("date") }
+            ?: LocalDate.now(zone)
+        val days = args["days"]?.let { value ->
+            value.trim().toIntOrNull()?.takeIf { it in 0..CalendarSemantics.MAX_DAYS_AHEAD }
+                ?: return@withCalendar invalid("days")
+        } ?: 0
+        val window = CalendarSemantics.ReadWindow(day, days, zone)
+        val formatter = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).withLocale(Locale.getDefault()).withZone(zone)
+        val output = StringBuilder(
+            context.getString(
+                R.string.tool_calendar_header,
+                day.toString(),
+                if (days == 0) "" else context.getString(R.string.tool_calendar_days_suffix, days + 1),
             ),
-            "${android.provider.CalendarContract.Events._ID} = ?",
-            arrayOf(eventId.toString()),
-            null,
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                cursor.getLong(0) to cursor.getLong(1)
-            } else {
-                null
+        )
+        var count = 0
+        val cursor = cr.query(
+            CalendarSemantics.instancesUri(window.queryStart, window.queryEnd),
+            CalendarSemantics.INSTANCE_PROJECTION,
+            "${Calendars.VISIBLE} = 1 AND (${Events.STATUS} IS NULL OR ${Events.STATUS} <> ?)",
+            arrayOf(Events.STATUS_CANCELED.toString()),
+            "${Instances.BEGIN} ASC",
+        ) ?: return@withCalendar failedRead()
+        cursor.use {
+            val title = it.getColumnIndexOrThrow(Instances.TITLE)
+            val start = it.getColumnIndexOrThrow(Instances.BEGIN)
+            val end = it.getColumnIndexOrThrow(Instances.END)
+            val location = it.getColumnIndexOrThrow(Instances.EVENT_LOCATION)
+            val id = it.getColumnIndexOrThrow(Instances.EVENT_ID)
+            val allDay = it.getColumnIndexOrThrow(Instances.ALL_DAY)
+            while (it.moveToNext()) {
+                val startMs = it.getLong(start)
+                val endMs = if (it.isNull(end)) startMs else it.getLong(end)
+                val allDayEvent = it.getInt(allDay) == 1
+                if (!window.includes(startMs, endMs, allDayEvent)) continue
+                if (count == CalendarSemantics.MAX_INSTANCES) {
+                    output.appendLine(context.getString(R.string.tool_calendar_result_limit, count))
+                    break
+                }
+                val name = it.getString(title) ?: context.getString(R.string.tool_no_title)
+                val place = it.getString(location)?.takeIf(String::isNotBlank)?.let { value -> " @$value" }.orEmpty()
+                val range = instanceLabel(startMs, endMs, allDayEvent, formatter)
+                output.appendLine("  - $range $name$place (id=${it.getLong(id)}, occurrence_time=${Instant.ofEpochMilli(startMs)})")
+                count++
             }
         }
-    }.getOrNull()
-
-    private fun parseDateTime(input: String): Long? {
-        if (input.isBlank()) return null
-        val formats = PARSE_FORMATS_TL.get() ?: return null
-        for (fmt in formats) {
-            val parsed = resultOf { fmt.parse(input) }.getOrNull()
-            parsed?.time?.let { return it }
-        }
-        return null
+        ToolOutcome.ok(if (count == 0) context.getString(R.string.tool_no_calendar_events) else output.toString().trimEnd())
     }
 
-    /** 可写日历（VISIBLE=1 且非只读）；有多个时由调用方要求用户指定。 */
-    private fun listWritableCalendars(cr: android.content.ContentResolver): List<Pair<Long, String>> = resultOf {
-        cr.query(
-            android.provider.CalendarContract.Calendars.CONTENT_URI,
-            arrayOf(
-                android.provider.CalendarContract.Calendars._ID,
-                android.provider.CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
-            ),
-            "${android.provider.CalendarContract.Calendars.VISIBLE} = 1 AND " +
-                "${android.provider.CalendarContract.Calendars.IS_PRIMARY} IS NOT NULL",
-            null,
-            "${android.provider.CalendarContract.Calendars._ID} ASC",
-        )?.use { cursor ->
-            val idIdx = cursor.getColumnIndexOrThrow(android.provider.CalendarContract.Calendars._ID)
-            val nameIdx = cursor.getColumnIndexOrThrow(
-                android.provider.CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+    private fun instanceLabel(start: Long, end: Long, allDay: Boolean, clock: DateTimeFormatter): String {
+        if (allDay) {
+            val first = Instant.ofEpochMilli(start).atOffset(ZoneOffset.UTC).toLocalDate()
+            val last = Instant.ofEpochMilli(if (end > start) end - 1 else start).atOffset(ZoneOffset.UTC).toLocalDate()
+            val days = if (first == last) first.toString() else "$first ~ $last"
+            return context.getString(R.string.tool_calendar_all_day, days)
+        }
+        val begin = clock.format(Instant.ofEpochMilli(start))
+        return if (end > start) "$begin ~ ${clock.format(Instant.ofEpochMilli(end))}" else begin
+    }
+
+    private suspend fun addEvent(args: Map<String, String>): ToolOutcome = withCalendar(write = true) { cr ->
+        val title = args["title"]?.trim()?.takeIf(String::isNotEmpty) ?: return@withCalendar invalid("title")
+        val zone = ZoneId.systemDefault()
+        val allDay = args["all_day"]?.let { parseBoolean(it) ?: return@withCalendar invalid("all_day") } ?: false
+        val start = args["start_time"]?.let { CalendarSemantics.parseTime(it, zone, allDay) }
+            ?: return@withCalendar invalid("start_time")
+        val end = args["end_time"]?.let {
+            CalendarSemantics.parseTime(it, zone, allDay) ?: return@withCalendar invalid("end_time")
+        }
+        val window = CalendarSemantics.createWindow(start, end, allDay) ?: return@withCalendar invalidRange()
+        val requestedCalendar = args["calendar_id"]?.let { positiveId(it) ?: return@withCalendar invalid("calendar_id") }
+        val calendars = listWritableCalendars(cr) ?: return@withCalendar failedRead()
+        val calendarId = when (val choice = CalendarSemantics.chooseCalendar(calendars, requestedCalendar)) {
+            is CalendarSemantics.CalendarChoice.Chosen -> choice.id
+            is CalendarSemantics.CalendarChoice.Ambiguous -> return@withCalendar failure(
+                R.string.tool_calendar_choose_required,
+                "calendar_selection_required",
+                choice.candidates.joinToString(", ") { "${it.second} (id=${it.first})" },
             )
-            buildList {
-                while (cursor.moveToNext()) {
-                    add(cursor.getLong(idIdx) to (cursor.getString(nameIdx) ?: ""))
-                }
+            is CalendarSemantics.CalendarChoice.UnknownId -> return@withCalendar failure(
+                R.string.tool_calendar_unknown_id, "calendar_unavailable", choice.id.toString(),
+            )
+            CalendarSemantics.CalendarChoice.None -> return@withCalendar failure(R.string.tool_no_calendar_account, "calendar_unavailable")
+        }
+        val values = ContentValues().apply {
+            put(Events.CALENDAR_ID, calendarId)
+            put(Events.TITLE, title)
+            args["description"]?.let { put(Events.DESCRIPTION, it) }
+            args["location"]?.let { put(Events.EVENT_LOCATION, it) }
+            putTime(window, zone.id, recurringDuration = null)
+        }
+        val uri = cr.insert(Events.CONTENT_URI, values) ?: return@withCalendar failedWrite()
+        val eventId = positiveId(uri.lastPathSegment)
+            ?: return@withCalendar failure(R.string.tool_calendar_write_unconfirmed, "write_unconfirmed")
+        ToolOutcome.ok(context.getString(R.string.tool_calendar_added_with_id, title, eventId.toString()))
+    }
+
+    private suspend fun updateEvent(args: Map<String, String>): ToolOutcome = withCalendar(write = true) { cr ->
+        val id = positiveId(args["event_id"]) ?: return@withCalendar invalid("event_id")
+        val scope = RecurrenceScope.parse(args["scope"]) ?: return@withCalendar invalid("scope")
+        val deviceZone = ZoneId.systemDefault()
+        val occurrence = args["occurrence_time"]?.let { CalendarSemantics.parseTime(it, deviceZone, allowDateOnly = true) }
+        val rejected = CalendarSemantics.checkUpdate(id, scope, args.keys.any(eventFields::containsKey), occurrence?.epochMillis)
+        if (rejected != null) {
+            return@withCalendar when (rejected) {
+                MutationRejection.INVALID_ID -> invalid("event_id")
+                MutationRejection.NOTHING_TO_UPDATE -> failure(R.string.tool_calendar_nothing_to_update, "missing_changes")
+                MutationRejection.THIS_SCOPE_NEEDS_OCCURRENCE_TIME ->
+                    failure(R.string.tool_calendar_this_needs_occurrence, "invalid_arguments")
+                MutationRejection.THIS_SCOPE_UPDATE_UNSUPPORTED ->
+                    failure(R.string.tool_calendar_this_update_unsupported, "unsupported_scope")
             }
         }
-    }.getOrNull().orEmpty()
+        val event = readEvent(cr, id) ?: return@withCalendar eventNotFound(id)
+        validateWriteTarget(event, args["scope"])?.let { return@withCalendar it }
+
+        val values = ContentValues()
+        args["title"]?.let {
+            val title = it.trim().takeIf(String::isNotEmpty) ?: return@withCalendar invalid("title")
+            values.put(Events.TITLE, title)
+        }
+        args["description"]?.let { values.put(Events.DESCRIPTION, it) }
+        args["location"]?.let { values.put(Events.EVENT_LOCATION, it) }
+        if (args.keys.any { it in timeFields }) {
+            val original = event.window ?: return@withCalendar invalidRange()
+            val allDay = args["all_day"]?.let { parseBoolean(it) ?: return@withCalendar invalid("all_day") } ?: event.allDay
+            val start = args["start_time"]?.let {
+                CalendarSemantics.parseTime(it, deviceZone, allDay) ?: return@withCalendar invalid("start_time")
+            }
+            val end = args["end_time"]?.let {
+                CalendarSemantics.parseTime(it, deviceZone, allDay) ?: return@withCalendar invalid("end_time")
+            }
+            val window = CalendarSemantics.changeWindow(original, start, end, allDay, deviceZone)
+                ?: return@withCalendar invalidRange()
+            val duration = if (event.recurring) window.recurringDuration() ?: return@withCalendar invalidRange() else null
+            val timeZone = event.timeZone?.takeUnless { event.allDay != allDay } ?: deviceZone.id
+            values.putTime(window, timeZone, duration)
+        }
+        if (cr.update(eventUri(id), values, null, null) != 1) return@withCalendar failedWrite()
+        ToolOutcome.ok(context.getString(R.string.tool_calendar_updated, id.toString()))
+    }
+
+    private suspend fun deleteEvent(args: Map<String, String>): ToolOutcome = withCalendar(write = true) { cr ->
+        val id = positiveId(args["event_id"]) ?: return@withCalendar invalid("event_id")
+        val scope = RecurrenceScope.parse(args["scope"]) ?: return@withCalendar invalid("scope")
+        val rawTime = args["occurrence_time"]
+        if (scope == RecurrenceScope.THIS && rawTime.isNullOrBlank()) {
+            return@withCalendar failure(R.string.tool_calendar_this_needs_occurrence, "invalid_arguments")
+        }
+        val event = readEvent(cr, id) ?: return@withCalendar eventNotFound(id)
+        validateWriteTarget(event, args["scope"])?.let { return@withCalendar it }
+        if (scope == RecurrenceScope.THIS) {
+            val time = rawTime?.let { CalendarSemantics.parseTime(it, ZoneId.systemDefault(), event.allDay) }
+                ?: return@withCalendar invalid("occurrence_time")
+            if (event.recurring) return@withCalendar cancelSeriesInstance(cr, id, time)
+            if (time.epochMillis != event.start) return@withCalendar invalidOccurrence()
+        }
+        if (event.isException) {
+            if (!event.canceled) {
+                val values = ContentValues().apply { put(Events.STATUS, Events.STATUS_CANCELED) }
+                if (cr.update(eventUri(id), values, null, null) != 1) return@withCalendar failedWrite()
+            }
+            return@withCalendar ToolOutcome.ok(context.getString(R.string.tool_calendar_canceled_this, id.toString()))
+        }
+        if (cr.delete(eventUri(id), null, null) != 1) return@withCalendar failedWrite()
+        ToolOutcome.ok(context.getString(R.string.tool_calendar_deleted, id.toString()))
+    }
+
+    private fun cancelSeriesInstance(cr: ContentResolver, id: Long, time: EventTime): ToolOutcome {
+        val start = time.epochMillis
+        val args = arrayOf(id.toString(), start.toString(), Events.STATUS_CANCELED.toString())
+        val existing = cr.query(
+            Events.CONTENT_URI,
+            arrayOf(Events._ID),
+            "${Events.ORIGINAL_ID} = ? AND ${Events.ORIGINAL_INSTANCE_TIME} = ? AND ${Events.STATUS} = ? AND ${Events.DELETED} = 0",
+            args,
+            null,
+        ) ?: return failedRead()
+        if (existing.use { it.moveToFirst() }) {
+            return ToolOutcome.ok(context.getString(R.string.tool_calendar_canceled_this, id.toString()))
+        }
+        val instances = cr.query(
+            CalendarSemantics.instancesUri(start, start + 1),
+            arrayOf(Instances.EVENT_ID),
+            "${Instances.EVENT_ID} = ? AND ${Instances.BEGIN} = ?",
+            args.copyOfRange(0, 2),
+            null,
+        ) ?: return failedRead()
+        if (!instances.use { it.moveToFirst() }) return invalidOccurrence()
+        val values = ContentValues().apply {
+            put(Events.ORIGINAL_INSTANCE_TIME, start)
+            put(Events.STATUS, Events.STATUS_CANCELED)
+        }
+        val uri = cr.insert(ContentUris.withAppendedId(Events.CONTENT_EXCEPTION_URI, id), values)
+            ?: return failedWrite()
+        if (positiveId(uri.lastPathSegment) == null) {
+            return failure(R.string.tool_calendar_write_unconfirmed, "write_unconfirmed")
+        }
+        return ToolOutcome.ok(context.getString(R.string.tool_calendar_canceled_this, id.toString()))
+    }
+
+    private fun validateWriteTarget(event: StoredCalendarEvent, rawScope: String?): ToolOutcome? = when {
+        event.access < Calendars.CAL_ACCESS_CONTRIBUTOR -> failure(R.string.tool_calendar_read_only, "calendar_read_only")
+        event.recurring && rawScope.isNullOrBlank() -> failure(R.string.tool_calendar_scope_required, "scope_required")
+        else -> null
+    }
+
+    private data class StoredCalendarEvent(
+        val start: Long,
+        val end: Long?,
+        val allDay: Boolean,
+        val timeZone: String?,
+        val recurring: Boolean,
+        val isException: Boolean,
+        val canceled: Boolean,
+        val access: Int,
+    ) {
+        val window: EventWindow? get() = end?.let { CalendarSemantics.eventWindow(start, it, allDay) }
+    }
+
+    private fun readEvent(cr: ContentResolver, id: Long): StoredCalendarEvent? {
+        val cursor = cr.query(
+            Events.CONTENT_URI,
+            eventProjection,
+            "${Events._ID} = ? AND ${Events.DELETED} = 0",
+            arrayOf(id.toString()),
+            null,
+        ) ?: throw CalendarProviderUnavailable()
+        return cursor.use {
+            if (!it.moveToFirst()) return@use null
+            val start = it.getLong(0)
+            val duration = CalendarSemantics.durationMillis(it.getString(2))
+            val originalId = if (it.isNull(7)) null else it.getLong(7)
+            StoredCalendarEvent(
+                start = start,
+                end = if (!it.isNull(1)) it.getLong(1) else duration?.let { millis -> Math.addExact(start, millis) },
+                allDay = it.getInt(3) == 1,
+                timeZone = it.getString(4),
+                recurring = !it.getString(5).isNullOrBlank() || !it.getString(6).isNullOrBlank(),
+                isException = originalId != null && originalId > 0 || !it.getString(8).isNullOrBlank(),
+                canceled = it.getInt(9) == Events.STATUS_CANCELED,
+                access = it.getInt(10),
+            )
+        }
+    }
+
+    private fun listWritableCalendars(cr: ContentResolver): List<Pair<Long, String>>? = cr.query(
+        Calendars.CONTENT_URI,
+        arrayOf(Calendars._ID, Calendars.CALENDAR_DISPLAY_NAME),
+        "${Calendars.VISIBLE} = 1 AND ${Calendars.CALENDAR_ACCESS_LEVEL} >= ?",
+        arrayOf(Calendars.CAL_ACCESS_CONTRIBUTOR.toString()),
+        "${Calendars._ID} ASC",
+    )?.use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(0)
+                add(id to (cursor.getString(1) ?: id.toString()))
+            }
+        }
+    }
+
+    private fun ContentValues.putTime(window: EventWindow, zone: String, recurringDuration: String?) {
+        put(Events.DTSTART, window.start)
+        put(Events.ALL_DAY, if (window.allDay) 1 else 0)
+        put(Events.EVENT_TIMEZONE, if (window.allDay) "UTC" else zone)
+        if (recurringDuration == null) {
+            put(Events.DTEND, window.end)
+        } else {
+            putNull(Events.DTEND)
+            put(Events.DURATION, recurringDuration)
+        }
+    }
+
+    private suspend fun withCalendar(write: Boolean, block: (ContentResolver) -> ToolOutcome): ToolOutcome = withContext(Dispatchers.IO) {
+        if (write) calendarWrites.withLock { accessCalendar(write, block) } else accessCalendar(write, block)
+    }
+
+    private fun accessCalendar(write: Boolean, block: (ContentResolver) -> ToolOutcome): ToolOutcome {
+        missingPermission(write)?.let { return it }
+        return when (val result = resultOf { block(context.contentResolver) }) {
+            is Result.Success -> result.data
+            is Result.Error -> {
+                val cause = result.throwable
+                Logger.w("CalendarTools", "Calendar provider action failed: ${cause?.javaClass?.simpleName}")
+                missingPermission(write) ?: if (!write || cause is CalendarProviderUnavailable) failedRead() else failedWrite()
+            }
+        }
+    }
+
+    private fun missingPermission(write: Boolean): ToolOutcome? = when {
+        context.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED ->
+            failure(R.string.tool_calendar_no_permission, "calendar_read_permission")
+        write && context.checkSelfPermission(Manifest.permission.WRITE_CALENDAR) != PackageManager.PERMISSION_GRANTED ->
+            failure(R.string.tool_calendar_write_permission_required, "calendar_write_permission")
+        else -> null
+    }
+
+    private fun eventUri(id: Long) = ContentUris.withAppendedId(Events.CONTENT_URI, id)
+
+    private fun eventNotFound(id: Long) = failure(R.string.tool_calendar_event_not_found, "event_not_found", id.toString())
+    private fun invalid(field: String) = failure(R.string.tool_calendar_invalid_value, "invalid_arguments", field)
+    private fun invalidRange() = failure(R.string.tool_calendar_invalid_range, "invalid_time_range")
+    private fun invalidOccurrence() = failure(R.string.tool_calendar_occurrence_not_found, "occurrence_not_found")
+    private fun failedRead() = failure(R.string.tool_calendar_read_failed, "calendar_read_failed")
+    private fun failedWrite() = failure(R.string.tool_calendar_write_failed, "calendar_write_failed")
+
+    private fun failure(@StringRes resource: Int, code: String, vararg values: String): ToolOutcome =
+        ToolOutcome.error(context.getString(resource, *values), mapOf("errorType" to code))
+
+    private class CalendarProviderUnavailable : IllegalStateException()
 
     private companion object {
-        const val HOUR_MS = 60 * 60 * 1000L
-        const val DAY_MS = 24 * HOUR_MS
-
-        val FMT_DATE = ThreadLocal.withInitial { SimpleDateFormat(MuseDateFormats.DATE_ONLY, Locale.getDefault()) }
-        val FMT_DATETIME_MIN = ThreadLocal.withInitial { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
-        val PARSE_FORMATS_PATTERNS = listOf(
-            "yyyy-MM-dd HH:mm:ss",
-            "yyyy-MM-dd HH:mm",
-            "yyyy/MM/dd HH:mm",
-            "yyyy-MM-dd'T'HH:mm:ss",
-        )
-        val PARSE_FORMATS_TL = ThreadLocal.withInitial {
-            PARSE_FORMATS_PATTERNS.map { SimpleDateFormat(it, Locale.getDefault()) }
+        fun positiveId(input: String?): Long? = input?.trim()?.toLongOrNull()?.takeIf { it > 0 }
+        fun parseBoolean(input: String): Boolean? = when (input.trim().lowercase()) {
+            "true" -> true
+            "false" -> false
+            else -> null
         }
+
+        val timeFields = setOf("start_time", "end_time", "all_day")
+        val eventFields = mapOf(
+            "title" to "日程标题",
+            "start_time" to "开始时间，ISO 8601 或 yyyy-MM-dd HH:mm。全天日程也可用 YYYY-MM-DD",
+            "end_time" to "结束时间。新增默认一小时或一天。全天只填日期时，该日期不包含在日程内",
+            "all_day" to "true/false，是否全天",
+            "description" to "备注",
+            "location" to "地点",
+        )
+        val mutationFields = mapOf(
+            "event_id" to "查询结果中返回的事件 ID",
+            "scope" to "all 为整个系列，this 为这一次。修改仅支持 all",
+            "occurrence_time" to "scope=this 时使用查询结果返回的精确开始时间",
+        )
+        val eventProjection = arrayOf(
+            Events.DTSTART, Events.DTEND, Events.DURATION, Events.ALL_DAY, Events.EVENT_TIMEZONE,
+            Events.RRULE, Events.RDATE, Events.ORIGINAL_ID, Events.ORIGINAL_SYNC_ID, Events.STATUS,
+            Calendars.CALENDAR_ACCESS_LEVEL,
+        )
     }
 }

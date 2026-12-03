@@ -29,6 +29,7 @@ interface MessageFtsDao {
         JOIN messages m ON messages_fts.message_id = m.id
         JOIN sessions s ON m.sessionId = s.id
         WHERE content_ngram MATCH :matchQuery
+          AND s.external_a2a_session = 0
         ORDER BY m.createdAt DESC
         LIMIT 50
     """,
@@ -73,6 +74,7 @@ interface MessageFtsDao {
         JOIN messages m ON messages_fts.rowid = m.rowid
         JOIN sessions s ON m.sessionId = s.id
         WHERE messages_fts MATCH :matchQuery
+          AND s.external_a2a_session = 0
         ORDER BY m.createdAt DESC
         LIMIT 50
     """,

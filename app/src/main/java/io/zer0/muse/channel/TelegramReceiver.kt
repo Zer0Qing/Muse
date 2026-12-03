@@ -118,6 +118,7 @@ class TelegramReceiver(
             from = msg.chatId.toString(),
             channelId = config.id,
             eventId = msg.updateId?.toString().orEmpty(),
+            replyRouteId = config.replyRouteId,
             isGroup = isGroup,
             isMentioned = msg.isMentioned,
             senderDisplayName = msg.senderDisplayName,

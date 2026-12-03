@@ -75,6 +75,8 @@ internal val ndjsonTypeToMetaKey: Map<String, String> = mapOf(
     "botAnnotation" to "botAnnotations",
     "botMessageCard" to "botMessageCards",
     "botRoutine" to "botRoutines",
+    // 多步骤自动化的每轮运行记录：清空后按行回填，否则恢复即丢执行历史。
+    "routineWorkflow" to "routineWorkflows",
     "agentWatcher" to "agentWatchers",
     "agentGoal" to "agentGoals",
     "remoteComputeNode" to "remoteComputeNodes",

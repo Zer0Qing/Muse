@@ -5,9 +5,13 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.runtime.MuseRuntime
+import io.zer0.muse.tools.ToolApprovalPolicy
+import io.zer0.muse.tools.ToolConfigStore
 import io.zer0.muse.tools.ToolPermissionResolver
 import io.zer0.muse.tools.ToolRegistry
+import io.zer0.muse.tools.ToolSchemaRules
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +69,7 @@ class McpRegistry(
     private val settings: io.zer0.muse.data.SettingsRepository,
     private val context: Context,
     private val assistantRepository: io.zer0.muse.data.assistant.AssistantRepository? = null,
+    private val toolConfigStore: ToolConfigStore? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + GlobalCoroutineExceptionHandler)
 
@@ -214,6 +219,42 @@ class McpRegistry(
             if (after != before) repo.updateMcpServerIds(assistant.id, repo.serializeStringList(after.toList()))
         }
     }
+
+    internal sealed interface TrialAccess {
+        data object Unavailable : TrialAccess
+        data object Ready : TrialAccess
+        data class NeedsTools(val toolIds: Set<String>) : TrialAccess
+    }
+
+    internal fun trialAccess(serverId: String, assistant: AssistantEntity, deniedToolIds: Set<String>): TrialAccess {
+        val status = serverStatuses.value[serverId] ?: return TrialAccess.Unavailable
+        if (!assistant.enabled || status.connection != McpConnectionState.CONNECTED) return TrialAccess.Unavailable
+        val candidates = status.tools.orEmpty().mapTo(linkedSetOf()) { registeredToolName(serverId, it.name) } - deniedToolIds
+        if (candidates.isEmpty()) return TrialAccess.Unavailable
+
+        val criteria = ToolSchemaRules.criteriaFor(assistant, deniedToolIds).copy(mcpServerIds = setOf(serverId))
+        return if (candidates.any { ToolSchemaRules.localSelected(it, criteria) }) TrialAccess.Ready
+        else TrialAccess.NeedsTools(candidates)
+    }
+
+    internal suspend fun prepareAssistantTrial(serverId: String, assistantId: String, confirmed: TrialAccess) =
+        configLock.withLock {
+            val repo = checkNotNull(assistantRepository)
+            val assistant = checkNotNull(repo.getById(assistantId))
+            val denied = toolConfigStore?.policiesFlow?.first()
+                ?.filterValues { it == ToolApprovalPolicy.ALWAYS_DENY }?.keys.orEmpty()
+            val current = trialAccess(serverId, assistant, denied)
+            check(current != TrialAccess.Unavailable && current == confirmed) {
+                "MCP tool availability changed before the trial"
+            }
+            val criteria = ToolSchemaRules.criteriaFor(assistant)
+            val newlyEnabled = (current as? TrialAccess.NeedsTools)?.toolIds.orEmpty()
+            check(repo.updateMcpTrialAccess(
+                assistant,
+                criteria.mcpServerIds + serverId,
+                criteria.configuredToolIds + newlyEnabled,
+            )) { "Assistant access changed before the trial" }
+        }
 
     suspend fun removeServer(id: String) = configLock.withLock {
         val current = settings.mcpServersFlow.first()
@@ -473,7 +514,7 @@ class McpRegistry(
             }
             unregisterTools(serverId)
             resolvedTools.forEach { tool ->
-                val registeredName = "mcp_${serverId}__${tool.name}"
+                val registeredName = registeredToolName(serverId, tool.name)
                 val description = tool.description ?: context.getString(R.string.mcp_tool_no_description)
                 // 从 inputSchema 解析参数名(JSON Schema properties 的 key)
                 val params = parseInputSchema(tool.inputSchema)
@@ -552,6 +593,8 @@ class McpRegistry(
             .filter { it.name.startsWith(prefix) }
             .forEach { toolRegistry.unregister(it.name) }
     }
+
+    private fun registeredToolName(serverId: String, toolName: String) = "mcp_${serverId}__${toolName}"
 
     private suspend fun refreshTools(serverId: String, client: McpClient) {
         if (clients[serverId] !== client || refreshingTools.putIfAbsent(serverId, client) != null) return

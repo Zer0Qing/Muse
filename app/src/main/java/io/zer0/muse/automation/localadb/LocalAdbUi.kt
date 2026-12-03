@@ -71,6 +71,7 @@ internal data class LocalAdbBounds(val left: Int, val top: Int, val right: Int, 
 }
 
 private const val MAX_NODES = 40
+private val whitespacePattern = Regex("\\s+")
 private val displayPattern = Regex("(?m)^\\s*mTopFocusedDisplayId=(\\d+)\\s*$")
 private val focusPattern = Regex("(?m)^\\s*mCurrentFocus=Window\\{([^}]+)}")
 private val componentPattern = Regex("(?<=\\s)([A-Za-z0-9_.]+)/[A-Za-z0-9_.$]+(?=\\s|$)")
@@ -111,7 +112,7 @@ internal fun parseLocalAdbNodes(xml: String, packageName: String): List<LocalAdb
             }
             val label = parser.getAttributeValue(null, "text").orEmpty().ifBlank {
                 parser.getAttributeValue(null, "content-desc").orEmpty()
-            }.trim().replace(Regex("\\s+"), " ").take(120)
+            }.trim().replace(whitespacePattern, " ").take(120)
             val bounds = parseBounds(parser.getAttributeValue(null, "bounds").orEmpty())
             if (label.isBlank() || bounds == null || nodes.size >= MAX_NODES) continue
             val clickable = parser.getAttributeValue(null, "clickable") == "true" &&

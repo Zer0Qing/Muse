@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_market_approval_unavailable">Le catalogue d’extensions est indisponible. Réessaie plus tard.</string>
+    <string name="plugin_market_approval_prepare_failed">Impossible de préparer l’installation de l’extension. Réessaie.</string>
+</resources>

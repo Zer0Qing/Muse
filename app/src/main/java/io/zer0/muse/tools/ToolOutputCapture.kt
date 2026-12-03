@@ -52,6 +52,7 @@ internal class ToolOutputCapture(
     private val inlineLimitChars: Int = TOOL_OUTPUT_INLINE_FALLBACK_CHARS,
     private val previewLimitChars: Int = TOOL_RESULT_PREVIEW_CHARS,
     private val keepTail: Boolean = keepsOutputTail(filePrefix),
+    private val onOutputFileStarted: ((File) -> Unit)? = null,
 ) : Closeable {
     private val fileName = "${filePrefix.replace(Regex("[^A-Za-z0-9_-]"), "_")}_${UUID.randomUUID()}.txt"
     private val inlineContent = StringBuilder()
@@ -178,6 +179,7 @@ internal class ToolOutputCapture(
             inlineContent.setLength(0)
             outputFile = file
             writer = newWriter
+            onOutputFileStarted?.invoke(file)
         } catch (error: Throwable) {
             runCatching { newWriter.close() }
             runCatching { file.delete() }

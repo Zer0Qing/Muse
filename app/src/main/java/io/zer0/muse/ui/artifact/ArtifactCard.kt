@@ -27,7 +27,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.R
+import io.zer0.muse.data.artifact.ArtifactChecklist
 import io.zer0.muse.data.artifact.ArtifactEntity
+import io.zer0.muse.data.artifact.WORKSPACE_FILE_ARTIFACT_TYPE
+import io.zer0.muse.data.artifact.WorkspaceFileArtifact
+import io.zer0.muse.data.artifact.CHECKLIST_ARTIFACT_TYPE
 import io.zer0.muse.ui.chat.SmartImage
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.MuseSurface
@@ -55,7 +59,17 @@ fun ArtifactCard(
     val meta = artifactMetaLabel(type = artifact.type, language = artifact.language)
     val richLang = richPreviewLanguage(artifact.type, artifact.language)
     val mode = remember(artifact.type, artifact.language) { artifactRenderMode(artifact.type, artifact.language) }
-    val charCount = artifact.content.length
+    val file = remember(artifact.type, artifact.content) {
+        if (artifact.type == WORKSPACE_FILE_ARTIFACT_TYPE) WorkspaceFileArtifact.decode(artifact.content) else null
+    }
+    val previewArtifact = remember(artifact) {
+        if (artifact.type == CHECKLIST_ARTIFACT_TYPE) {
+            val markdown = ArtifactChecklist.decode(artifact.content)?.versions?.lastOrNull()?.markdown().orEmpty()
+            artifact.copy(content = markdown)
+        } else {
+            artifact
+        }
+    }
 
     MuseSurface(
         onClick = onClick,
@@ -102,8 +116,19 @@ fun ArtifactCard(
                 }
             }
 
-            ArtifactCardPreview(artifact, mode, richLang)
-            ArtifactCardMeta(mode, charCount, metaExtra)
+            if (artifact.type == WORKSPACE_FILE_ARTIFACT_TYPE) {
+                Text(
+                    text = listOfNotNull(file?.fileName, metaExtra).joinToString(" · ")
+                        .ifBlank { stringResource(R.string.chat_attachment_preview_failed) },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                ArtifactCardPreview(previewArtifact, mode, richLang)
+                ArtifactCardMeta(mode, previewArtifact.content.length, metaExtra)
+            }
         }
     }
 }
@@ -254,6 +279,9 @@ internal const val MAX_VISIBLE_ARTIFACT_CARDS = 3
 internal fun artifactMetaLabel(type: String, language: String?): String {
     val normType = type.lowercase().trim()
     val normLang = language?.lowercase()?.trim().orEmpty()
+    if (normType == WORKSPACE_FILE_ARTIFACT_TYPE) {
+        return if (normLang == "chart") stringResource(R.string.artifact_type_chart) else normLang.uppercase()
+    }
     if (normType == "rich_card") {
         val cardSuffix = stringResource(R.string.artifact_type_card)
         return when (normLang) {
@@ -283,6 +311,7 @@ internal fun artifactTypeLabel(type: String): String = when (type.lowercase().tr
     "mermaid" -> stringResource(R.string.artifact_type_mermaid)
     "rich_card" -> stringResource(R.string.artifact_type_card)
     "document" -> stringResource(R.string.artifact_type_document)
+    CHECKLIST_ARTIFACT_TYPE -> stringResource(R.string.artifact_type_checklist)
     "table" -> stringResource(R.string.artifact_type_table)
     "json" -> stringResource(R.string.artifact_type_json)
     "csv" -> stringResource(R.string.artifact_type_csv)

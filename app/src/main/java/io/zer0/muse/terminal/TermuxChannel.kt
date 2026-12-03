@@ -10,12 +10,16 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import io.zer0.common.Logger
+import io.zer0.muse.workspace.WorkspaceOutput
+import io.zer0.muse.workspace.WorkspaceScriptScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -201,6 +205,7 @@ class TermuxChannel private constructor(private val context: Context) {
         ensureReceiver()
         val requestId = nextRequestId.incrementAndGet()
         val delivery = CompletableDeferred<Delivery>()
+        val workspaceScope = currentCoroutineContext()[WorkspaceScriptScope]
         pending[requestId] = delivery
         // 先绑端口再发命令：外壳要把端口写进命令里。绑定失败就退回广播-only，不阻断执行。
         val listener = TermuxLoopbackListener.open(sessionToken, requestId)
@@ -231,13 +236,20 @@ class TermuxChannel private constructor(private val context: Context) {
                     }
                 }
                 try {
-                    withTimeoutOrNull(timeoutMs) { delivery.await() }
+                    withTimeoutOrNull(timeoutMs) {
+                        if (workspaceScope == null) delivery.await()
+                        else select<Delivery?> {
+                            workspaceScope.revoked.onAwait { null }
+                            delivery.onAwait { it }
+                        }
+                    }
                 } finally {
                     // 关掉监听才能打断阻塞中的 accept；否则广播早就回来了，
                     // coroutineScope 仍会陪着环回路径干等到超时。
                     listener?.close()
                 }
             }
+            if (workspaceScope?.revoked?.isCompleted == true) return workspaceRefusal()
             if (result != null) deliveredResults.incrementAndGet()
             val outcome = result?.let {
                 val r = it.result
@@ -275,8 +287,10 @@ class TermuxChannel private constructor(private val context: Context) {
         var lastMessage = "未知错误"
         repeat(START_ATTEMPTS) { attempt ->
             try {
-                context.startService(intent)
-                return null
+                return when (WorkspaceScriptScope.startExternal { context.startService(intent) }) {
+                    is WorkspaceOutput.Delivered -> null
+                    WorkspaceOutput.Revoked, WorkspaceOutput.Unavailable -> workspaceRefusal()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -288,6 +302,8 @@ class TermuxChannel private constructor(private val context: Context) {
         }
         return startFailureResult(lastMessage)
     }
+
+    private fun workspaceRefusal(): ExecResult = ExecResult(-1, "", "", WorkspaceScriptScope.EXTERNAL_OUTPUT_REFUSED)
 
     private fun startFailureResult(raw: String): ExecResult {
         // Android 8+ 后台服务启动限制:App 纯后台时启动外部服务会被系统拒绝

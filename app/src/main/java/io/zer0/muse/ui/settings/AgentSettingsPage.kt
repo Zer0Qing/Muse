@@ -355,6 +355,14 @@ fun AgentSettingsPage(
             item(key = "agent_display_group") {
                 CardGroup(title = { Text(stringResource(R.string.settings_agent_display_section)) }) {
                     switchItem(
+                        key = "agent_show_model_name",
+                        title = stringResource(R.string.agent_show_model_name),
+                        checked = chatPrefs.agentShowModelName,
+                        onCheckedChange = { visible ->
+                            scope.launch { settings.updateChatPreferences { it.copy(agentShowModelName = visible) } }
+                        },
+                    )
+                    switchItem(
                         key = "agent_show_thinking",
                         title = stringResource(R.string.settings_agent_show_thinking_title),
                         checked = chatPrefs.agentShowThinking,
@@ -410,7 +418,7 @@ fun AgentSettingsPage(
                 val collabSub = if (multiAgentConfig.enabled) {
                     stringResource(R.string.settings_agent_multi_agent_enabled, multiAgentConfig.teams.size)
                 } else {
-                    stringResource(R.string.settings_agent_manage_collab_team)
+                    stringResource(R.string.agent_team_purpose)
                 }
                 CardGroup(title = { Text(stringResource(R.string.settings_agent_multi_agent_section)) }) {
                     navigationItem(
@@ -430,6 +438,7 @@ fun AgentSettingsPage(
                     navigationItem(
                         key = "agent_dm",
                         title = stringResource(R.string.agent_dm_title),
+                        subtitle = stringResource(R.string.agent_inbox_purpose),
                         leadingContent = {
                             Icon(
                                 MuseIcons.mail,

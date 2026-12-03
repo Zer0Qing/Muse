@@ -436,6 +436,7 @@ object ToolPermissionResolver {
         "execute_javascript" to ToolRiskLevel.HIGH,
         "execute_node_script" to ToolRiskLevel.HIGH,
         "workspace_write" to ToolRiskLevel.HIGH,
+        WorkspaceDocumentTool.NAME to ToolRiskLevel.HIGH,
         // v2.x: 局部替换同样是写盘，和 workspace_write 同级
         "workspace_edit" to ToolRiskLevel.HIGH,
         "workspace_delete" to ToolRiskLevel.HIGH,

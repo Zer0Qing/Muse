@@ -42,7 +42,12 @@
     <string name="settings_unsaved_discard">Descartar</string>
     <string name="settings_provider_new">Novo provedor</string>
     <!-- v2.4: standalone connection test result messages (short, distinct from fetchModels error grading) -->
-    <string name="settings_provider_test_success_count">Conexão OK · Modelos %1$d</string>
+    <string name="settings_provider_probe_alternative">Endereço disponível %1$s (%2$s)</string>
+    <string name="settings_provider_probe_save_alternative">Salvar esta configuração</string>
+    <string name="settings_provider_probe_quota">Confira o saldo ou a cota da sua conta com o provedor.</string>
+    <string name="settings_provider_probe_model">Este modelo não respondeu à verificação por texto. Experimente outro modelo de conversa.</string>
+    <string name="settings_provider_probe_failed">Não foi possível verificar a conexão. Revise a configuração e tente novamente.</string>
+    <string name="settings_provider_test_success_count">%1$d modelos encontrados. A conversa ainda não foi verificada.</string>
     <string name="settings_provider_test_error_auth">Chave de API inválida</string>
     <string name="settings_provider_test_error_404">URL não suportado</string>
     <string name="settings_provider_test_error_timeout">A conexão expirou</string>
@@ -151,6 +156,17 @@
     <string name="settings_backup_plaintext_export_title">Exportar um backup sem criptografia?</string>
     <string name="settings_backup_plaintext_export_message">Este arquivo de backup local não é criptografado e pode ser lido por qualquer pessoa que o tenha. O arquivo só será criado se você continuar.</string>
     <string name="settings_backup_plaintext_export_action">Exportar sem criptografia</string>
+    <string name="settings_backup_preview_check">Verificar backup</string>
+    <string name="settings_backup_preview_reading">Lendo o backup…</string>
+    <string name="settings_backup_preview_title">Prévia da restauração</string>
+    <string name="settings_backup_preview_date">Backup de %1$s</string>
+    <string name="settings_backup_preview_has_settings">Inclui as configurações do app</string>
+    <string name="settings_backup_preview_snapshot_chats">Conversas e dados do app</string>
+    <string name="settings_backup_preview_snapshot_summaries">Resumos de conversas</string>
+    <string name="settings_backup_preview_snapshot_facts">Itens de memória</string>
+    <string name="settings_backup_preview_declared">As contagens vêm do backup.</string>
+    <string name="settings_backup_preview_legacy">Este backup antigo só pode ser restaurado substituindo os dados atuais.</string>
+    <string name="settings_backup_preview_password_error">Confira a senha deste backup e tente novamente.</string>
     <string name="settings_backup_import">Importar backup</string>
     <string name="settings_backup_export_success">Exportação bem-sucedida: %1$d sessões / %2$d mensagens</string>
     <string name="settings_backup_export_failed">Falha na exportação: %1$s</string>
@@ -394,9 +410,8 @@
     <string name="settings_provider_clear_keys">Limpar tudo</string>
     <string name="settings_provider_keys_count">%1$d chaves configuradas</string>
     <string name="settings_provider_remove_key">Excluir esta chave</string>
-    <string name="settings_provider_test_connection_endpoint">Testar e detectar</string>
-    <string name="settings_provider_test_connection_endpoint_sub">Testa cada protocolo e salva o que funcionar</string>
-    <string name="settings_provider_test_success_chat_ok">Conectado · %1$s respondeu</string>
+    <string name="settings_provider_test_connection_endpoint">Verificar conexão</string>
+    <string name="settings_provider_test_success_chat_ok">%1$s respondeu</string>
     <string name="settings_rag_config_read_failed">Falha ao ler a configuração</string>
     <string name="settings_provider_clear_models">Limpar tudo</string>
     <string name="settings_mcp_add_action">Adicionar servidor</string>

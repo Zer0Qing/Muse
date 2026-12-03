@@ -160,12 +160,7 @@ data class RuntimeManifestDocument(
             "libandroid-shmem.so",
         )
 
-        private fun isPublicHttps(raw: String): Boolean = runCatching {
-            val uri = URI(raw)
-            uri.scheme.equals("https", ignoreCase = true) &&
-                !uri.host.isNullOrBlank() &&
-                !isLocalHost(uri.host)
-        }.getOrDefault(false)
+        private fun isPublicHttps(raw: String): Boolean = RuntimeUrlPolicy.isAllowed(raw)
 
         private fun isGithubRelease(raw: String): Boolean = runCatching {
             val uri = URI(raw)
@@ -174,17 +169,6 @@ data class RuntimeManifestDocument(
                 uri.path.orEmpty().contains("/releases/download/")
         }.getOrDefault(false)
 
-        private fun isLocalHost(host: String): Boolean {
-            val value = host.lowercase().removePrefix("[").removeSuffix("]")
-            if (value == "localhost" || value == "::1" || value == "0.0.0.0" || value.endsWith(".local")) {
-                return true
-            }
-            if (value.startsWith("127.") || value.startsWith("10.") || value == "10.0.2.2" || value.startsWith("192.168.")) {
-                return true
-            }
-            val octets = value.split('.')
-            return octets.size == 4 && octets[0] == "172" && octets[1].toIntOrNull() in 16..31
-        }
     }
 }
 

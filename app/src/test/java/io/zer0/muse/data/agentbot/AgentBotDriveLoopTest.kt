@@ -95,9 +95,11 @@ class AgentBotDriveLoopTest {
             Regex("if\\s*\\(isCurrentScope\\(\\)\\)\\s*\\{\\s*ui\\.setTyping\\(false\\)\\s*ui\\.clearStreaming\\(\\)")
                 .containsMatchIn(viewModel),
         )
-        assertTrue(viewModel.contains("scopeGenerationAtStart"))
-        assertTrue(viewModel.contains("draftGenerationAtStart"))
-        assertTrue(viewModel.contains("isCurrentComposerDraft("))
+        val importStart = viewModel.indexOf("internal fun addPendingImages(")
+        val read = viewModel.indexOf("readImageContentBase64(", importStart)
+        val recheck = viewModel.indexOf("if (recipient != composerRecipient()) return@launch", read)
+        val commit = viewModel.indexOf("ui.addPendingImage(image)", read)
+        assertTrue(importStart >= 0 && read > importStart && recheck > read && commit > recheck)
     }
 
     @Test

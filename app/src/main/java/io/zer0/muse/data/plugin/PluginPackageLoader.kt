@@ -5,6 +5,7 @@ import io.zer0.common.Logger
 import io.zer0.muse.util.SafePaths
 import io.zer0.muse.util.readZipEntryWithLimit
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.JsonObject
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.util.zip.ZipInputStream
@@ -61,10 +62,11 @@ object PluginPackageLoader {
         val skin: io.zer0.muse.ui.theme.BubbleSkin? = null,
     )
 
-    fun loadFromZip(zipBytes: ByteArray): Result {
+    fun loadFromZip(zipBytes: ByteArray, allowToolPkg: Boolean = false): Result {
         var totalSize = 0L
         var manifestJson: String? = null
         val allFiles = mutableMapOf<String, String>()
+        val names = mutableSetOf<String>()
 
         try {
             ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
@@ -74,6 +76,8 @@ object PluginPackageLoader {
                     if (!isSafeRelativePath(name)) {
                         return Result.Err("非法路径: $name")
                     }
+                    if (!names.add(name)) return Result.Err("重复的 ZIP 条目: $name")
+                    if (allowToolPkg && names.size > 512) return Result.Err("插件包包含过多文件")
                     if (entry.isDirectory) {
                         entry = zis.nextEntry
                         continue
@@ -90,7 +94,8 @@ object PluginPackageLoader {
                                 "外部插件无法使用原生库。确实需要时只能做成内置插件随 APK 打包。",
                         )
                     }
-                    if (ACCEPTED_FILE_EXTENSIONS.none { lowerName.endsWith(it) }) {
+                    val accepted = ACCEPTED_FILE_EXTENSIONS.any { lowerName.endsWith(it) }
+                    if (!accepted && !allowToolPkg) {
                         entry = zis.nextEntry
                         continue
                     }
@@ -101,11 +106,10 @@ object PluginPackageLoader {
                         return Result.Err("解压总大小超过限制(${MAX_TOTAL_SIZE / 1024 / 1024}MB)")
                     }
 
-                    val content = bytes.toString(Charsets.UTF_8)
-                    if (name == MANIFEST_ENTRY) {
-                        manifestJson = content
-                    } else {
-                        allFiles[name] = content
+                    if (accepted) {
+                        val content = bytes.toString(Charsets.UTF_8)
+                        if (name == MANIFEST_ENTRY) manifestJson = content
+                        else allFiles[name] = content
                     }
                     entry = zis.nextEntry
                 }
@@ -115,6 +119,17 @@ object PluginPackageLoader {
         }
 
         val json = manifestJson ?: return Result.Err("缺少 manifest.json")
+        if (allowToolPkg) {
+            val fields = runCatching { AppJson.parseToJsonElement(json) as? JsonObject }.getOrElse {
+                return Result.Err("manifest.json 解析失败: ${it.message}")
+            }
+            if (fields != null && "toolpkg_id" in fields && "id" !in fields) {
+                return runCatching { OperitToolPackage.convert(json, allFiles) }.fold(
+                    onSuccess = { Result.Ok(it) },
+                    onFailure = { Result.Err(it.message ?: "此 ToolPkg 无法导入") },
+                )
+            }
+        }
         val manifest = runCatching {
             AppJson.decodeFromString<PluginManifest>(json)
         }.getOrElse { e ->

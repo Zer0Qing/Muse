@@ -50,7 +50,7 @@
     <string name="debug_export_failed_no_crash_logs">Не удалось выполнить экспорт: журналы сбоев отсутствуют.</string>
     <string name="debug_share_crash_zip_chooser">Поделиться журналом сбоев в формате ZIP</string>
     <string name="debug_share_failed_no_uri">Ошибка общего доступа: невозможно получить URI файла.</string>
-    <string name="debug_share_crash_log_chooser">Поделиться журналом сбоев</string>
+    <string name="debug_share_crash_log_chooser">Поделиться сводкой сбоя</string>
 
     <!-- Local analytics panel (AnalyticsSheet) -->
     <string name="debug_analytics_title">Локальная аналитика</string>

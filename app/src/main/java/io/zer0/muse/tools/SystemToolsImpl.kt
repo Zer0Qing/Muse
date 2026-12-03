@@ -2,6 +2,10 @@ package io.zer0.muse.tools
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioManager
+import android.os.Build
+import android.provider.Settings
+import androidx.annotation.StringRes
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
@@ -9,6 +13,10 @@ import io.zer0.muse.notification.MuseNotificationListenerService
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.util.MusePatterns
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -18,8 +26,12 @@ import java.util.Locale
  * P1-3b 拆域：系统/设备工具实现（从 ToolRegistry.kt 迁移）。
  * 由 SystemToolsRegistrar 注册到 ToolRegistry。
  */
-class SystemToolsImpl(private val context: Context) {
+class SystemToolsImpl(
+    private val context: Context,
+    private val canWriteSettings: (Context) -> Boolean = Settings.System::canWrite,
+) {
     private val fmtTimeMin = ThreadLocal.withInitial { SimpleDateFormat(MuseDateFormats.TIME_SHORT, Locale.getDefault()) }
+    private val controls = Mutex()
 
     // ── 系统控制与邮件工具实现(5 个)──────────────────────────────────────
 
@@ -363,121 +375,170 @@ class SystemToolsImpl(private val context: Context) {
             .getOrNull() ?: context.getString(R.string.tool_installed_apps_failed)
     }
 
-    /** 获取当前屏幕亮度与模式。 */
-    suspend fun execGetBrightness(_args: Map<String, String>): String {
-        return resultOf {
-            val cr = context.contentResolver
-            val brightness = android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS, -1)
-            val mode = android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, -1)
-            val modeLabel = if (mode == android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC) {
-                context.getString(R.string.tool_brightness_auto)
-            } else {
-                context.getString(R.string.tool_brightness_manual)
-            }
-            context.getString(R.string.tool_brightness_info, brightness, modeLabel)
-        }.onError { msg, _ -> Logger.w("ToolRegistry", "获取亮度失败: $msg") }
-            .getOrNull() ?: context.getString(R.string.tool_brightness_failed, "")
-    }
-
-    /**
-     * A-03: 设置系统屏幕亮度 — 支持 auto=true 启用自动亮度(忽略 value)。
-     * auto 缺省时按 value(0-255)写手动亮度;均未提供时返回参数错误。
-     */
-    suspend fun execSetBrightness(args: Map<String, String>): String {
-        if (args["auto"].equals("true", ignoreCase = true)) return setBrightnessAuto()
-        val value = args["value"]?.toIntOrNull()?.coerceIn(0, 255)
-            ?: return context.getString(R.string.tool_brightness_missing)
-        return resultOf {
-            val cr = context.contentResolver
-            // 写前/写后都读一次：`putInt` 的返回值与"是否真的生效"是两件事，
-            // 只报"已设置"会让模型以为改成功了（P1-01 的原始问题）。
-            val before = android.provider.Settings.System.getInt(
-                cr,
-                android.provider.Settings.System.SCREEN_BRIGHTNESS,
-                -1,
-            )
-            val written = android.provider.Settings.System.putInt(
-                cr,
-                android.provider.Settings.System.SCREEN_BRIGHTNESS,
-                value,
-            )
-            val after = android.provider.Settings.System.getInt(
-                cr,
-                android.provider.Settings.System.SCREEN_BRIGHTNESS,
-                -1,
-            )
-            when {
-                !written -> context.getString(
-                    R.string.tool_brightness_failed,
-                    context.getString(R.string.tool_write_permission_denied),
-                )
-                after != value -> context.getString(R.string.tool_write_not_applied, value, after)
-                else -> context.getString(R.string.tool_brightness_set, value) +
-                    context.getString(R.string.tool_write_verified_transition, before, after)
-            }
-        }.onError { msg, _ -> Logger.w("ToolRegistry", "设置亮度失败: $msg") }
-            .getOrNull() ?: context.getString(R.string.tool_brightness_failed, value.toString())
-    }
-
-    /** 启用自动亮度：同样写后读回，确认模式真的切过去了。 */
-    private fun setBrightnessAuto(): String = resultOf {
-        val cr = context.contentResolver
-        val written = android.provider.Settings.System.putInt(
-            cr,
-            android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
-            android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC,
-        )
-        val mode = android.provider.Settings.System.getInt(
-            cr,
-            android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
-            -1,
-        )
-        val isAuto = mode == android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
-        when {
-            !written -> context.getString(
-                R.string.tool_brightness_failed,
-                context.getString(R.string.tool_write_permission_denied),
-            )
-            isAuto -> context.getString(R.string.tool_brightness_auto_set) +
-                context.getString(R.string.tool_write_verified)
-            else -> context.getString(R.string.tool_write_unverified)
+    suspend fun execSetBrightness(args: Map<String, String>): ToolOutcome = controls.withLock {
+        val auto = args["auto"]?.let { it.trim().lowercase().toBooleanStrictOrNull() ?: return@withLock invalidControl("auto") }
+        val value = if (auto == true) null else args["value"]?.let {
+            it.trim().toIntOrNull()?.takeIf { level -> level in 0..255 } ?: return@withLock invalidControl("value")
         }
-    }.onError { msg, _ -> Logger.w("ToolRegistry", "启用自动亮度失败: $msg") }
-        .getOrNull() ?: context.getString(R.string.tool_brightness_failed, "auto")
+        if (auto == null && value == null) {
+            return@withLock controlError(R.string.tool_brightness_missing, "invalid_arguments")
+        }
 
-    /** 获取指定音频流音量。 */
-    suspend fun execGetVolume(args: Map<String, String>): String {
-        val (streamType, streamLabel) = resolveAudioStream(args["stream"])
-        return resultOf {
-            val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
-            context.getString(R.string.tool_volume_info, streamLabel, am.getStreamVolume(streamType), am.getStreamMaxVolume(streamType))
-        }.onError { msg, _ -> Logger.w("ToolRegistry", "获取音量失败: $msg") }
-            .getOrNull() ?: context.getString(R.string.tool_installed_apps_failed)
-    }
-
-    /** 设置指定音频流音量。 */
-    suspend fun execSetVolume(args: Map<String, String>): String {
-        val (streamType, streamLabel) = resolveAudioStream(args["stream"])
-        val rawValue = args["value"]?.toIntOrNull()
-            ?: return context.getString(R.string.tool_volume_missing)
-        val isPercent = args["percent"].equals("true", ignoreCase = true)
-        return resultOf {
-            val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
-            val max = am.getStreamMaxVolume(streamType)
-            val index = if (isPercent) (rawValue * max / 100).coerceIn(0, max) else rawValue.coerceIn(0, max)
-            // 之前返回的是"请求的索引"，读回之后才能区分"设了"和"生效了"。
-            val before = am.getStreamVolume(streamType)
-            am.setStreamVolume(streamType, index, android.media.AudioManager.FLAG_SHOW_UI)
-            val after = am.getStreamVolume(streamType)
-            if (after == index) {
-                context.getString(R.string.tool_volume_set, streamLabel, after, max) +
-                    context.getString(R.string.tool_write_verified_transition, before, after)
+        controlResult("brightness write", R.string.tool_brightness_write_failed) {
+            if (!canWriteSettings(context)) return@controlResult brightnessPermission()
+            val cr = context.contentResolver
+            val before = readBrightnessState()
+            val targetMode = if (auto == true) {
+                Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
             } else {
-                context.getString(R.string.tool_write_not_applied, index, after)
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
             }
-        }.onError { msg, _ -> Logger.w("ToolRegistry", "设置音量失败: $msg") }
-            .getOrNull() ?: context.getString(R.string.tool_volume_failed, "")
+            if (value != null && before.value != value &&
+                !Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, value)
+            ) {
+                return@controlResult brightnessUnconfirmed(readBrightnessState())
+            }
+            if (before.mode != targetMode && !Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, targetMode)) {
+                return@controlResult brightnessUnconfirmed(readBrightnessState())
+            }
+            val after = readBrightnessState()
+            if (after.mode != targetMode || (value != null && after.value != value)) {
+                return@controlResult brightnessUnconfirmed(after)
+            }
+            val message = when {
+                auto == true -> context.getString(R.string.tool_brightness_auto_set)
+                value != null -> context.getString(R.string.tool_brightness_set, value)
+                else -> context.getString(R.string.tool_brightness_manual_set)
+            }
+            val suffix = if (value != null && before.value in 0..255) {
+                context.getString(R.string.tool_write_verified_transition, before.value, after.value)
+            } else {
+                context.getString(R.string.tool_write_verified)
+            }
+            ToolOutcome.ok(message + suffix, after.details())
+        }
     }
+
+    suspend fun execGetBrightness(): ToolOutcome = controlResult("brightness read", R.string.tool_brightness_read_failed) {
+        val state = readBrightnessState()
+        val label = brightnessModeLabel(state.mode)
+        if (state.value !in 0..255 || label == null) {
+            return@controlResult controlError(R.string.tool_brightness_read_failed, "brightness_unavailable")
+        }
+        ToolOutcome.ok(context.getString(R.string.tool_brightness_info, state.value, label), state.details())
+    }
+
+    private data class Brightness(val value: Int, val mode: Int) {
+        fun details() = mapOf("brightness" to value, "mode" to mode)
+    }
+
+    private fun readBrightnessState(): Brightness {
+        val cr = context.contentResolver
+        return Brightness(
+            Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, -1),
+            Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, -1),
+        )
+    }
+
+    private fun brightnessModeLabel(mode: Int): String? = when (mode) {
+        Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC -> context.getString(R.string.tool_brightness_auto)
+        Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL -> context.getString(R.string.tool_brightness_manual)
+        else -> null
+    }
+
+    private fun brightnessPermission() = controlError(R.string.tool_brightness_write_permission, "write_settings_required")
+
+    private fun brightnessUnconfirmed(state: Brightness): ToolOutcome {
+        val mode = brightnessModeLabel(state.mode)
+        val detail = if (state.value in 0..255 && mode != null) {
+            "\n" + context.getString(R.string.tool_brightness_info, state.value, mode)
+        } else {
+            ""
+        }
+        return ToolOutcome.error(
+            context.getString(R.string.tool_brightness_write_failed) + detail,
+            state.details() + ("errorType" to "brightness_unconfirmed"),
+        )
+    }
+
+    suspend fun execGetVolume(args: Map<String, String>): ToolOutcome =
+        controlResult("volume read", R.string.tool_volume_read_failed) {
+            val stream = resolveAudioStream(args["stream"]) ?: return@controlResult invalidControl("stream")
+            val am = context.getSystemService(AudioManager::class.java)
+                ?: return@controlResult controlError(R.string.tool_volume_read_failed, "audio_unavailable")
+            val (type, label) = stream
+            val min = streamMinVolume(am, type)
+            val max = am.getStreamMaxVolume(type)
+            if (min > max) return@controlResult controlError(R.string.tool_volume_read_failed, "audio_unavailable")
+            val current = am.getStreamVolume(type)
+            ToolOutcome.ok(
+                context.getString(R.string.tool_volume_info, label, current, max),
+                mapOf("index" to current, "min" to min, "max" to max, "fixed" to am.isVolumeFixed),
+            )
+        }
+
+    suspend fun execSetVolume(args: Map<String, String>): ToolOutcome = controls.withLock {
+        val stream = resolveAudioStream(args["stream"]) ?: return@withLock invalidControl("stream")
+        val raw = args["value"] ?: return@withLock controlError(R.string.tool_volume_missing, "invalid_arguments")
+        val value = raw.trim().toIntOrNull() ?: return@withLock invalidControl("value")
+        val percent = args["percent"]?.let {
+            it.trim().lowercase().toBooleanStrictOrNull() ?: return@withLock invalidControl("percent")
+        } ?: false
+        if (percent && value !in 0..100) return@withLock invalidControl("value")
+
+        controlResult("volume write", R.string.tool_volume_write_failed) {
+            val am = context.getSystemService(AudioManager::class.java)
+                ?: return@controlResult controlError(R.string.tool_volume_read_failed, "audio_unavailable")
+            val (type, label) = stream
+            val min = streamMinVolume(am, type)
+            val max = am.getStreamMaxVolume(type)
+            if (min > max) return@controlResult controlError(R.string.tool_volume_read_failed, "audio_unavailable")
+            val target = if (percent) min + ((max.toLong() - min) * value / 100).toInt() else value.coerceIn(min, max)
+            val before = am.getStreamVolume(type)
+            if (before != target && am.isVolumeFixed) return@controlResult controlError(R.string.tool_volume_fixed, "volume_fixed")
+            if (before != target) {
+                try {
+                    am.setStreamVolume(type, target, AudioManager.FLAG_SHOW_UI)
+                } catch (failure: SecurityException) {
+                    Logger.w("SystemTools", "Android blocked the volume change: ${failure.javaClass.simpleName}")
+                    return@controlResult controlError(R.string.tool_volume_policy_denied, "volume_policy_denied")
+                }
+            }
+            val after = am.getStreamVolume(type)
+            val details = mapOf("index" to after, "min" to min, "max" to max, "requestedIndex" to target)
+            if (after != target) {
+                return@controlResult ToolOutcome.error(
+                    context.getString(R.string.tool_write_not_applied, target, after),
+                    details + ("errorType" to "volume_not_applied"),
+                )
+            }
+            ToolOutcome.ok(
+                context.getString(R.string.tool_volume_set, label, after, max) +
+                    context.getString(R.string.tool_write_verified_transition, before, after),
+                details,
+            )
+        }
+    }
+
+    private fun streamMinVolume(manager: AudioManager, stream: Int): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) manager.getStreamMinVolume(stream) else 0
+
+    private suspend fun controlResult(action: String, @StringRes errorMessage: Int, block: () -> ToolOutcome): ToolOutcome =
+        withContext(Dispatchers.IO) {
+            resultOf(block).onError { _, failure ->
+                Logger.w("SystemTools", "System service failed during $action: ${failure?.javaClass?.simpleName}")
+            }.getOrNull() ?: controlError(errorMessage, "system_control_failed")
+        }
+
+    private fun invalidControl(field: String) = ToolOutcome.error(
+        context.getString(R.string.err_invalid_argument),
+        mapOf("errorType" to "invalid_arguments", "parameter" to field),
+    )
+
+    private fun controlError(@StringRes resource: Int, code: String) = ToolOutcome.error(
+        context.getString(resource),
+        mapOf("errorType" to code),
+    )
 
     /** 开关手电筒。A-02: 支持 enabled 参数;status 返回本会话最后已知状态(如实,不再恒"是")。 */
     suspend fun execToggleFlashlight(args: Map<String, String>): String {
@@ -707,14 +768,15 @@ class SystemToolsImpl(private val context: Context) {
     }
 
     /** 解析音频流类型。 */
-    fun resolveAudioStream(name: String?): Pair<Int, String> {
-        return when (name?.lowercase()) {
+    private fun resolveAudioStream(name: String?): Pair<Int, String>? {
+        return when (name?.trim()?.lowercase()) {
             "ring", "ringtone" -> android.media.AudioManager.STREAM_RING to context.getString(R.string.tool_volume_stream_ring)
             "alarm" -> android.media.AudioManager.STREAM_ALARM to context.getString(R.string.tool_volume_stream_alarm)
             "notification" -> android.media.AudioManager.STREAM_NOTIFICATION to context.getString(R.string.tool_volume_stream_notification)
             "call", "voice_call" -> android.media.AudioManager.STREAM_VOICE_CALL to context.getString(R.string.tool_volume_stream_call)
             "system" -> android.media.AudioManager.STREAM_SYSTEM to context.getString(R.string.tool_volume_stream_system)
-            else -> android.media.AudioManager.STREAM_MUSIC to context.getString(R.string.tool_volume_stream_music)
+            null, "", "music", "media" -> AudioManager.STREAM_MUSIC to context.getString(R.string.tool_volume_stream_music)
+            else -> null
         }
     }
 

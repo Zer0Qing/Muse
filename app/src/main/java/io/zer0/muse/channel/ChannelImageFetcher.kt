@@ -1,6 +1,5 @@
 package io.zer0.muse.channel
 
-import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -52,47 +51,6 @@ internal object ChannelImageFetcher {
             .readTimeout(20, TimeUnit.SECONDS)
             .build()
     }
-
-    /**
-     * 飞书图片：`GET {openBase}/open-apis/im/v1/images/{image_key}`，带 tenant_access_token。
-     *
-     * @return 压缩后的 base64；任何一步失败返回 null。
-     */
-    suspend fun fetchFeishu(config: ChannelConfig, imageKey: String, tokenProvider: (ChannelConfig) -> Pair<String, Long>): String? =
-        withContext(Dispatchers.IO) {
-            if (imageKey.isBlank()) return@withContext null
-            runCatching {
-                val maxBytes = imageLimit(ChannelPlatform.FEISHU, MediaInputMode.BUFFER)
-                val (token, _) = tokenProvider(config)
-                val base = if (config.region == "intl") {
-                    "https://open.larksuite.com"
-                } else {
-                    "https://open.feishu.cn"
-                }
-                val request = Request.Builder()
-                    .url("$base/open-apis/im/v1/images/$imageKey")
-                    .header("Authorization", "Bearer $token")
-                    .get()
-                    .build()
-                val bytes = withTimeoutOrNull(TIMEOUT_MS) {
-                    HTTP.newCall(request).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            error("HTTP ${resp.code}")
-                        }
-                        val len = resp.body.contentLength()
-                        if (len > maxBytes) error("图片过大: $len > $maxBytes")
-                        resp.body.bytes()
-                    }
-                }
-                if (bytes == null) {
-                    Logger.w(TAG, "飞书图片下载超时")
-                    return@runCatching null
-                }
-                ChannelMediaUtils.toCompactImageBase64(bytes)
-            }.onFailure { e ->
-                Logger.w(TAG, "飞书图片获取失败: ${e.message}")
-            }.getOrNull()
-        }
 
     /**
      * QQ 图片：attachments 里直接给地址，直连下载。
@@ -216,16 +174,6 @@ internal object ChannelImageFetcher {
                 ?.get("downloadCode")?.jsonPrimitive?.content?.trim().orEmpty()
         }.getOrNull()?.takeIf { it.isNotBlank() }
     }
-
-    /**
-     * 从飞书消息 content 里取 image_key。
-     *
-     * content 形如 `{"image_key":"img_v2_xxx"}`。
-     */
-    fun feishuImageKey(contentJson: String): String? = runCatching {
-        AppJson.parseToJsonElement(contentJson).jsonObject
-            .get("image_key")?.jsonPrimitive?.content?.trim().orEmpty()
-    }.getOrNull()?.takeIf { it.isNotBlank() }
 
     /**
      * 下载任意媒体字节，不做压缩。

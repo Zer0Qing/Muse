@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.ui.common.form.MuseCheckbox
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,6 +60,8 @@ import io.zer0.muse.mcp.McpServerTemplate
 import io.zer0.muse.mcp.McpServerTemplates
 import io.zer0.muse.mcp.McpTransportType
 import io.zer0.muse.mcp.isMcpEnvironmentName
+import io.zer0.muse.tools.ToolApprovalPolicy
+import io.zer0.muse.tools.ToolConfigStore
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
@@ -517,6 +519,8 @@ private fun McpServerDetailsDialog(
     val current = assistants.filter { details.id in assistantRepository.parseMcpServerIds(it) }.map { it.id }.toSet()
     var selected by remember(details.id, current) { mutableStateOf(current) }
     var saving by remember(details.id) { mutableStateOf(false) }
+    val policies by koinInject<ToolConfigStore>().policiesFlow.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val deniedTools = policies.filterValues { it == ToolApprovalPolicy.ALWAYS_DENY }.keys
     val authorize = rememberMcpAuthorize(details.id, registry)
     MuseDialog(
         onDismissRequest = onDismiss,
@@ -541,27 +545,47 @@ private fun McpServerDetailsDialog(
                     selected = if (assistantId in selected) selected - assistantId else selected + assistantId
                 }
                 val trialAssistant = assistants.firstOrNull { it.enabled && it.id in selected }
-                if (trialAssistant != null && status.tools?.isNotEmpty() == true) {
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.mcp_tool_trial, trialAssistant.name),
-                        onClick = {
-                            saving = true
-                            scope.launch {
-                                resultOf { registry.setAssistantBindings(details.id, selected) }
-                                    .onSuccess {
-                                        onDismiss()
-                                        onOpenChatDraft(
-                                            trialAssistant.id,
-                                            context.getString(R.string.mcp_tool_trial_message, details.name),
-                                        )
-                                    }
-                                    .onError { _, _ -> MuseToast.show(context.getString(R.string.mcp_save_failed)) }
-                                saving = false
+                if (trialAssistant != null && status.connection == McpConnectionState.CONNECTED &&
+                    status.tools?.isNotEmpty() == true
+                ) {
+                    val access = registry.trialAccess(details.id, trialAssistant, deniedTools)
+                    when (access) {
+                        McpRegistry.TrialAccess.Unavailable -> Text(
+                            stringResource(R.string.mcp_tool_trial_unavailable),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        McpRegistry.TrialAccess.Ready, is McpRegistry.TrialAccess.NeedsTools -> {
+                            val label = if (access is McpRegistry.TrialAccess.NeedsTools) {
+                                stringResource(R.string.mcp_tool_trial_enable, trialAssistant.name)
+                            } else {
+                                stringResource(R.string.mcp_tool_trial, trialAssistant.name)
                             }
-                        },
-                        fillWidth = false,
-                        enabled = !saving,
-                    )
+                            MuseCapsuleButton(
+                                text = label,
+                                onClick = {
+                                    val selectedIds = selected
+                                    saving = true
+                                    scope.launch {
+                                        resultOf {
+                                            registry.prepareAssistantTrial(details.id, trialAssistant.id, access)
+                                            registry.setAssistantBindings(details.id, selectedIds)
+                                        }.onSuccess {
+                                            onDismiss()
+                                            onOpenChatDraft(
+                                                trialAssistant.id,
+                                                context.getString(R.string.mcp_tool_trial_message, details.name),
+                                            )
+                                        }.onError { _, _ ->
+                                            MuseToast.show(context.getString(R.string.mcp_tool_trial_failed))
+                                        }
+                                        saving = false
+                                    }
+                                },
+                                fillWidth = false,
+                                enabled = !saving,
+                            )
+                        }
+                    }
                 }
             }
         },
@@ -606,7 +630,7 @@ private fun McpAssistantBindingList(
         MuseListItem(
             onClick = { onToggle(assistant.id) },
             headlineContent = { Text(assistant.name) },
-            trailingContent = { Checkbox(checked = checked, onCheckedChange = null) },
+            trailingContent = { MuseCheckbox(checked = checked, onCheckedChange = null) },
         )
     }
 }
@@ -856,7 +880,7 @@ private fun McpRegistry.ConnectionIssue.label(): Int = when (this) {
     McpRegistry.ConnectionIssue.TOOLS_FAILED -> R.string.mcp_issue_tools
 }
 
-private fun McpTransportType.label(): Int = when (this) {
+internal fun McpTransportType.label(): Int = when (this) {
     McpTransportType.STREAMABLE_HTTP -> R.string.mcp_transport_http
     McpTransportType.SSE -> R.string.mcp_transport_sse
     McpTransportType.STDIO -> R.string.mcp_transport_stdio

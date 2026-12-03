@@ -72,7 +72,19 @@
 <!-- 前端修复 (i18n-6): stop button a11y label on voice message bar -->
 <string name="voice_stop_recording">Stop recording</string>
     <string name="voice_conversation_cd_idle">Toque para iniciar a conversa</string>
-    <string name="voice_conversation_cd_listening">Gravando, toque para interromper</string>
+    <string name="voice_conversation_open">Conversa por voz</string>
+    <string name="voice_conversation_recognition_local">A transcrição é feita neste dispositivo</string>
+    <string name="voice_conversation_recognition_cloud">O áudio é enviado ao serviço de reconhecimento online que você escolheu</string>
+    <string name="voice_conversation_recognition_setup">Escolha o reconhecimento local ou online nas configurações de voz</string>
+    <string name="voice_conversation_transcript">Transcrição</string>
+    <string name="voice_conversation_record_more">Continuar gravando</string>
+    <string name="voice_conversation_finishing">Finalizando transcrição…</string>
+    <string name="voice_conversation_send_failed">Não foi possível enviar. Tente novamente.</string>
+    <string name="voice_conversation_reply_failed">Nenhuma resposta recebida. Confira a conversa.</string>
+    <string name="voice_conversation_playback_failed">Não foi possível ler em voz alta. Confira a resposta na conversa.</string>
+    <string name="voice_conversation_idle_tap_hint">Revise a transcrição antes de enviar. As respostas são lidas em voz alta.</string>
+    <string name="voice_conversation_listening_finish_hint">Ao terminar, toque para revisar a transcrição.</string>
+    <string name="voice_conversation_cd_listening">Gravando. Toque para terminar.</string>
     <string name="voice_conversation_cd_thinking">IA pensando, toque para interromper</string>
     <string name="voice_conversation_cd_speaking">Falando, toque para interromper</string>
 

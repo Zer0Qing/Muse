@@ -43,9 +43,9 @@
     <!-- v2.0+: SafeModeScreen new copy  -->
     <string name="safe_mode_warning_title">마지막 발사가 중단되었습니다</string>
     <string name="safe_mode_continue_normal">정상 시작 계속</string>
-    <string name="safe_mode_view_full_log">전체 충돌 로그 보기</string>
+    <string name="safe_mode_view_full_log">충돌 요약 공유</string>
     <string name="safe_mode_clear_data_restart">모든 데이터를 지우고 다시 시작하세요</string>
-    <string name="safe_mode_copy_crash_info">충돌 정보 복사</string>
+    <string name="safe_mode_copy_crash_info">충돌 요약 복사</string>
     <string name="safe_mode_crash_time_label">충돌 시간</string>
     <string name="safe_mode_stack_trace_label">스택 추적</string>
     <string name="safe_mode_no_crash_log">충돌 로그가 기록되지 않았습니다.</string>
@@ -91,12 +91,12 @@
     <string name="workspace_location_failed">이동하지 못했습니다: %1$s</string>
     <string name="workspace_location_restart">앱 다시 시작</string>
     <string name="safe_mode_restore_plugins">모든 플러그인을 복원하고 다시 시작</string>
-    <string name="safe_mode_view_full_log_desc">문제 진단을 위해 전체 로그를 보거나 공유합니다</string>
+    <string name="safe_mode_view_full_log_desc">예외 유형과 스택 프레임이 포함됩니다</string>
     <string name="safe_mode_clear_data_restart_desc">채팅, 설정 및 로컬 파일을 삭제합니다. Muse가 정상적으로 열리지 않을 때만 사용하세요</string>
     <string name="safe_mode_clear_data_confirm_title">모든 데이터를 삭제할까요?</string>
     <string name="safe_mode_clear_data_confirm_desc">채팅, 설정, 아바타 및 로컬 파일이 삭제되며 되돌릴 수 없습니다. Muse가 계속 정상적으로 열리지 않을 때만 사용하세요.</string>
     <string name="safe_mode_clear_data_confirm_action">모든 데이터 삭제</string>
-    <string name="safe_mode_copy_crash_info_desc">시간과 스택 추적을 복사하여 오류 보고에 사용합니다</string>
+    <string name="safe_mode_copy_crash_info_desc">오류 보고서에 붙여넣을 수 있습니다</string>
     <string name="safe_mode_data_recovery_desc_short">보존되는 데이터와 백업 복원 방법을 확인합니다</string>
     <string name="notif_auto_backup_success_title">자동 백업 성공</string>
     <string name="notif_auto_backup_success_text">데이터가 클라우드에 백업되었습니다</string>
@@ -135,7 +135,7 @@
         <item>살짝 알려줄게요</item>
     </string-array>
     <string name="schedule_err_tool_id_required">도구 ID는 비워둘 수 없습니다</string>
-    <string name="schedule_err_tool_params_invalid">도구 매개변수가 유효한 JSON이 아닙니다: %1$s</string>
+    <string name="schedule_err_tool_params_object">도구 매개변수에 {} 같은 JSON 객체를 입력하세요.</string>
     <string name="schedule_run_failed_detail">실행 실패: %1$s</string>
     <string name="schedule_run_success_detail">실행 성공: %1$s</string>
     <string name="schedule_tool_advanced_hint">팁: 고급 기능은 보통 AI로 설명하는 것이 더 쉽습니다</string>
@@ -170,7 +170,6 @@
     <string name="runtime_upgrade_title">실행 환경이 분리되었습니다</string>
     <string name="runtime_upgrade_desc">이 버전은 Node 실행 환경을 APK에서 분리해 앱 크기를 크게 줄였습니다. 스크립트, MCP, 터미널을 사용하기 전에 한 번 설치하세요(약 76MB 다운로드, 설치 후 약 230MB).</string>
     <string name="terminal_send_to_ai_cd">이 결과를 AI에 보내기</string>
-    <string name="settings_provider_test_autofixed">사용 가능한 설정으로 자동 수정 후 저장했습니다: %1$s (%2$s).</string>
     <string name="memory_dream_title">기억 정리(Dream)</string>
     <string name="memory_dream_desc">기억 섹션을 다시 정리합니다. 게시 전 되돌리기 가능</string>
     <string name="memory_dream_start">시작</string>

@@ -50,7 +50,7 @@
     <string name="debug_export_failed_no_crash_logs">Export failed: no crash logs</string>
     <string name="debug_share_crash_zip_chooser">Share crash log ZIP</string>
     <string name="debug_share_failed_no_uri">Share failed: cannot get file URI</string>
-    <string name="debug_share_crash_log_chooser">Share crash log</string>
+    <string name="debug_share_crash_log_chooser">Share crash summary</string>
 
     <!-- Local analytics panel (AnalyticsSheet) -->
     <string name="debug_analytics_title">Local analytics</string>

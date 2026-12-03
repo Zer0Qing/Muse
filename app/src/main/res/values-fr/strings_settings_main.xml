@@ -2,4 +2,15 @@
 <resources>
     <string name="settings_provider_free_model_refreshed">Modèle gratuit mis à jour vers %1$s</string>
     <string name="settings_provider_free_model_refresh_failed">Échec de l\'actualisation du modèle gratuit : %1$s</string>
+    <string name="settings_backup_preview_check">Vérifier la sauvegarde</string>
+    <string name="settings_backup_preview_reading">Lecture de la sauvegarde…</string>
+    <string name="settings_backup_preview_title">Aperçu de la restauration</string>
+    <string name="settings_backup_preview_date">Sauvegarde du %1$s</string>
+    <string name="settings_backup_preview_has_settings">Inclut les paramètres de l’application</string>
+    <string name="settings_backup_preview_snapshot_chats">Conversations et données de l’application</string>
+    <string name="settings_backup_preview_snapshot_summaries">Résumés des conversations</string>
+    <string name="settings_backup_preview_snapshot_facts">Éléments de mémoire</string>
+    <string name="settings_backup_preview_declared">Les nombres proviennent de la sauvegarde.</string>
+    <string name="settings_backup_preview_legacy">Cette ancienne sauvegarde peut uniquement remplacer les données actuelles.</string>
+    <string name="settings_backup_preview_password_error">Vérifiez le mot de passe de cette sauvegarde, puis réessayez.</string>
 </resources>

@@ -2,8 +2,25 @@ package io.zer0.muse.workspace
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
+import io.zer0.common.Hashing
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
+import io.zer0.common.Result
+import io.zer0.common.resultOf
+import io.zer0.muse.data.artifact.ArtifactRepository
+import io.zer0.muse.data.artifact.WORKSPACE_FILE_ARTIFACT_TYPE
+import io.zer0.muse.data.artifact.WorkspaceArtifactMove
+import io.zer0.muse.data.artifact.WorkspaceArtifactReferenceUpdate
+import io.zer0.muse.data.artifact.WorkspaceFileArtifact
+import io.zer0.muse.terminal.TerminalJobRegistry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -23,7 +40,15 @@ import java.util.UUID
  *
  * @param context 应用 Context（用于定位 filesDir）
  */
-class WorkspaceManager(private val context: Context) {
+class WorkspaceManager internal constructor(
+    private val context: Context,
+    private val treeGrants: WorkspaceTreeGrants,
+    private val artifacts: ArtifactRepository? = null,
+) {
+    constructor(context: Context) : this(context, AndroidWorkspaceTreeGrants(context.contentResolver))
+
+    internal constructor(context: Context, artifacts: ArtifactRepository) :
+        this(context, AndroidWorkspaceTreeGrants(context.contentResolver), artifacts)
 
     /**
      * 默认挂载的根目录。
@@ -36,10 +61,8 @@ class WorkspaceManager(private val context: Context) {
     private val mountStore = WorkspaceMountStore(context)
 
     private val bindingStore = WorkspaceSessionBindingStore(context)
-
-    private val fsLock = Any()
-
-    private val fsCache = HashMap<String, WorkspaceFs>()
+    private val localStages = LocalWorkspaceStages(File(context.noBackupFilesDir, "workspace-stages"))
+    private val safStages = SafWorkspaceStages(File(context.noBackupFilesDir, "workspace-saf-stages"))
 
     /**
      * 按路径分配的写锁。同一文件的读—改—写串行，不同文件并行。
@@ -48,24 +71,76 @@ class WorkspaceManager(private val context: Context) {
      * [kotlinx.coroutines.sync.Mutex]，重入会等到超时。
      */
     private val pathLocks = WorkspacePathLock()
+    private val fileReferences = Mutex()
+
+    internal suspend fun <T> withFileReferences(block: suspend () -> T): T = fileReferences.withLock { block() }
 
     // ── 挂载管理 ──────────────────────────────────────────────────────────────
 
     /** 全部挂载，默认挂载排第一。 */
-    suspend fun mounts(): List<WorkspaceMount> = mountStore.mounts()
+    suspend fun mounts(): List<WorkspaceMount> = withContext(Dispatchers.IO) {
+        mountStore.mounts().map(::withCurrentGrant)
+    }
 
     /** 按标识查一条挂载。 */
-    suspend fun findMount(id: String): WorkspaceMount? = mountStore.find(id)
+    suspend fun findMount(id: String): WorkspaceMount? = withContext(Dispatchers.IO) {
+        mountStore.find(id)?.let(::withCurrentGrant)
+    }
 
     /**
      * 新增或更新一条挂载。
      *
      * 只登记授权，不动磁盘上的文件。
      */
-    suspend fun upsertMount(mount: WorkspaceMount): WorkspaceMountStore.MountStoreResult {
+    suspend fun upsertMount(mount: WorkspaceMount): WorkspaceMountStore.MountStoreResult = mutateMounts {
+        val previous = mountStore.find(mount.id)
+        if (previous != null && (previous.provider != mount.provider ||
+                previous.rootPath != mount.rootPath || previous.treeUri != mount.treeUri)
+        ) {
+            return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("目录位置已变化，请重新添加目录")
+        }
+        if (mount.provider == MountProvider.SAF && !withCurrentGrant(mount).canRead) {
+            return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("目录授权不可用，请重新选择目录")
+        }
+        mountStore.upsert(mount)
+    }
+
+    suspend fun registerSafDirectory(uri: Uri, id: String, label: String): WorkspaceMountStore.MountStoreResult = mutateMounts {
+        if (!DocumentsContract.isTreeUri(uri)) {
+            return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("请选择一个目录")
+        }
+        val existing = mountStore.mounts().firstOrNull { it.provider == MountProvider.SAF && it.treeUri == uri.toString() }
+        if (existing == null && mountStore.find(id) != null) {
+            return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("目录标识已存在，请重新添加")
+        }
+        val before = currentGrantModes(uri)
+            ?: return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("无法核对系统目录授权")
+        val confirmedModes = when {
+            acquireTreeGrant(uri, TREE_READ or TREE_WRITE) -> TREE_READ or TREE_WRITE
+            acquireTreeGrant(uri, TREE_READ) -> TREE_READ
+            else -> return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("无法保存目录授权，请重新选择目录")
+        }
+        val after = currentGrantModes(uri)
+            ?: return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("无法核对系统目录授权")
+        val added = after and before.inv()
+        if ((after and TREE_READ) == 0) {
+            releaseTreeGrant(uri, added)
+            return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("无法保存目录授权，请重新选择目录")
+        }
+        val mount = (existing ?: WorkspaceMount(
+            id = id,
+            label = label,
+            provider = MountProvider.SAF,
+            treeUri = uri.toString(),
+            createdAt = System.currentTimeMillis(),
+        )).copy(
+            capabilities = if ((after and confirmedModes and TREE_WRITE) != 0) WorkspaceMount.DEFAULT_CAPABILITIES
+                else WorkspaceMount.READ_ONLY_CAPABILITIES,
+            ownedGrantModes = (existing?.let { it.ownedGrantModes ?: before } ?: 0) or added,
+        )
         val result = mountStore.upsert(mount)
-        if (result is WorkspaceMountStore.MountStoreResult.Success) invalidateFs(mount.id)
-        return result
+        if (result is WorkspaceMountStore.MountStoreResult.Error) releaseTreeGrant(uri, added)
+        result
     }
 
     /**
@@ -75,13 +150,48 @@ class WorkspaceManager(private val context: Context) {
      *
      * @return 是否真的删掉了一条
      */
-    suspend fun removeMount(id: String): Boolean {
-        val removed = mountStore.remove(id)
-        if (removed) {
-            invalidateFs(id)
-            bindingStore.forgetMount(id)
+    suspend fun removeMount(id: String): Boolean = mutateMounts {
+        val mount = mountStore.find(id) ?: return@mutateMounts false
+        if (mount.system) return@mutateMounts false
+        if (mount.provider == MountProvider.SAF) {
+            val uri = mount.treeUri?.takeIf(String::isNotBlank)?.let(Uri::parse)
+            if (uri != null && !releaseTreeGrant(uri, mount.ownedGrantModes ?: (TREE_READ or TREE_WRITE))) {
+                return@mutateMounts false
+            }
         }
-        return removed
+        if (!bindingStore.forgetMount(id)) return@mutateMounts false
+        mountStore.remove(id)
+    }
+
+    private suspend fun <T> mutateMounts(block: suspend () -> T): T = withContext(Dispatchers.IO) {
+        mountMutationLock.withLock { withContext(NonCancellable) { block() } }
+    }
+
+    private fun acquireTreeGrant(uri: Uri, modes: Int): Boolean = resultOf { treeGrants.persist(uri, modes) }
+        .onError { _, error -> Logger.w(TAG, "无法保存系统目录授权", error) }.isSuccess
+
+    private fun releaseTreeGrant(uri: Uri, modes: Int): Boolean {
+        if (modes == 0) return true
+        val heldModes = resultOf { treeGrants.modes(uri) and modes }
+            .onError { _, error -> Logger.w(TAG, "无法核对待撤销的目录授权", error) }
+            .getOrNull() ?: return false
+        if (heldModes == 0) return true
+        return resultOf { treeGrants.release(uri, heldModes) }
+            .onError { _, error -> Logger.w(TAG, "无法撤销系统目录授权", error) }
+            .isSuccess
+    }
+
+    private fun currentGrantModes(uri: Uri): Int? = resultOf { treeGrants.modes(uri) }
+        .onError { _, error -> Logger.w(TAG, "无法核对系统目录授权", error) }
+        .getOrNull()
+
+    private fun withCurrentGrant(mount: WorkspaceMount): WorkspaceMount {
+        if (mount.provider != MountProvider.SAF) return mount
+        val uri = mount.treeUri?.takeIf(String::isNotBlank)?.let(Uri::parse)
+        val modes = uri?.let(::currentGrantModes) ?: 0
+        if ((modes and TREE_READ) == 0) return mount.copy(capabilities = emptySet())
+        if ((modes and TREE_WRITE) == 0) return mount.copy(capabilities = mount.capabilities - MountCapability.WRITE)
+        return mount
     }
 
     /** 记录一次使用时间，供界面排序。 */
@@ -93,8 +203,15 @@ class WorkspaceManager(private val context: Context) {
     suspend fun sessionMountIds(sessionId: String?): Set<String>? = bindingStore.allowedMountIds(sessionId)
 
     /** 设置某个会话可用的挂载；传空集合表示取消限制。 */
-    suspend fun setSessionMounts(sessionId: String, ids: Set<String>) {
-        bindingStore.setAllowed(sessionId, ids)
+    suspend fun setSessionMounts(sessionId: String, ids: Set<String>): Boolean =
+        replaceSessionMountScope(sessionId, ids.takeIf { it.isNotEmpty() })
+
+    internal suspend fun replaceSessionMountScope(sessionId: String, ids: Set<String>?): Boolean = mutateMounts {
+        if (!mountStore.mountIds().containsAll(ids.orEmpty()) || !bindingStore.replaceScope(sessionId, ids)) {
+            return@mutateMounts false
+        }
+        if (ids != null) TerminalJobRegistry.workspaceJobs.stopSession(sessionId)
+        true
     }
 
     // ── 内部：解析目标 ────────────────────────────────────────────────────────
@@ -118,11 +235,24 @@ class WorkspaceManager(private val context: Context) {
      * @param allowRoot 是否允许直接指向挂载根目录
      */
     private suspend fun target(path: String, need: MountCapability?, scope: Set<String>?, allowRoot: Boolean): Target {
-        val ids = mountStore.mountIds()
+        val available = mountStore.mounts()
+        val ids = available.mapTo(mutableSetOf()) { it.id }
+        val trimmed = path.trim()
+        val explicitId = when {
+            trimmed.endsWith(':') -> trimmed.dropLast(1)
+            else -> trimmed.substringBefore(WorkspacePathParser.PREFIX_SEPARATOR, "")
+        }
+        if (WorkspaceMount.isValidId(explicitId) && explicitId !in ids) {
+            throw WorkspaceIoException("挂载不存在: $explicitId")
+        }
         val parsed = WorkspacePathParser.parse(path, ids)
         val mountId = parsed.mountId ?: WorkspacePathParser.DEFAULT_MOUNT_ID
-        val mount = mountStore.find(mountId) ?: throw WorkspaceIoException("挂载不存在: $mountId")
-        checkVisible(mount, scope)
+        val configured = available.firstOrNull { it.id == mountId } ?: throw WorkspaceIoException("挂载不存在: $mountId")
+        checkVisible(configured, scope)
+        val mount = withCurrentGrant(configured)
+        if (configured.provider == MountProvider.SAF && mount.capabilities.isEmpty()) {
+            throw WorkspaceIoException("「${configured.label}」的目录授权不可用，请重新选择该目录")
+        }
         checkCapability(mount, need)
         checkPath(parsed, allowRoot)
         return Target(mount, parsed.relative, fsFor(mount), displayOf(mount, parsed.relative))
@@ -159,29 +289,17 @@ class WorkspaceManager(private val context: Context) {
         MountCapability.LIST -> "「${mount.label}」不能列目录"
     }
 
-    /** 取（并缓存）一条挂载的文件系统。 */
-    private fun fsFor(mount: WorkspaceMount): WorkspaceFs {
-        synchronized(fsLock) {
-            fsCache[mount.id]?.let { return it }
-            val fs = when (mount.provider) {
-                MountProvider.LOCAL -> {
-                    val root = mount.rootPath?.takeIf { it.isNotBlank() }
-                        ?: throw WorkspaceIoException("挂载「${mount.label}」缺少目录路径")
-                    LocalWorkspaceFs(File(root))
-                }
-                MountProvider.SAF -> {
-                    val uri = mount.treeUri?.takeIf { it.isNotBlank() }
-                        ?: throw WorkspaceIoException("挂载「${mount.label}」缺少目录授权")
-                    SafWorkspaceFs(context, Uri.parse(uri))
-                }
-            }
-            fsCache[mount.id] = fs
-            return fs
+    private fun fsFor(mount: WorkspaceMount): WorkspaceFs = when (mount.provider) {
+        MountProvider.LOCAL -> {
+            val root = mount.rootPath?.takeIf { it.isNotBlank() }
+                ?: throw WorkspaceIoException("挂载「${mount.label}」缺少目录路径")
+            LocalWorkspaceFs(File(root), localStages.takeIf { mount.canWrite })
         }
-    }
-
-    private fun invalidateFs(mountId: String) {
-        synchronized(fsLock) { fsCache.remove(mountId) }
+        MountProvider.SAF -> {
+            val uri = mount.treeUri?.takeIf { it.isNotBlank() }
+                ?: throw WorkspaceIoException("挂载「${mount.label}」缺少目录授权")
+            SafWorkspaceFs(context, Uri.parse(uri), safStages.takeIf { mount.canWrite })
+        }
     }
 
     /** 默认挂载用相对路径，其他挂载加回前缀，便于调用方原样回传。 */
@@ -198,12 +316,15 @@ class WorkspaceManager(private val context: Context) {
      *
      * 按键排序获取，`A→B` 与 `B→A` 并发时两边都从同一个键开始，不会互等。
      */
-    private suspend fun <T> lockedByBoth(first: Target, second: Target, block: suspend () -> T): T {
-        val keyA = pathLocks.keyOf(first.mount.id, first.relative)
-        val keyB = pathLocks.keyOf(second.mount.id, second.relative)
-        if (keyA == keyB) return lockedBy(first, block)
-        val (head, tail) = if (keyA < keyB) first to second else second to first
-        return lockedBy(head) { lockedBy(tail, block) }
+    private suspend fun <T> lockedByBoth(first: Target, second: Target, block: suspend () -> T): T =
+        lockedByPaths(first, second, block = block)
+
+    private suspend fun <T> lockedByPaths(vararg targets: Target, block: suspend () -> T): T {
+        val ordered = targets.associateBy { pathLocks.keyOf(it.mount.id, it.relative) }.toSortedMap().values.toList()
+        suspend fun lockNext(index: Int): T = if (index == ordered.size) block() else {
+            lockedBy(ordered[index]) { lockNext(index + 1) }
+        }
+        return lockNext(0)
     }
 
     // ── 目录与文件 ────────────────────────────────────────────────────────────
@@ -219,6 +340,9 @@ class WorkspaceManager(private val context: Context) {
      */
     suspend fun listDir(relativePath: String, scope: Set<String>? = null): ListResult = withContext(Dispatchers.IO) {
         try {
+            if ((relativePath.isBlank() || relativePath.trim() == "/") &&
+                scope != null && WorkspaceMount.MAIN_ID !in scope
+            ) return@withContext ListResult.Success(otherMountEntries(scope))
             val t = target(relativePath, MountCapability.LIST, scope, allowRoot = true)
             val entries = t.fs.list(t.relative).map { entry ->
                 WorkspaceEntry(
@@ -243,6 +367,7 @@ class WorkspaceManager(private val context: Context) {
     private suspend fun otherMountEntries(scope: Set<String>?): List<WorkspaceEntry> = mountStore.mounts()
         .filter { it.id != WorkspaceMount.MAIN_ID }
         .filter { scope == null || it.id in scope }
+        .map(::withCurrentGrant)
         .filter { it.canList }
         .map { mount ->
             WorkspaceEntry(
@@ -407,6 +532,35 @@ class WorkspaceManager(private val context: Context) {
         }
     }
 
+    internal suspend fun readTextSnapshot(relativePath: String, maxChars: Int, scope: Set<String>?): String? = withContext(Dispatchers.IO) {
+        require(maxChars in 1..(MAX_READ_BYTES / 4).toInt())
+        try {
+            val target = target(relativePath, MountCapability.READ, scope, allowRoot = false)
+            lockedBy(target) {
+                if (notTextResult(target) != null) return@lockedBy null
+                val maxBytes = maxChars * 4
+                val bytes = target.fs.readHead(target.relative, maxBytes + 1) ?: return@lockedBy null
+                if (bytes.size > maxBytes) return@lockedBy null
+                Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                    .takeIf { it.length <= maxChars }
+            }
+        } catch (error: WorkspaceIoException) {
+            io.zer0.common.Logger.w("WorkspaceManager", "Unable to read text snapshot: ${error.javaClass.simpleName}")
+            null
+        } catch (error: java.nio.charset.CharacterCodingException) {
+            io.zer0.common.Logger.w("WorkspaceManager", "Snapshot contains invalid UTF-8: ${error.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** 只读确认工作区里已有该相对路径，供附件复用受控副本时避免重复复制。 */
+    suspend fun resolveExisting(relativePath: String, scope: Set<String>? = null): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val t = target(relativePath, MountCapability.READ, scope, allowRoot = false)
+            t.relative.takeIf { t.fs.exists(it) }
+        }.getOrNull()
+    }
+
     /** 读原始字节（文档预览等二进制场景）。 */
     suspend fun readBytes(relativePath: String, scope: Set<String>? = null): ByteArray? = withContext(Dispatchers.IO) {
         runCatching {
@@ -415,7 +569,82 @@ class WorkspaceManager(private val context: Context) {
         }.getOrNull()
     }
 
-    /** 写文本文件（同一路径的写入串行，不同文件并行）。 */
+    internal suspend fun readPreviewBytes(relativePath: String, maxBytes: Int, scope: Set<String>? = null): ByteArray? = withContext(Dispatchers.IO) {
+        try {
+            val file = target(relativePath, MountCapability.READ, scope, allowRoot = false)
+            lockedBy(file) {
+                file.fs.readHead(file.relative, maxBytes + 1)?.takeIf { it.size <= maxBytes }
+            }
+        } catch (error: WorkspaceIoException) {
+            Logger.w(TAG, "无法读取文件预览", error)
+            null
+        }
+    }
+
+    internal suspend fun generatedFileState(relativePath: String, sessionId: String): GeneratedFileState = withContext(Dispatchers.IO) {
+        try {
+            val file = target(relativePath, MountCapability.WRITE, sessionMountIds(sessionId), allowRoot = false)
+            lockedBy(file) {
+                if (!file.fs.exists(file.relative)) return@lockedBy GeneratedFileState.Missing(file.display)
+                checkCapability(file.mount, MountCapability.READ)
+                val bytes = readGeneratedFileBytes(file)
+                if (bytes == null) GeneratedFileState.Unavailable
+                else GeneratedFileState.Existing(io.zer0.common.Hashing.sha256Hex(bytes))
+            }
+        } catch (error: WorkspaceIoException) {
+            Logger.w(TAG, "Unable to inspect generated file target: ${error.javaClass.simpleName}")
+            GeneratedFileState.Unavailable
+        }
+    }
+
+    internal suspend fun readGeneratedFile(relativePath: String, scope: Set<String>?): ByteArray? = withContext(Dispatchers.IO) {
+        try {
+            val file = target(relativePath, MountCapability.READ, scope, allowRoot = false)
+            lockedBy(file) { readGeneratedFileBytes(file) }
+        } catch (error: WorkspaceIoException) {
+            Logger.w(TAG, "Unable to read reviewed generated file: ${error.javaClass.simpleName}")
+            null
+        }
+    }
+
+    private suspend fun readGeneratedFileBytes(file: Target): ByteArray? {
+        val size = file.fs.size(file.relative)
+        if (size !in 1L..MAX_WRITE_BYTES) return null
+        return file.fs.readHead(file.relative, size.toInt() + 1)?.takeIf { it.size.toLong() == size }
+    }
+
+    internal sealed interface GeneratedFileState {
+        data class Missing(val path: String) : GeneratedFileState
+        data class Existing(val sha256: String) : GeneratedFileState
+        data object Unavailable : GeneratedFileState
+    }
+
+    /** 同一路径的检查和写入串行，已有目标保留原件。 */
+    internal suspend fun createGeneratedFile(relativePath: String, bytes: ByteArray, sessionId: String): GeneratedFileResult =
+        withContext(Dispatchers.IO) {
+            if (bytes.isEmpty() || bytes.size.toLong() > MAX_WRITE_BYTES) {
+                return@withContext GeneratedFileResult.Failed("产物为空或超过工作区写入上限")
+            }
+            try {
+                val scope = sessionMountIds(sessionId)
+                val file = target(relativePath, MountCapability.WRITE, scope, allowRoot = false)
+                lockedBy(file) {
+                    if (file.fs.exists(file.relative)) return@lockedBy GeneratedFileResult.Failed("目标已存在")
+                    bytes.inputStream().use {
+                        file.fs.writeStream(file.relative, it, MAX_WRITE_BYTES, replaceExisting = false)
+                    }
+                    GeneratedFileResult.Created(file.display)
+                }
+            } catch (error: WorkspaceIoException) {
+                GeneratedFileResult.Failed(error.message ?: "无法写入工作区产物")
+            }
+        }
+
+    internal sealed interface GeneratedFileResult {
+        data class Created(val path: String) : GeneratedFileResult
+        data class Failed(val reason: String) : GeneratedFileResult
+    }
+
     suspend fun writeFile(relativePath: String, content: String, scope: Set<String>? = null): OpResult = withContext(Dispatchers.IO) {
         if (content.toByteArray(Charsets.UTF_8).size.toLong() > MAX_WRITE_BYTES) {
             return@withContext OpResult.Error("内容过大,写入上限为 $MAX_WRITE_BYTES 字节")
@@ -567,14 +796,199 @@ class WorkspaceManager(private val context: Context) {
             if (src.mount.id != dst.mount.id) {
                 return@withContext OpResult.Error("不能跨挂载移动,请改用复制")
             }
-            lockedByBoth(src, dst) { src.fs.move(src.relative, dst.relative) }
-            OpResult.Success
+            withFileReferences {
+                recoverPendingFileReferences()
+                lockedByBoth(src, dst) { moveWithReferences(src, dst) }
+            }
         } catch (e: WorkspaceIoException) {
             OpResult.Error(e.message ?: "移动失败")
         }
     }
 
-    /** 复制（同一挂载内直接复制，跨挂载按字节搬运）。源与目标两条路径都上锁。 */
+    private suspend fun moveWithReferences(src: Target, dst: Target): OpResult {
+        val repository = artifacts
+        if (repository == null) {
+            src.fs.move(src.relative, dst.relative)
+            return OpResult.Success
+        }
+        val includesChildren = src.fs.isDirectory(src.relative)
+        val changes = resultOf {
+            repository.workspaceFileReferenceChanges(src.mount.id, src.relative, dst.relative, includesChildren)
+        }.onError { _, error -> Logger.w(TAG, "无法核对待移动文件的产物引用", error) }.getOrNull()
+            ?: return OpResult.Error("无法核对产物卡片，请重试")
+        if (changes.isEmpty()) {
+            src.fs.move(src.relative, dst.relative)
+            return OpResult.Success
+        }
+        if (!src.fs.exists(src.relative) || dst.fs.exists(dst.relative)) {
+            return OpResult.Error("源文件不存在或目标已存在")
+        }
+        val identity = src.mount.artifactMoveIdentity()
+        val digests = mutableMapOf<String, String?>()
+        val recorded = changes.map { change ->
+            val original = checkNotNull(WorkspaceFileArtifact.decode(change.previous))
+            val destination = checkNotNull(WorkspaceFileArtifact.decode(change.next))
+            val hash = digests.getOrPut(original.path) {
+                resultOf {
+                    fileFingerprint(target(original.path, MountCapability.READ, setOf(src.mount.id), allowRoot = false))
+                }.onError { _, error -> Logger.w(TAG, "无法核对产物文件内容: ${error?.javaClass?.simpleName}") }.getOrNull()
+            }
+            val verifiedHash = hash?.takeIf { original.contentSha256 == null || it == original.contentSha256 }
+            val intent = WorkspaceArtifactMove(src.display, dst.display, destination.path, identity, verifiedHash)
+            change.copy(next = original.copy(pendingMove = intent).encode())
+        }
+        val publish = changes.zip(recorded) { change, entry -> change.copy(previous = entry.next) }
+        val rollback = recorded.map { it.copy(previous = it.next, next = it.previous) }
+        currentCoroutineContext().ensureActive()
+        return withContext(NonCancellable) {
+            val recordedIntent = resultOf { repository.updateWorkspaceFileReferences(recorded) }
+                .onError { _, error -> Logger.w(TAG, "保存产物移动记录失败", error) }
+            if (recordedIntent.isError) return@withContext OpResult.Error("无法保存产物移动记录，请重试")
+            val moved = resultOf { src.fs.move(src.relative, dst.relative) }
+            if (moved is Result.Error) {
+                if (src.fs.exists(src.relative) && !dst.fs.exists(dst.relative)) clearMoveIntents(repository, rollback)
+                return@withContext OpResult.Error(moved.message)
+            }
+            val updated = resultOf { repository.updateWorkspaceFileReferences(publish) }
+                .onError { _, error -> Logger.w(TAG, "更新移动后的产物引用失败", error) }
+            if (updated.isSuccess) {
+                OpResult.Success
+            } else {
+                val restored = resultOf { dst.fs.move(dst.relative, src.relative) }
+                    .onError { _, error -> Logger.w(TAG, "无法恢复产物的原文件位置", error) }
+                if (restored.isSuccess) {
+                    clearMoveIntents(repository, rollback)
+                    OpResult.Error("产物卡片更新失败，文件已恢复到原位置")
+                } else {
+                    OpResult.Error("文件已移到 ${dst.display}，产物卡片的位置待核对")
+                }
+            }
+        }
+    }
+
+    private suspend fun clearMoveIntents(repository: ArtifactRepository, rollback: List<WorkspaceArtifactReferenceUpdate>) {
+        resultOf { repository.updateWorkspaceFileReferences(rollback) }
+            .onError { _, error -> Logger.w(TAG, "清除产物移动记录失败", error) }
+    }
+
+    internal suspend fun recoverFileReferences() = withContext(Dispatchers.IO) {
+        withFileReferences { recoverPendingFileReferences() }
+    }
+
+    internal suspend fun isArtifactFileAvailable(file: WorkspaceFileArtifact, sessionId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            if (file.pendingMove != null) return@withContext false
+            resultOf {
+                val source = target(file.path, MountCapability.READ, sessionMountIds(sessionId), allowRoot = false)
+                val digest = file.contentSha256
+                if (digest != null) fileFingerprint(source) == digest
+                else source.fs.readHead(source.relative, 1) != null
+            }.onError { _, error -> Logger.w(TAG, "无法打开产物文件: ${error?.javaClass?.simpleName}") }
+                .getOrNull() == true
+        }
+
+    internal enum class RelinkArtifactResult { SAVED, FILE_UNAVAILABLE, DIFFERENT_FILE, RECORD_CHANGED, FAILED }
+
+    internal suspend fun relinkArtifactFile(
+        id: String,
+        expectedContent: String,
+        selectedPath: String,
+    ): RelinkArtifactResult = withContext(Dispatchers.IO) {
+        val repository = artifacts ?: return@withContext RelinkArtifactResult.FAILED
+        if (ProcessWriteGate.restoring) return@withContext RelinkArtifactResult.FAILED
+        val generation = ProcessWriteGate.generation
+        withFileReferences {
+            resultOf {
+                val card = repository.getById(id)
+                if (card == null || card.type != WORKSPACE_FILE_ARTIFACT_TYPE || card.content != expectedContent) {
+                    return@resultOf RelinkArtifactResult.RECORD_CHANGED
+                }
+                val file = WorkspaceFileArtifact.decode(card.content) ?: return@resultOf RelinkArtifactResult.RECORD_CHANGED
+                mountMutationLock.withLock {
+                    val selected = try {
+                        target(selectedPath, MountCapability.READ, sessionMountIds(card.sessionId), allowRoot = false)
+                    } catch (error: WorkspaceIoException) {
+                        Logger.w(TAG, "无法读取重新选择的产物文件: ${error.javaClass.simpleName}")
+                        return@withLock RelinkArtifactResult.FILE_UNAVAILABLE
+                    }
+                    lockedBy(selected) {
+                        val digest = fileFingerprint(selected) ?: return@lockedBy RelinkArtifactResult.FILE_UNAVAILABLE
+                        val name = selected.relative.substringAfterLast('/')
+                        if (!matchesArtifactFile(file, selected, name, digest)) return@lockedBy RelinkArtifactResult.DIFFERENT_FILE
+                        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@lockedBy RelinkArtifactResult.FAILED
+                        val updated = file.copy(path = selected.display, fileName = name, pendingMove = null, contentSha256 = digest)
+                        if (repository.updateWorkspaceFileReference(id, expectedContent, updated)) RelinkArtifactResult.SAVED
+                        else RelinkArtifactResult.RECORD_CHANGED
+                    }
+                }
+            }.onError { _, error -> Logger.w(TAG, "无法更新产物文件位置", error) }
+                .getOrNull() ?: RelinkArtifactResult.FAILED
+        }
+    }
+
+    private suspend fun matchesArtifactFile(file: WorkspaceFileArtifact, selected: Target, name: String, digest: String): Boolean {
+        file.recoverySha256?.let { return digest == it }
+        return selected.fs.size(selected.relative) == file.sizeBytes &&
+            name.substringAfterLast('.', "").equals(file.fileName.substringAfterLast('.', ""), ignoreCase = true)
+    }
+
+    private suspend fun recoverPendingFileReferences() {
+        val repository = artifacts ?: return
+        val generation = ProcessWriteGate.generation
+        if (ProcessWriteGate.restoring) return
+        val rows = resultOf { repository.pendingWorkspaceFileReferences() }
+            .onError { _, error -> Logger.w(TAG, "无法读取未完成的产物移动", error) }
+            .getOrNull() ?: return
+        for ((row, file) in rows) {
+            val pending = file.pendingMove ?: continue
+            resultOf {
+                resolveInterruptedMove(file, pending) { recovered ->
+                    if (!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation) {
+                        repository.updateWorkspaceFileReferences(listOf(WorkspaceArtifactReferenceUpdate(row.id, row.content, recovered.encode())))
+                    }
+                }
+            }
+                .onError { _, error -> Logger.w(TAG, "恢复产物引用失败", error) }
+        }
+    }
+
+    private suspend fun resolveInterruptedMove(
+        file: WorkspaceFileArtifact,
+        pending: WorkspaceArtifactMove,
+        writeReference: suspend (WorkspaceFileArtifact) -> Unit,
+    ) {
+        val src = target(pending.sourceRoot, MountCapability.READ, scope = null, allowRoot = false)
+        if (src.mount.artifactMoveIdentity() != pending.mountIdentity) return
+        val scope = setOf(src.mount.id)
+        val dst = target(pending.destinationRoot, MountCapability.READ, scope, allowRoot = false)
+        if (dst.mount.artifactMoveIdentity() != pending.mountIdentity) return
+        val moved = file.afterMove(src.mount.id, src.relative, dst.relative, includesChildren = true) ?: return
+        if (moved.path != pending.destinationPath || pending.sha256 == null) return
+        val oldFile = target(file.path, MountCapability.READ, scope, allowRoot = false)
+        val newFile = target(moved.path, MountCapability.READ, scope, allowRoot = false)
+        lockedByPaths(src, dst, oldFile, newFile) {
+            val sourceExists = src.fs.exists(src.relative)
+            val destinationExists = dst.fs.exists(dst.relative)
+            when {
+                sourceExists && !destinationExists && fileFingerprint(oldFile) == pending.sha256 ->
+                    writeReference(file.copy(pendingMove = null))
+                !sourceExists && destinationExists && fileFingerprint(newFile) == pending.sha256 ->
+                    writeReference(moved.copy(pendingMove = null))
+                else -> Unit
+            }
+        }
+    }
+
+    private suspend fun fileFingerprint(file: Target): String? {
+        val size = file.fs.size(file.relative)
+        // 产物写入有上限。多读一个字节可识别提供方过期的文件大小。
+        if (size !in 0L..MAX_WRITE_BYTES) return null
+        return file.fs.readHead(file.relative, size.toInt() + 1)
+            ?.takeIf { it.size.toLong() == size }
+            ?.let { Hashing.sha256Hex(it) }
+    }
+
+    /** 复制（同一挂载内直接复制，跨挂载流式搬运）。源与目标两条路径都上锁。 */
     suspend fun copy(from: String, to: String, scope: Set<String>? = null): OpResult = withContext(Dispatchers.IO) {
         try {
             val src = target(from, MountCapability.READ, scope, allowRoot = false)
@@ -592,9 +1006,11 @@ class WorkspaceManager(private val context: Context) {
             return OpResult.Success
         }
         if (src.fs.isDirectory(src.relative)) return OpResult.Error("跨挂载只能复制单个文件")
-        val bytes = src.fs.readBytes(src.relative)
-            ?: return OpResult.Error("读取源文件失败: ${src.display}")
-        bytes.inputStream().use { dst.fs.writeStream(dst.relative, it, MAX_WRITE_BYTES) }
+        val input = workspaceIo("读取源文件") {
+            src.fs.contentUri(src.relative)
+                ?.let(context.contentResolver::openInputStream)
+        } ?: return OpResult.Error("读取源文件失败: ${src.display}")
+        input.use { dst.fs.writeStream(dst.relative, it, MAX_WRITE_BYTES) }
         return OpResult.Success
     }
 
@@ -654,6 +1070,7 @@ class WorkspaceManager(private val context: Context) {
         }
         return mountStore.mounts()
             .filter { scope == null || it.id in scope }
+            .map(::withCurrentGrant)
             .filter { MountCapability.READ in it.capabilities }
             .map { Target(it, "", fsFor(it), it.id) }
     }
@@ -747,6 +1164,8 @@ class WorkspaceManager(private val context: Context) {
                     ?: queryDisplayName(uri)
                     ?: "imported-file"
                 importInto(dir, sanitizeImportedName(rawName), uri, scope)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: WorkspaceIoException) {
                 FileImportResult.Error(e.message ?: "文件导入失败")
             } catch (e: Exception) {
@@ -754,6 +1173,54 @@ class WorkspaceManager(private val context: Context) {
                 FileImportResult.Error("文件导入失败: ${e.message}")
             }
         }
+
+    /** 导出到系统文件选择器刚创建的文档；失败时尝试移除本次创建的副本。 */
+    internal suspend fun exportToNewDocument(relativePath: String, destination: Uri, scope: Set<String>? = null): FileExportResult =
+        withContext(Dispatchers.IO) {
+            if (!DocumentsContract.isDocumentUri(context, destination)) return@withContext FileExportResult.FAILED
+            val resolver = context.contentResolver
+            var completed = false
+            var distinctDocument = true
+            var cleanupFailed = false
+            try {
+                val source = target(relativePath, MountCapability.READ, scope, allowRoot = false)
+                lockedBy(source) {
+                    val sourceUri = source.fs.contentUri(source.relative)
+                        ?: throw WorkspaceIoException("找不到要导出的文件")
+                    if (sourceUri == destination) {
+                        distinctDocument = false
+                        throw WorkspaceIoException("导出位置与原文件相同")
+                    }
+                    val input = resolver.openInputStream(sourceUri) ?: throw WorkspaceIoException("无法读取原文件")
+                    input.use { stream ->
+                        val output = resolver.openOutputStream(destination)
+                            ?: throw WorkspaceIoException("无法写入所选位置")
+                        val operation = currentCoroutineContext()
+                        output.use { copyWorkspaceStream(stream, it, Long.MAX_VALUE) { operation.ensureActive() } }
+                    }
+                }
+                completed = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w(TAG, "导出工作区文件失败", error)
+            } finally {
+                if (!completed && distinctDocument) {
+                    cleanupFailed = withContext(NonCancellable) {
+                        resultOf { DocumentsContract.deleteDocument(resolver, destination) }
+                            .onError { _, error -> Logger.w(TAG, "无法清理未完成的导出文件", error) }
+                            .getOrNull() != true
+                    }
+                }
+            }
+            when {
+                completed -> FileExportResult.SAVED
+                cleanupFailed -> FileExportResult.INCOMPLETE
+                else -> FileExportResult.FAILED
+            }
+        }
+
+    internal enum class FileExportResult { SAVED, FAILED, INCOMPLETE }
 
     /**
      * 持锁的导入本体：先在「目标目录 + 基础文件名」这把锁下算序号，再落盘。
@@ -975,6 +1442,7 @@ class WorkspaceManager(private val context: Context) {
 
     companion object {
         private const val TAG = "WorkspaceManager"
+        private val mountMutationLock = Mutex()
 
         /** 默认挂载的目录名。 */
 

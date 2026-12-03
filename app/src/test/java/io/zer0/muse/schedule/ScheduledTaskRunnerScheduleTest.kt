@@ -1,15 +1,93 @@
 package io.zer0.muse.schedule
 
+import io.zer0.muse.data.schedule.ScheduledTaskEntity
+import io.zer0.muse.data.schedule.pausedCopy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 
 /**
  * R-TEST-11: 定时任务下次触发时间 + 主动消息免打扰窗口纯逻辑测试。
  */
 class ScheduledTaskRunnerScheduleTest {
+    @Test
+    fun taskConditionsCanCrossMidnightWithoutChangingInclusiveHours() {
+        assertTrue(ScheduledTaskRunner.matchesScheduledHours(23, 22, 6))
+        assertTrue(ScheduledTaskRunner.matchesScheduledHours(6, 22, 6))
+        assertFalse(ScheduledTaskRunner.matchesScheduledHours(7, 22, 6))
+        assertTrue(ScheduledTaskRunner.matchesScheduledHours(12, 12, 12))
+        assertFalse(ScheduledTaskRunner.matchesScheduledHours(13, 12, 12))
+    }
+
+    @Test
+    fun upcomingRunsUseTheSchedulerAndOmitItsSentinel() {
+        val now = 1_700_000_000_000L
+        val period = 3_600_000L
+        assertEquals(
+            listOf(now + period, now + 2 * period, now + 3 * period),
+            ScheduledTaskRunner.previewUpcomingRuns("hourly", "", onceAt = 0, now = now),
+        )
+        assertEquals(
+            listOf(now + period),
+            ScheduledTaskRunner.previewUpcomingRuns("once", "", onceAt = now + period, now = now),
+        )
+        assertTrue(ScheduledTaskRunner.previewUpcomingRuns("cron", "0 0 30 2 *", onceAt = 0, now = now).isEmpty())
+    }
+
+    @Test
+    fun dailyScheduleUsesOnlySelectedHourAndMinutePairs() {
+        val zone = ZoneId.systemDefault()
+        val date = LocalDateTime.of(2026, 2, 10, 0, 0)
+        fun at(hour: Int, minute: Int, daysLater: Long = 0) =
+            date.plusDays(daysLater).withHour(hour).withMinute(minute).atZone(zone).toInstant().toEpochMilli()
+
+        val morning = LocalTime.of(8, 5)
+        val evening = LocalTime.of(18, 40)
+        val expression = DailyScheduleTimes.encode(listOf(evening, morning, evening))
+        assertEquals(listOf(morning, evening), DailyScheduleTimes.editableTimes(expression))
+        assertEquals(listOf(morning), DailyScheduleTimes.editableTimes("5 8 * * *"))
+        assertEquals(
+            listOf(at(8, 5), at(18, 40), at(8, 5, daysLater = 1)),
+            ScheduledTaskRunner.previewUpcomingRuns("daily", expression, onceAt = 0, now = at(7, 0)),
+        )
+        val advance = ScheduledTaskRunner.computeNextRunAnchored("daily", expression, at(8, 5), at(19, 0))
+        assertEquals(at(8, 5, daysLater = 1), advance.nextRunAt)
+        assertEquals(1, advance.missedCount)
+    }
+
+    @Test
+    fun taskCopyKeepsItsRulesAndClearsPreviousDeliveryState() {
+        val original = ScheduledTaskEntity(
+            id = "original",
+            name = "Original",
+            prompt = "Task",
+            interval = "once",
+            enabled = true,
+            nextRunAt = 123,
+            lastRunAt = 23,
+            dedicatedSessionId = "original-session",
+            conditionJson = """{"type":"network_available"}""",
+            nextTaskIdsJson = """["child"]""",
+            parentTaskId = "parent",
+            retryCount = 2,
+        )
+
+        val copy = original.pausedCopy("copy", "Copy", 456L)
+
+        assertFalse(copy.enabled)
+        assertEquals("once", copy.interval)
+        assertEquals(original.conditionJson, copy.conditionJson)
+        assertEquals(0L, copy.nextRunAt)
+        assertEquals(0L, copy.lastRunAt)
+        assertEquals("", copy.dedicatedSessionId)
+        assertEquals("", copy.nextTaskIdsJson)
+        assertEquals("", copy.parentTaskId)
+        assertEquals(0, copy.retryCount)
+    }
 
     @Test
     fun `interval modes compute fixed offsets`() {

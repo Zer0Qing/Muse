@@ -1,6 +1,7 @@
 package io.zer0.muse.automation.tools
 
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.automation.core.AutomationManager
 import io.zer0.muse.automation.core.DeviceCommandPolicy
 import io.zer0.muse.automation.core.ScreenChange
@@ -11,6 +12,7 @@ import io.zer0.muse.tools.ToolOutcome
 import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.tools.ToolRiskLevel
 import io.zer0.muse.tools.WorkflowJournal
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 /**
@@ -30,13 +32,15 @@ class AutomationTools(
     private val workflowJournal: WorkflowJournal? = null,
     private val virtualDisplayClient: VirtualDisplayClient? = null,
     private val virtualDisplayManager: VirtualDisplayServerManager? = null,
-    private val nodeScriptExecutor: (suspend (String, Long) -> io.zer0.muse.tools.script.SkillEngineResult)? = null,
+    private val nodeScriptExecutor: (suspend (String, Long, String?) -> io.zer0.muse.tools.script.SkillEngineResult)? = null,
     /**
      * 自动化总闸（设置里的「允许屏幕自动化」）。返回 false 时所有动作/感知工具都快速失败，
      * 并告诉模型去设置页打开 —— 用户需要一次停掉所有动手能力的刹车。
      * 默认恒为 true：单测/未接线场景保持既有行为。
      */
     private val automationEnabled: suspend () -> Boolean = { true },
+    private val recognizeScreenText: (suspend (ByteArray) -> String)? = null,
+    private val workflowRecovery: DeviceWorkflowRecovery? = workflowJournal?.let(::DeviceWorkflowRecovery),
 ) {
     /** 所有 automation_workflow 工具调用共享的 lease 台账，按 run_id 隔离虚拟屏释放权。 */
     private val displayLeases = VirtualDisplayLeaseRegistry()
@@ -111,15 +115,20 @@ class AutomationTools(
             ToolRegistry.ToolDef(
                 name = "screen_read",
                 description = "读取当前屏幕内容。返回控件树摘要(文字/按钮/输入框及其坐标)," +
-                    "用于判断界面上有什么、该点哪里。在做任何点击操作前应先调用此工具。",
+                    "用于判断界面上有什么、该点哪里。在做任何点击操作前应先调用此工具。" +
+                    "控件没有文字时，可启用本地 OCR 补充可读内容。",
                 parameters = mapOf(
                     "query" to "可选,只返回包含该关键词的控件",
+                    "allow_ocr" to "可选。true 时在控件树缺少匹配文字时使用本地 OCR，结果不带可点击坐标。",
                 ),
                 required = emptySet(),
                 riskLevel = ToolRiskLevel.HIGH,
             ),
         ) { args ->
             val info = manager.readScreen()
+            if (info.requiresUserAction()) {
+                return@registerGuarded "当前屏幕有受保护的输入或系统确认，请用户处理后重新读取。"
+            }
             val query = args["query"]?.takeIf { q -> q.isNotBlank() }
             val nodes = if (query != null) {
                 info.nodes.filter { n ->
@@ -129,6 +138,12 @@ class AutomationTools(
             } else {
                 info.nodes
             }
+            val hasLabels = nodes.any { !it.text.isNullOrBlank() || !it.contentDescription.isNullOrBlank() }
+            if (args["allow_ocr"].equals("true", ignoreCase = true) && !hasLabels) {
+                readLocalScreenText(query)?.let { text ->
+                    return@registerGuarded "来源：本地 OCR（仅文字）\n$text"
+                }
+            }
             // 发一个观察 id：后续 screen_tap 可以带上它，
             // 期间只要界面变了（或有新的读屏），这个 id 就作废，点击会被拒绝。
             val observation = io.zer0.muse.automation.core.AutomationObservationRegistry.record(
@@ -136,12 +151,12 @@ class AutomationTools(
                 fingerprint = io.zer0.muse.automation.core.AutomationObservationRegistry.fingerprintOf(
                     info.packageName,
                     info.activityName,
-                    nodes.mapNotNull { it.text },
+                    info.nodes.mapNotNull { it.text },
                 ),
                 now = System.currentTimeMillis(),
             )
             buildString {
-                appendLine(info.toSummary(nodes.size.coerceAtMost(50)))
+                appendLine(info.copy(nodes = nodes).toSummary(maxNodes = 50))
                 if (nodes.isNotEmpty()) {
                     appendLine("---")
                     appendLine("可点击的关键控件:")
@@ -193,6 +208,25 @@ class AutomationTools(
         }
 
         // ── 操作类 ──────────────────────────────────────────
+    }
+
+    private suspend fun readLocalScreenText(query: String?): String? {
+        val recognize = recognizeScreenText ?: return null
+        val text = resultOf {
+            val screenshot = manager.screenshot() ?: return@resultOf ""
+            if (!automationEnabled() || manager.readScreen().requiresUserAction()) return@resultOf ""
+            withTimeoutOrNull(2_500) { recognize(screenshot) }.orEmpty()
+        }.onError { _, error ->
+            Logger.w("AutomationTools", "Local screen OCR failed: " + error?.javaClass?.simpleName)
+        }.getOrNull() ?: return null
+        val matched = text.lineSequence()
+            .map(String::trim)
+            .filter { it.isNotEmpty() && (query == null || it.contains(query, ignoreCase = true)) }
+            .distinct()
+            .take(40)
+            .joinToString("\n")
+            .take(4_000)
+        return io.zer0.muse.privacy.PiiGuard.mask(matched).first.takeIf(String::isNotBlank)
     }
 
     /** 点击类：坐标点击、按文字语义点击。 */
@@ -609,45 +643,62 @@ class AutomationTools(
         registerOutcomeWithContext(
             registry,
             ToolRegistry.ToolDef(
-                name = "automation_workflow",
+                name = io.zer0.muse.tools.DEVICE_WORKFLOW_TOOL,
                 description = "执行可恢复的受控手机工作流，按序运行前台语义动作与 virtual_* 虚拟屏动作；" +
                     "支持 launch/tap_text/input_text/swipe/back/home/wait/read、虚拟屏操作，以及 node_script 执行应用沙盒内 Node 脚本。" +
                     "node_script 可访问应用沙盒文件、网络和子进程；脚本结果使用 Keystore 加密保存于恢复日志。每步失败即停，执行前需审批。" +
                     "**你已经知道该点哪里/该输什么**时用它：确定性执行、可断点续跑、不消耗视觉 token；" +
                     "不知道界面长什么样时改用 ui_agent（视觉模型边看边点）。",
                 parameters = mapOf(
-                    "steps" to "必填 JSON 数组，最多 20 步；支持 " +
+                    "steps" to "首次运行必填。续跑可省略，使用本机保存的原步骤。JSON 数组最多 20 步；支持 " +
                         "virtual_ensure/virtual_launch/virtual_tap/virtual_tap_text/virtual_swipe/" +
                         "virtual_text/virtual_key/virtual_wait/virtual_read/virtual_close；" +
                         "virtual_tap_text 支持 text/exact/maxSwipes/verifyText，在虚拟屏内有界滚动并验证点击；" +
+                        "textFrom / verifyTextFrom 使用从 1 开始的前序步骤编号，只传文本；read 支持 outputViewId 选取唯一控件。" +
                         "node_script 步骤使用 code/timeoutMs (1-300 秒)，失败按未知副作用处理",
-                    "run_id" to "可选。恢复之前中断的工作流；首次运行留空会生成新的 runId",
-                    "retry_unknown" to "可选。某步骤崩溃时结果可能未知；仅在确认后设 true 才重试该动作",
+                    "run_id" to "仅用于在原会话恢复之前返回的运行编号。首次留空。待核对步骤需由用户在自动化设置处理。",
+                    "retry_unknown" to "旧字段，保留兼容。请在手机上确认当前断点的重试。",
                 ),
-                required = setOf("steps"),
                 riskLevel = ToolRiskLevel.HIGH,
             ),
         ) { args, executionContext ->
-            val json = args["steps"]?.trim()
-                ?: return@registerOutcomeWithContext ToolOutcome.error("错误:缺少 steps 参数")
-            val steps = AutomationWorkflowParser.parse(json).getOrElse { error ->
-                return@registerOutcomeWithContext ToolOutcome.error("错误:steps 无效:${error.message}")
+            val requestedRun = args["run_id"]?.trim()?.takeIf { it.isNotBlank() }
+            val steps = args["steps"]?.trim()?.let { json ->
+                AutomationWorkflowParser.parse(json).getOrElse { error ->
+                    return@registerOutcomeWithContext ToolOutcome.error("错误:steps 无效:${error.message}")
+                }
             }
-            val runId = args["run_id"]?.trim().takeIf { !it.isNullOrBlank() } ?: "automation-${UUID.randomUUID()}"
-            val retryUnknown = args["retry_unknown"]?.equals("true", ignoreCase = true) == true
-            AutomationWorkflow(
+            if (requestedRun == null && steps == null) return@registerOutcomeWithContext ToolOutcome.error("首次运行需要提供 steps。")
+            val runId = requestedRun ?: "automation-${UUID.randomUUID()}"
+            val owner = DeviceWorkflowRecovery.owner(executionContext)
+            val recovery = workflowRecovery
+            val sessionScript: (suspend (String, Long) -> io.zer0.muse.tools.script.SkillEngineResult)? =
+                nodeScriptExecutor?.let { runScript ->
+                    { code, timeoutMs -> runScript(code, timeoutMs, executionContext?.sessionId) }
+                }
+            val workflow = AutomationWorkflow(
                 manager,
                 workflowJournal,
                 virtualDisplayClient,
                 virtualDisplayManager,
-                nodeScriptExecutor,
+                sessionScript,
                 displayLeases,
-            ).run(
-                steps = steps,
-                runId = runId,
-                retryUnknown = retryUnknown,
-                onProgress = { msg -> executionContext?.onProgress?.invoke(msg) },
             )
+            val progress: (String) -> Unit = { message -> executionContext?.onProgress?.invoke(message) }
+            when {
+                recovery != null && owner != null -> {
+                    val result = workflow.runManaged(
+                        steps, runId, owner, requestedRun != null, recovery,
+                        beforeSteps = executionContext?.onDeviceWorkflowStarted,
+                        mayExecute = executionContext?.mayExecute,
+                        onProgress = progress,
+                    )
+                    if (!result.isError) executionContext?.onDeviceWorkflowCompleted?.invoke(runId)
+                    result
+                }
+                requestedRun != null -> ToolOutcome.error("当前入口无法证明运行归属，请从原会话续跑。")
+                else -> workflow.run(checkNotNull(steps), runId, onProgress = progress)
+            }
         }
     }
 

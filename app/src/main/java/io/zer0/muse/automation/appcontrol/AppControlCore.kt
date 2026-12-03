@@ -54,7 +54,10 @@ sealed interface AppActionResult {
      * 该动作当前**不可能**完成（缺通道 / 目标不允许 / 包名非法）。
      * [action] 指出需要哪一种能力，模型据此向用户说明或改用别的方案。
      */
-    data class Unavailable(val reason: UnavailableReason) : AppActionResult
+    data class Unavailable(
+        val reason: UnavailableReason,
+        val candidatePackages: List<String> = emptyList(),
+    ) : AppActionResult
 
     /** 已尝试执行但失败（通道在、命令失败）。 */
     data class Failed(val message: String) : AppActionResult
@@ -79,6 +82,8 @@ enum class UnavailableReason {
 
     /** 设备上找不到该包（或受 Android 11+ 包可见性限制看不见）。 */
     PACKAGE_NOT_FOUND,
+
+    AMBIGUOUS_TARGET,
 
     /** 需要 Shell 或 Root，但两者都没有。 */
     NEED_SHELL_OR_ROOT,
@@ -178,22 +183,34 @@ object AppControlCore {
         AppControlAction.LAUNCH, AppControlAction.OPEN_APP_SETTINGS -> null
     }
 
+    internal fun reportsSuccess(action: AppControlAction, exitCode: Int, output: String): Boolean {
+        if (exitCode != 0) return false
+        val lines = output.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+        return when (action) {
+            AppControlAction.FORCE_STOP -> lines.isEmpty()
+            AppControlAction.CLEAR_DATA, AppControlAction.UNINSTALL -> lines == listOf("Success")
+            AppControlAction.LAUNCH, AppControlAction.OPEN_APP_SETTINGS -> false
+        }
+    }
+
     /**
      * 在候选列表里按"包名精确 → 包名忽略大小写 → 名称包含"逐级匹配。
      *
      * 模型给用户的往往是"微信"而不是 `com.tencent.mm`，所以名称匹配是必要能力；
      * 但顺序必须是确定性降级，避免同音应用被随机选中。
      */
-    fun matchApp(apps: List<InstalledAppInfo>, query: String): InstalledAppInfo? {
+    fun matchApp(apps: List<InstalledAppInfo>, query: String): InstalledAppInfo? =
+        matchCandidates(apps, query).singleOrNull()
+
+    internal fun matchCandidates(apps: List<InstalledAppInfo>, query: String): List<InstalledAppInfo> {
         val q = query.trim()
-        return if (q.isEmpty()) {
-            null
-        } else {
-            apps.firstOrNull { it.packageName == q }
-                ?: apps.firstOrNull { it.packageName.equals(q, ignoreCase = true) }
-                ?: apps.firstOrNull { it.label.equals(q, ignoreCase = true) }
-                ?: apps.firstOrNull { it.label.contains(q, ignoreCase = true) }
-        }
+        if (q.isEmpty()) return emptyList()
+        apps.firstOrNull { it.packageName == q }?.let { return listOf(it) }
+        val byPackage = apps.filter { it.packageName.equals(q, ignoreCase = true) }
+        if (byPackage.isNotEmpty()) return byPackage
+        val byLabel = apps.filter { it.label.equals(q, ignoreCase = true) }
+        if (byLabel.isNotEmpty()) return byLabel
+        return apps.filter { it.label.contains(q, ignoreCase = true) }
     }
 
     /** 渲染应用列表（给模型看；按名称排序，标注系统应用与自身）。 */

@@ -7,8 +7,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 
 class RuntimeManifestSource(
     private val context: Context,
@@ -31,15 +29,14 @@ class RuntimeManifestSource(
     private suspend fun fetchRemote(abi: String, id: RuntimeId): ManifestCandidate? = withContext(Dispatchers.IO) {
         val url = "$remoteBaseUrl/manifest-$abi.json"
         try {
-            val connection = (URL(url).openConnection() as? HttpURLConnection)
-                ?: throw IllegalArgumentException("远程清单必须使用 HTTP(S) 连接")
-            connection.apply {
-                connectTimeout = REMOTE_TIMEOUT_MS
-                readTimeout = REMOTE_TIMEOUT_MS
-                instanceFollowRedirects = true
+            val connection = GuardedHttpConnector.openGuarded(url) { connection ->
+                connection.connectTimeout = REMOTE_TIMEOUT_MS
+                connection.readTimeout = REMOTE_TIMEOUT_MS
+                connection.instanceFollowRedirects = false
             }
             try {
                 val status = connection.responseCode
+                GuardedHttpConnector.checkResolved(connection.url.toString(), connection)
                 if (status !in 200..299) {
                     Logger.i(TAG, "远程清单不可用（HTTP $status），改用内置")
                     return@withContext null

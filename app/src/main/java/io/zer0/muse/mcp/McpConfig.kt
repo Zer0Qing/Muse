@@ -216,43 +216,27 @@ data class McpServerConfig(
      */
     fun resolvedHeaders(): Map<String, String> {
         val result = headers.toMutableMap()
-        if (authToken.isNotBlank() && !result.containsKey("Authorization")) {
+        if (authToken.isNotBlank() && result.keys.none { it.equals("Authorization", ignoreCase = true) }) {
             result["Authorization"] = "Bearer $authToken"
         }
         return result
     }
 
     /**
-     * M-05: 返回 authToken 已加密(走 [SecureKeyStore.encrypt])的副本,供持久化前调用。
-     * 空值原样保留(不加密空值)。与 WebServerConfig.encrypted 行为一致。
+     * 自定义请求头的值可包含凭据，写入设置前统一走 [SecureKeyStore.encrypt]。
      */
     suspend fun encrypted(): McpServerConfig = copy(
-        headers = headers.mapValues { (key, value) ->
-            if (isSensitiveHeader(key)) SecureKeyStore.encrypt(value) else value
-        },
+        headers = headers.mapValues { (_, value) -> SecureKeyStore.encrypt(value) },
         authToken = SecureKeyStore.encrypt(authToken),
         environment = environment.mapValues { (_, value) -> SecureKeyStore.encrypt(value) },
         feishuAuth = feishuAuth.encrypted(),
     )
 
-    private fun isSensitiveHeader(key: String): Boolean {
-        val normalized = key.lowercase()
-        return normalized.contains("authorization") ||
-            normalized.contains("api-key") ||
-            normalized.contains("apikey") ||
-            normalized.contains("token") ||
-            normalized.contains("secret") ||
-            normalized.contains("password")
-    }
-
     /**
-     * M-05: 返回 authToken 已解密(走 [SecureKeyStore.decrypt])的副本,供从持久化层读出后调用。
-     * 旧版明文由 decrypt 透传(兼容)。与 WebServerConfig.decrypted 行为一致。
+     * [SecureKeyStore.decrypt] 沿用旧请求头保存的明文值，读取旧配置时无需重新填写。
      */
     suspend fun decrypted(): McpServerConfig = copy(
-        headers = headers.mapValues { (key, value) ->
-            if (isSensitiveHeader(key)) SecureKeyStore.decrypt(value) else value
-        },
+        headers = headers.mapValues { (_, value) -> SecureKeyStore.decrypt(value) },
         authToken = SecureKeyStore.decrypt(authToken),
         environment = environment.mapValues { (_, value) -> SecureKeyStore.decrypt(value) },
         feishuAuth = feishuAuth.decrypted(),

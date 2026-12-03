@@ -149,6 +149,7 @@ import io.zer0.muse.ui.settings.MoodSkinOverlay
 import io.zer0.muse.ui.speech.SpeechInput
 import io.zer0.muse.ui.speech.TtsControllerWidget
 import io.zer0.muse.ui.speech.VoiceConversationMode
+import io.zer0.muse.ui.speech.VoiceConversationOrigin
 import io.zer0.muse.ui.speech.VoiceMessageStore
 import io.zer0.muse.ui.speech.VoicePlaybackController
 import io.zer0.muse.ui.theme.MuseAnimation
@@ -615,6 +616,7 @@ fun ChatScreen(
     var currentMatchIndex by rememberSaveable { mutableStateOf(0) }
     // P1-1: 实时语音对话全屏模式开关(语音对话状态机接线到聊天页)
     var showVoiceConversation by remember { mutableStateOf(false) }
+    var voiceConversationOrigin by remember { mutableStateOf<VoiceConversationOrigin?>(null) }
     // v2.x: 委员会 — 从对话召唤临时群聊讨论(结论经 DeferredResultStore 回灌本条会话)
     var showCommitteeDialog by remember { mutableStateOf(false) }
     // 命中列表:当前会话已加载消息中,内容含查询词(忽略大小写)的消息 id;空查询或未开启查找时返回空。
@@ -1372,26 +1374,35 @@ fun ChatScreen(
     // v1.49: 移除 Vosk 离线识别后,语音输入改为两条路径:
     //  - 有 API Key(DashScope/Step):长按录音 + 松开识别 + 上滑取消(走 ChatViewModel API 路径)
     //  - 无 API Key(SYSTEM):长按麦克风 → 松开 → 弹出系统语音识别 Intent → 回调填文本
-    val onSpeechResult: (String) -> Unit = { text ->
-        if (text.isNotBlank()) {
-            val current = viewModel.state.value.input
-            val merged = if (current.isBlank()) text else "$current $text"
-            viewModel.updateInput(merged)
-        }
-    }
-
     // SYSTEM 路径:系统语音识别 Intent launcher(无 API Key 时的 fallback)
-    var systemRecording by rememberSaveable { mutableStateOf(false) }
+    var systemRecording by remember { mutableStateOf(false) }
+    var systemSpeechTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var systemSpeechInFlight by rememberSaveable { mutableStateOf(false) }
     val speechLauncher =
         rememberLauncherForActivityResult(
             contract = ActivityResultContracts.StartActivityForResult(),
         ) { result ->
             systemRecording = false
+            val target = systemSpeechTarget
+            systemSpeechTarget = null
+            systemSpeechInFlight = false
             val text = SpeechInput.parseResult(result.resultCode, result.data?.extras)
-            if (text != null) {
-                onSpeechResult(text)
-            }
+            if (text != null) viewModel.applySystemVoiceDraft(target, text)
         }
+    val launchSystemSpeech: () -> Unit = launchSpeech@{
+        if (systemSpeechInFlight) return@launchSpeech
+        val target = systemSpeechTarget
+        if (target != null && target == viewModel.composerRecipient()) {
+            systemSpeechInFlight = speechLauncher.launchSafely(
+                SpeechInput.createIntent(context.getString(R.string.speech_speak_prompt)),
+                context,
+                context.getString(R.string.chat_voice_not_ready),
+            )
+            if (!systemSpeechInFlight) systemSpeechTarget = null
+        } else {
+            systemSpeechTarget = null
+        }
+    }
 
     // P6-B2: RECORD_AUDIO 运行时权限申请(API 录音路径需要,SYSTEM Intent 路径由系统处理)
     val micPermissionLauncher =
@@ -1448,37 +1459,12 @@ fun ChatScreen(
     // 插件斜杠命令：候选列表 + 执行。结果写回输入框，不写聊天历史。
     val pluginCommandHost = io.zer0.muse.ui.plugin.rememberPluginCommandHost(setInput = viewModel::updateInput)
     val pluginCommandScope = rememberCoroutineScope()
-    // 系统助理投递的上下文（P1-04）：填进输入框，由用户决定发不发。
-    // 已有草稿时追加而不是覆盖 —— 助理不该把用户刚写的东西弄没。
-    LaunchedEffect(Unit) {
-        io.zer0.muse.ui.assist.AssistInbox.pending.collect { prompt ->
-            if (!prompt.isNullOrBlank()) {
-                val existing = viewModel.state.value.input
-                viewModel.updateInput(if (existing.isBlank()) prompt else existing + "\n\n" + prompt)
-                io.zer0.muse.ui.assist.AssistInbox.consume()
-            }
-        }
-    }
 
-    // v1.135: 媒体选择 launcher — 同时支持图片和视频。
-    // 照片按钮点击后走统一视觉媒体选择器;视频会被提取关键帧降级为图片发送。
-    // 前端修复 (持久化-11): OCR 标记改 rememberSaveable,进程重建后选图回调仍按原意图处理
-    var imagePickAsOcr by rememberSaveable { mutableStateOf(false) }
-    // 相册支持批量选择：一次选多张图，逐个加入待发送队列。
-    // 2026-11-20(P2-2):改用 GetMultipleContents 而不是 PickMultipleVisualMedia ——
-    // 后者依赖系统照片选择器(GMS/新版系统组件)，在没有 GMS 的设备上直接不可用。
-    // DocumentsUI 是 AOSP 基础组件，任何设备都有。
-    val visualMediaLauncher =
-        rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.GetMultipleContents(),
-        ) { uris ->
-            uris.forEach { uri ->
-                when (context.contentResolver.getType(uri)?.startsWith("video/")) {
-                    true -> viewModel.pickVideo(uri, context)
-                    else -> viewModel.pickImage(uri, context, imagePickAsOcr)
-                }
-            }
-        }
+    val pickVisualMedia = rememberVisualAttachmentPicker(
+        maxItems = ImageGenCoordinator.MAX_PENDING_IMAGES,
+        currentRecipient = viewModel::visualAttachmentRecipient,
+        onSelected = { request, uris -> viewModel.pickVisualAttachments(request, uris, context) },
+    )
 
     // v2.6.6: 通用文件附件 —— 支持音频、PDF 等 PickVisualMedia 选不到的类型。
     // v1.0.74: 聊天背景(聊天/Agent 共用) — 设置页可自定义,背景图铺在消息层下面
@@ -1803,6 +1789,7 @@ fun ChatScreen(
                                                 onOpenWorkspace(path)
                                             },
                                             onDismiss = { showWorkspacePick = false },
+                                            sessionId = effectiveSessionId,
                                         )
                                     }
                                     LaunchedEffect(isStreaming) {
@@ -1873,6 +1860,24 @@ fun ChatScreen(
                                                                         },
                                                                     ),
                                                                 )
+                                                            }
+                                                        },
+                                                    ),
+                                                    MuseFloatingActionItem(
+                                                        key = "voice_conversation",
+                                                        icon = MuseIcons.microphone,
+                                                        label = stringResource(R.string.voice_conversation_open),
+                                                        enabled = effectiveSessionId != null && !isStreaming && !state.isDrawMode &&
+                                                            !state.asrState.isRecording && !systemRecording,
+                                                        onClick = {
+                                                            effectiveSessionId?.let { sessionId ->
+                                                                voiceConversationOrigin = VoiceConversationOrigin(
+                                                                    sessionId,
+                                                                    state.currentAssistant?.id ?: "default",
+                                                                    io.zer0.common.ProcessWriteGate.generation,
+                                                                )
+                                                                showTopMenu = false
+                                                                showVoiceConversation = true
                                                             }
                                                         },
                                                     ),
@@ -2049,6 +2054,7 @@ fun ChatScreen(
                                     toolName = approval.toolName,
                                     argumentsPreview = approval.argumentsPreview,
                                     argumentsFull = approval.argumentsFull,
+                                    pluginInstallPreview = approval.pluginInstallPreview,
                                     onApprove = { viewModel.approveToolCall(approval.toolCallId) },
                                     onDeny = { reason -> viewModel.denyToolCall(approval.toolCallId, reason) },
                                     onPersistPolicy = { policy ->
@@ -2276,18 +2282,7 @@ fun ChatScreen(
                                             quickMessages = state.quickMessages,
                                             // Phase 8.6: 多模态图片输入
                                             pendingImages = state.pendingImages,
-                                            onPickImage = { asOcr ->
-                                                imagePickAsOcr = asOcr
-                                                runCatching {
-                                                    visualMediaLauncher.launch(
-                                                        "image/*",
-                                                    )
-                                                }.onFailure {
-                                                    viewModel.reportError(
-                                                        context.getString(R.string.chat_err_open_image_picker, it.message),
-                                                    )
-                                                }
-                                            },
+                                            onPickImage = { asOcr -> pickVisualMedia(asOcr, true) },
                                             // v0.53: 工具菜单中最近相册图片点击直接加入待发送
                                             onPickGalleryImage = { uri ->
                                                 viewModel.pickImage(uri, context, asOcr = false)
@@ -2319,7 +2314,8 @@ fun ChatScreen(
                                             asrStatus = state.asrState.status,
                                             asrErrorMessage = state.asrState.errorMessage,
                                             recordingAmplitudes = state.asrState.amplitudes,
-                                            onStartRecording = {
+                                            onStartRecording = startRecording@{
+                                                if (systemSpeechInFlight) return@startRecording false
                                                 if (viewModel.shouldUseApiRecording()) {
                                                     // API 路径:先检查 RECORD_AUDIO 权限,未授权则申请
                                                     val granted =
@@ -2333,7 +2329,7 @@ fun ChatScreen(
                                                         if (!ok) {
                                                             val err = viewModel.state.value.asrState.errorMessage
                                                                 ?.takeIf { it.isNotBlank() }
-                                                                ?: context.getString(R.string.asr_missing_api_key_error)
+                                                                ?: context.getString(R.string.chat_voice_not_ready)
                                                             MuseToast.show(err)
                                                         }
                                                         ok
@@ -2354,17 +2350,15 @@ fun ChatScreen(
                                                         MuseToast.show(context.getString(R.string.chat_voice_not_ready))
                                                         false
                                                     } else {
-                                                        // 返回 false:不进入"录音中"状态(系统 Intent 会接管 UI)
-                                                        // 实际 launch 在松手时触发,避免长按期间反复 launch
+                                                        systemSpeechTarget = viewModel.composerRecipient() ?: return@startRecording false
                                                         systemRecording = true
                                                         true
                                                     }
                                                 }
                                             },
                                             onStopRecording = {
-                                                if (viewModel.shouldUseApiRecording()) {
-                                                    // 语音输入说完就发：识别文本落定后自动发送一次。
-                                                    viewModel.stopStreamingAsrAndSend()
+                                                if (!systemRecording) {
+                                                    viewModel.stopStreamingAsr()
                                                 } else {
                                                     systemRecording = false
                                                     // v1.95: 仅首次使用提示,后续直接调起系统 Intent
@@ -2374,25 +2368,17 @@ fun ChatScreen(
                                                             sheetState.asrTipDialogShown = true
                                                             settings.saveAsrTipShown(true)
                                                         } else {
-                                                            resultOf {
-                                                                speechLauncher.launch(
-                                                                    SpeechInput.createIntent(
-                                                                        context.getString(R.string.speech_speak_prompt),
-                                                                    ),
-                                                                )
-                                                            }.onError { msg, _ ->
-                                                                // v1.98: 移除弹窗提示,静默处理
-                                                                Logger.w("ChatScreen", "启动语音识别失败: $msg")
-                                                            }
+                                                            launchSystemSpeech()
                                                         }
                                                     }
                                                 }
                                             },
                                             onCancelRecording = {
-                                                if (viewModel.shouldUseApiRecording()) {
+                                                if (!systemRecording) {
                                                     viewModel.cancelStreamingAsr()
                                                 } else {
                                                     systemRecording = false
+                                                    systemSpeechTarget = null
                                                 }
                                                 // SYSTEM 路径无取消概念(尚未 launch Intent)
                                             },
@@ -3228,6 +3214,13 @@ fun ChatScreen(
                                                     onShareSession = onShareSession,
                                                     // F-2: 跨会话转发
                                                     onForward = onForward,
+                                                    onSaveChecklist = if (!isStreaming && msg.role == MessageRole.ASSISTANT &&
+                                                        msg.content.isNotBlank()
+                                                    ) {
+                                                        { viewModel.saveReplyChecklist(msg.id.toString()) }
+                                                    } else {
+                                                        null
+                                                    },
                                                     onFork = onFork,
                                                     // v1.48: 长按菜单"删除消息"
                                                     onDeleteMessage = onDeleteMessage,
@@ -3907,7 +3900,7 @@ fun ChatScreen(
                     sheetState = sheetState,
                     viewModel = viewModel,
                     knowledgeDocs = knowledgeDocs,
-                    speechLauncher = speechLauncher,
+                    onLaunchSystemSpeech = launchSystemSpeech,
                     ioScope = ioScope,
                     onOpenPromptTemplateManager = onOpenPromptTemplateManager,
                 )
@@ -3933,9 +3926,9 @@ fun ChatScreen(
                 )
             }
 
-            // P1-1: 实时语音对话全屏模式 — 从顶部菜单「语音对话」进入(语音对话状态机接线到聊天页)
             AnimatedVisibility(
                 visible = showVoiceConversation,
+                modifier = Modifier.zIndex(11f),
                 // v2.x: 裸 fade 换令牌(时长随系统动画缩放)
                 enter =
                 androidx.compose.animation.fadeIn(
@@ -3946,10 +3939,13 @@ fun ChatScreen(
                     animationSpec = MuseMotion.tween(MuseAnimation.NORMAL_MS),
                 ),
             ) {
-                VoiceConversationMode(
-                    onClose = { showVoiceConversation = false },
-                    viewModel = viewModel,
-                )
+                voiceConversationOrigin?.let { origin ->
+                    VoiceConversationMode(
+                        onClose = { showVoiceConversation = false },
+                        viewModel = viewModel,
+                        origin = origin,
+                    )
+                }
             }
         } // CompositionLocalProvider(页面级玻璃源)
     } // 背景 Box(v1.0.74 自定义聊天背景)

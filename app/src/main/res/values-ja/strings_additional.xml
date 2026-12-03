@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="restore_isolation_title">復元を再試行してください</string>
+    <string name="restore_isolation_message">ローカル復元が完了しませんでした。保護コピーは保持され、このセッションでは書き込みが制限されています。アプリを再起動して再試行してください。</string>
+    <string name="restore_isolation_restart_hint">再起動して再試行</string>
+    <string name="tool_reminder_status_undelivered">期限が過ぎましたが配信されていません。通知権限を確認するか、手動で処理してください。</string>
+    <string name="agent_follow_up_watcher_notify_paused">通知は一時停止中です。バックグラウンド予定がオフです。オンにすると配信を再開します。</string>
+</resources>

@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.ui.common.form.MuseTextAction
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -31,9 +32,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -46,11 +49,16 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.web.WebServer
 import io.zer0.muse.web.WebServerConfig
+import io.zer0.muse.web.a2a.A2aConnection
+import io.zer0.muse.web.a2a.PhoneTaskAccess
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import java.security.SecureRandom
+import java.text.DateFormat
+import java.util.Date
 
 /** 访问地址与 PIN 需要「一眼看到」的信息快照，组合成一屏之内的展示单元。 */
 private data class WebAccessSnapshot(
@@ -154,7 +162,128 @@ fun WebAccessPage(onBack: () -> Unit) {
                 onRegeneratePin = ::regeneratePin,
             )
         }
+        item(key = "a2a_connections") {
+            A2aConnectionsGroup(webServer)
+        }
+        item(key = "a2a_phone_tasks") {
+            A2aPhoneTaskApprovals(webServer, isRunning)
+        }
+        item(key = "a2a_workflow_runs") {
+            A2aWorkflowRuns(webServer)
+        }
     }
+}
+
+@Composable
+private fun A2aConnectionsGroup(server: WebServer) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var attempt by remember { mutableStateOf(0) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<A2aConnection?>(null) }
+    var revoking by remember { mutableStateOf(false) }
+    var updatingAccess by remember { mutableStateOf<String?>(null) }
+    val connectionsFlow = remember(server, attempt) {
+        server.a2aConnections.catch { error ->
+            Logger.w("A2aConnections", "Unable to read connections: ${error.javaClass.simpleName}")
+            loadFailed = true
+        }
+    }
+    val connections by connectionsFlow.collectAsStateWithLifecycle(initialValue = null)
+    if (connections == null && !loadFailed) return
+
+    CardGroup(title = { Text(stringResource(R.string.a2a_connections_title)) }) {
+        when {
+            loadFailed -> {
+                item(headlineContent = { Text(stringResource(R.string.a2a_connections_load_failed)) })
+                actionItem(stringResource(R.string.common_retry), onClick = {
+                    loadFailed = false
+                    attempt++
+                })
+            }
+            connections.isNullOrEmpty() -> item(headlineContent = { Text(stringResource(R.string.a2a_connections_empty)) })
+            else -> for (connection in connections.orEmpty()) {
+                item(
+                    key = connection.id,
+                    headlineContent = { Text(a2aConnectionName(connection), maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = {
+                        val expiry = DateFormat.getDateTimeInstance(
+                            DateFormat.SHORT, DateFormat.SHORT, context.resources.configuration.locales[0],
+                        ).format(Date(connection.expiresAt))
+                        Text(stringResource(R.string.a2a_connection_expires, expiry))
+                    },
+                    trailingContent = {
+                        MuseTextAction(text = stringResource(R.string.a2a_connection_revoke), onClick = { pending = connection }, enabled = !revoking)
+                    },
+                )
+                for (access in PhoneTaskAccess.entries) {
+                    val label = when (access) {
+                        PhoneTaskAccess.APP_LAUNCH -> R.string.a2a_phone_access
+                        PhoneTaskAccess.WORKFLOW_RESULT -> R.string.a2a_workflow_share_access
+                        PhoneTaskAccess.WORKFLOW_RUN -> R.string.a2a_workflow_run_access
+                    }
+                    switchItem(
+                        key = "phone-access:${connection.id}:${access.name}",
+                        title = stringResource(label),
+                        checked = connection.grantFor(access) != null,
+                        enabled = updatingAccess == null && !revoking,
+                        onCheckedChange = { enabled ->
+                            updatingAccess = connection.id
+                            scope.launch {
+                                try {
+                                    resultOf { server.setA2aPhoneTaskAccess(connection.id, enabled, access) }
+                                        .onSuccess { changed ->
+                                            if (!changed) MuseToast.show(context.getString(R.string.a2a_phone_task_unavailable))
+                                        }
+                                        .onError { _, error ->
+                                            Logger.w("A2aConnections", "Unable to update phone task access", error)
+                                            MuseToast.show(context.getString(R.string.a2a_phone_access_failed))
+                                        }
+                                } finally {
+                                    updatingAccess = null
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    pending?.let { connection ->
+        val dismiss = { if (!revoking) pending = null }
+        MuseDialog(
+            title = stringResource(R.string.a2a_connection_revoke_title, a2aConnectionName(connection)),
+            content = { Text(stringResource(R.string.a2a_connection_revoke_effect)) },
+            confirmText = stringResource(R.string.a2a_connection_revoke),
+            confirmEnabled = !revoking,
+            onDismissRequest = dismiss,
+            onDismiss = dismiss,
+            destructive = true,
+            onConfirm = {
+                revoking = true
+                scope.launch {
+                    try {
+                        resultOf { server.revokeA2aConnection(connection.id) }
+                            .onSuccess { pending = null }
+                            .onError { _, error ->
+                                Logger.w("A2aConnections", "Unable to revoke connection: ${error?.javaClass?.simpleName}")
+                                MuseToast.show(context.getString(R.string.a2a_connection_revoke_failed))
+                            }
+                    } finally {
+                        revoking = false
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+internal fun a2aConnectionName(connection: A2aConnection): String = if (connection.name.isBlank()) {
+    stringResource(R.string.a2a_connection_unnamed, connection.shortId)
+} else {
+    stringResource(R.string.a2a_connection_named, connection.name, connection.shortId)
 }
 
 /** 连接服务的状态和凭据。 */

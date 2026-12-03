@@ -7,12 +7,11 @@ import kotlinx.serialization.Serializable
 /**
  * v1.58: Prompt 模板 — 预置场景提示词(写作/翻译/总结/代码/学习/创意)。
  *
- * 用户可从输入栏 plus 菜单进入模板库,选择模板一键插入输入框。
+ * 用户可从输入栏菜单进入模板库，预览后插入草稿。
  * 与 QuickMessage(快捷短句 chips)区分:模板库是完整的长 prompt。
  *
  * 占位符语法说明(L-PT1):
- * - PromptTemplate 使用单括号占位符(如 {主题}),需用户手动替换或由调用方替换;
- *   模板内容仅作为初始文本插入输入框,不做自动变量渲染。
+ * - 自定义模板使用 {？主题} 或 {?Topic} 标记需填写的字段。内置模板沿用单括号。
  * - QuickMessage 使用双括号占位符(如 {{input}}),由 QuickMessageRepository.renderTemplate
  *   自动渲染(input/clipboard/date)。两者语义不同,勿混用。
  *

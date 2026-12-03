@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_chat_install_identity">버전 %1$s · 게시자 %2$s · %3$s</string>
+    <string name="plugin_chat_install_trust_effect">승인하면 이 기기의 신뢰 목록에 게시자가 추가됩니다. 지문: %1$s</string>
+    <string name="plugin_chat_install_review_more">설치 상세 보기</string>
+    <string name="plugin_market_skipped_entries">호환되지 않는 항목 %1$d개를 건너뛰었습니다.</string>
+    <string name="plugin_market_runtime_hint">스크립트 플러그인에는 실행 환경이 필요합니다. 테마와 설정에는 필요하지 않습니다.</string>
+    <string name="plugin_market_skills_hint">SKILL.md 스킬 패키지를 가져옵니다.</string>
+    <string name="plugin_market_mcp_hint">MCP 설정을 가져오거나 기존 서버에 연결합니다.</string>
+</resources>

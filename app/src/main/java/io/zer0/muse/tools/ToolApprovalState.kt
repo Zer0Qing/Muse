@@ -30,7 +30,10 @@ sealed class ToolApprovalState {
      * 覆盖值会由 [io.zer0.muse.tools.ToolOrchestrator] 合并进 [io.zer0.ai.core.ToolCall.arguments]
      * 的 JSON 中再执行工具。
      */
-    data class Approved(val argOverrides: Map<String, String> = emptyMap()) : ToolApprovalState()
+    data class Approved(
+        val argOverrides: Map<String, String> = emptyMap(),
+        val pluginInstall: io.zer0.muse.data.plugin.market.ApprovedPluginInstall? = null,
+    ) : ToolApprovalState()
 
     /**
      * 这次调用没被放行。

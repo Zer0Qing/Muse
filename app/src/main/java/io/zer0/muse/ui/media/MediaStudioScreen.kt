@@ -22,6 +22,7 @@ import io.zer0.muse.data.media.MediaAssetStorage
 import io.zer0.muse.data.media.MediaGenTaskEntity
 import io.zer0.muse.data.media.MediaGenerationManager
 import io.zer0.muse.data.media.StudioImageRequest
+import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.form.MuseCapsuleTab
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseTopBar
@@ -56,6 +57,9 @@ fun MediaStudioScreen(
     val tasks by manager.observeTasks().collectAsStateWithLifecycle(initialValue = emptyList())
     val assets by manager.observeAssets().collectAsStateWithLifecycle(initialValue = emptyList())
     val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val activeProviderId by settings.activeProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
+    val imageDefaults by settings.imageGenConfigFlow.collectAsStateWithLifecycle(initialValue = null)
+    val videoDefaults by settings.videoGenConfigFlow.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
 
     val activeCount = tasks.count {
@@ -107,38 +111,51 @@ fun MediaStudioScreen(
 
             when (selectedTab) {
                 MediaStudioTab.IMAGE -> {
-                    MediaStudioImageTab(
-                        providers = providers,
-                        activeTasks = tasks.filter {
-                            it.kind == MediaGenTaskEntity.KIND_IMAGE &&
-                                (it.status == MediaGenTaskEntity.STATUS_RUNNING || it.status == MediaGenTaskEntity.STATUS_QUEUED)
-                        },
-                        prefillRequest = imagePrefillRequest,
-                        onConsumePrefill = { imagePrefillRequest = null },
-                        onOpenMediaSettings = onOpenMediaSettings,
-                        onSubmit = { req ->
-                            manager.submitImageTask(req)
-                        },
-                        onCancelTask = manager::cancelTask,
-                        scope = scope,
-                    )
+                    val defaults = imageDefaults
+                    if (defaults == null) {
+                        MuseSpinner()
+                    } else {
+                        MediaStudioImageTab(
+                            providers = providers,
+                            defaults = defaults,
+                            activeProviderId = activeProviderId,
+                            activeTasks = tasks.filter {
+                                it.kind == MediaGenTaskEntity.KIND_IMAGE &&
+                                    (it.status == MediaGenTaskEntity.STATUS_RUNNING || it.status == MediaGenTaskEntity.STATUS_QUEUED)
+                            },
+                            prefillRequest = imagePrefillRequest,
+                            onConsumePrefill = { imagePrefillRequest = null },
+                            onOpenMediaSettings = onOpenMediaSettings,
+                            onSubmit = { req ->
+                                manager.submitImageTask(req)
+                            },
+                            onCancelTask = manager::cancelTask,
+                            scope = scope,
+                        )
+                    }
                 }
                 MediaStudioTab.VIDEO -> {
-                    MediaStudioVideoTab(
-                        providers = providers,
-                        activeTasks = tasks.filter {
-                            it.kind == MediaGenTaskEntity.KIND_VIDEO &&
-                                (it.status == MediaGenTaskEntity.STATUS_RUNNING || it.status == MediaGenTaskEntity.STATUS_QUEUED)
-                        },
-                        prefillRefUri = videoPrefillRefUri,
-                        onConsumePrefillRef = { videoPrefillRefUri = null },
-                        onOpenMediaSettings = onOpenMediaSettings,
-                        onSubmit = { req ->
-                            manager.submitVideoTask(req)
-                        },
-                        onCancelTask = manager::cancelTask,
-                        scope = scope,
-                    )
+                    val defaults = videoDefaults
+                    if (defaults == null) {
+                        MuseSpinner()
+                    } else {
+                        MediaStudioVideoTab(
+                            providers = providers,
+                            defaults = defaults,
+                            activeTasks = tasks.filter {
+                                it.kind == MediaGenTaskEntity.KIND_VIDEO &&
+                                    (it.status == MediaGenTaskEntity.STATUS_RUNNING || it.status == MediaGenTaskEntity.STATUS_QUEUED)
+                            },
+                            prefillRefUri = videoPrefillRefUri,
+                            onConsumePrefillRef = { videoPrefillRefUri = null },
+                            onOpenMediaSettings = onOpenMediaSettings,
+                            onSubmit = { req ->
+                                manager.submitVideoTask(req)
+                            },
+                            onCancelTask = manager::cancelTask,
+                            scope = scope,
+                        )
+                    }
                 }
                 MediaStudioTab.GALLERY -> {
                     MediaStudioGalleryTab(

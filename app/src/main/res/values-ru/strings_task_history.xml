@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_history_title">История выполнения</string>
+    <string name="agent_history_search">Поиск по истории</string>
+    <string name="agent_history_no_matches">Совпадений нет</string>
+    <string name="agent_history_show_earlier">Показать более ранние записи</string>
+    <string name="agent_history_outputs">Результаты в рабочей области</string>
+    <string name="agent_history_file_current">Текущий файл рабочей области</string>
+    <string name="agent_history_read_failed">Не удалось загрузить историю. Откройте задачу ещё раз.</string>
+    <string name="agent_history_output_unavailable">Не удалось открыть предпросмотр. Возможно, файл перемещён или доступ к папке отозван.</string>
+    <string name="agent_history_planned">Задача добавлена в план</string>
+    <string name="agent_history_instructions_updated">Инструкции обновлены</string>
+    <string name="agent_history_run_started">Запуск %1$d начат</string>
+    <string name="agent_history_run_finished">Запуск %1$d: %2$s</string>
+    <string name="agent_history_run_execution_ended">Выполнение завершено</string>
+    <string name="agent_history_step">Запуск %1$d · Шаг %2$d</string>
+    <string name="agent_history_review">Проверка результата: %1$s</string>
+    <string name="agent_history_usage">Входные токены: %1$d, выходные: %2$d</string>
+    <string name="agent_history_usage_coverage">Данные об использовании получены для %1$d из %2$d ответов модели</string>
+    <string name="agent_history_approval_requested">Запрошено одобрение</string>
+    <string name="agent_history_approved">Одобрено</string>
+    <string name="agent_history_denied">Отклонено</string>
+    <string name="agent_history_approval_expired">Срок одобрения истёк</string>
+    <string name="agent_history_approval_invalidated">Одобрение недействительно</string>
+    <string name="agent_history_approval_cancelled">Одобрение отменено</string>
+    <string name="agent_history_source_workspace">Рабочая область</string>
+    <string name="agent_history_source_knowledge">База знаний</string>
+    <string name="agent_history_source_memory">Память</string>
+    <string name="agent_history_source_web">Источники в интернете</string>
+    <string name="agent_history_source_phone">Экран телефона</string>
+    <string name="agent_history_source_mcp">Сервис MCP</string>
+    <string name="agent_history_source_tool">Инструмент</string>
+</resources>

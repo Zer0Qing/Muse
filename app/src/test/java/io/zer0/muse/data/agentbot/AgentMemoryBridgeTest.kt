@@ -1,5 +1,8 @@
 package io.zer0.muse.data.agentbot
 
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.mockk
 import io.zer0.memory.fact.FactStore
 import io.zer0.memory.runtime.DedupPinnedRequest
 import io.zer0.memory.runtime.DedupPinnedResult
@@ -20,6 +23,7 @@ import io.zer0.memory.runtime.SaveMemoryResult
 import io.zer0.memory.runtime.UnpinMemoryRequest
 import io.zer0.memory.runtime.UnpinMemoryResult
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantRepository
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,6 +38,43 @@ import org.junit.Test
  * 内存/事实的存取规则由 memory 模块自己的测试保证。
  */
 class AgentMemoryBridgeTest {
+
+    @Test
+    fun explicitPreferenceUsesTheConfirmedSpaceAndRejectsForeignScope() = runTest {
+        val assistant = AssistantEntity(id = "assistant-writer", name = "Writer", memoryEnabled = true)
+        val assistants = mockk<AssistantRepository>()
+        coEvery { assistants.getById(assistant.id) } returns assistant
+        val memory = mockk<MemoryUseCases>()
+        val request = io.mockk.slot<SaveMemoryRequest>()
+        coEvery { memory.save(capture(request)) } returns SaveMemoryResult.Saved(7L)
+        val bridge = AgentMemoryBridge(
+            AgentMemoryBridgeDependencies(
+                runtime = AgentMemoryBridgeDependencies.Runtime(memoryUseCases = memory),
+                policy = AgentMemoryBridgeDependencies.Policy(memoryEnabledProvider = { true }),
+                lifecycle = AgentMemoryBridgeDependencies.Lifecycle(assistantRepository = assistants),
+            ),
+        )
+        val scope = bridge.scopeKey(assistant.id, "work")
+
+        assertEquals(
+            SaveMemoryResult.Saved(7L),
+            bridge.saveExplicitPreference(
+                scope, "  Keep responses short  ", "origin",
+                evidenceMessageId = "user-message", evidenceQuote = "Keep responses short",
+            ),
+        )
+        assertEquals(scope, request.captured.scope)
+        assertEquals("Keep responses short", request.captured.fact.fact)
+        assertEquals("preference", request.captured.fact.category)
+        assertEquals("user_explicit", request.captured.fact.source)
+        assertEquals("origin", request.captured.fact.sessionId)
+        assertEquals("user-message", request.captured.fact.evidenceMessageId)
+        assertEquals("Keep responses short", request.captured.fact.evidenceQuote)
+        assertTrue(
+            bridge.saveExplicitPreference(scope.copy(scope = "main"), "invalid", "origin") is SaveMemoryResult.Rejected,
+        )
+        coVerify(exactly = 1) { memory.save(any()) }
+    }
 
     @Test
     fun `assistant id maps to store key and isolation scope`() {

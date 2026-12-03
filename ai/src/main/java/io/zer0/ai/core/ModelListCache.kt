@@ -1,6 +1,8 @@
 package io.zer0.ai.core
 
+import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -12,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap
  *  - 命中且未过期时直接返回,跳过网络请求
  *  - [forceFresh] 参数允许 UI 手动刷新绕过缓存
  *  - [invalidate] 在 Provider 配置变更(改 apiKey/baseUrl/删除)时调用
- *  - 缓存键指纹:providerId + baseUrl + apiKey 末 4 位 + type(任一变化即失效)
+ *  - 缓存键包含请求配置的摘要，以隔离不同凭据及访问规则。
  *
  * 缓存对象 [CachedModels] 持有 [models] 和 [fetchedAt](ms 时间戳)。
  * 容量上限 32,超限淘汰最旧条目(防止异常累积)。
@@ -32,9 +34,7 @@ object ModelListCache {
 
     private data class CacheKey(
         val providerId: String,
-        val type: String,
-        val baseUrl: String,
-        val apiKeyTail: String,
+        val fingerprint: List<Byte>,
     )
 
     private data class CachedModels(
@@ -44,19 +44,15 @@ object ModelListCache {
 
     private val cache = ConcurrentHashMap<CacheKey, CachedModels>()
 
-    /**
-     * 生成 [CacheKey] — baseUrl/apiKey 变化即视为新条目,自动失效旧缓存。
-     * apiKey 只取末 4 位作为指纹(避免完整 key 留存内存)。
-     */
     private fun keyOf(config: ProviderConfig): CacheKey {
-        val base = config.resolvedBaseUrl()
-        val tail = if (config.apiKey.length > 4) config.apiKey.takeLast(4) else config.apiKey
-        return CacheKey(
-            providerId = config.id,
-            type = config.type.name,
-            baseUrl = base,
-            apiKeyTail = tail,
+        val requestConfig = config.copy(
+            baseUrl = config.resolvedBaseUrl(),
+            displayName = "",
+            models = if (config.allowMissingApiKey) config.models else emptyList(),
         )
+        val serialized = AppJson.encodeToString(ProviderConfig.serializer(), requestConfig)
+        val fingerprint = MessageDigest.getInstance("SHA-256").digest(serialized.encodeToByteArray()).toList()
+        return CacheKey(providerId = config.id, fingerprint = fingerprint)
     }
 
     /**

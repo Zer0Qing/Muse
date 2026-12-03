@@ -155,7 +155,14 @@ internal class ChatSessionController(
     /** 新建会话:释放旧会话 → 按默认助手创建 → 重置 UI 状态 → 刷新上下文。
      *  v2.x: [assistantIdOverride] 非空时以指定助手创建(伙伴横排快捷开聊用)。 */
     @Suppress("CyclomaticComplexMethod")
-    fun createNewSession(onReady: (() -> Unit)? = null, assistantIdOverride: String? = null, folderId: String? = null) {
+    fun createNewSession(
+        onReady: (() -> Unit)? = null,
+        assistantIdOverride: String? = null,
+        folderId: String? = null,
+        initialDraft: ChatInputDraft? = null,
+        initialImages: List<String> = emptyList(),
+        pendingDraftWrite: kotlinx.coroutines.Job? = null,
+    ) {
         val switchToken = switchGuard.begin()
         if (accessor.snapshot.isStreaming) bridge.detachStreaming()
         // Phase 8.7: 切换会话时停止 TTS(避免跨会话继续朗读)
@@ -168,6 +175,8 @@ internal class ChatSessionController(
         sessionDeps.currentSessionIdForApproval()?.let { sessionDeps.sessionPermissionStore.clearSession(it) }
         val currentSession = accessor.snapshot.currentSessionId
         accessor.coroutineScope.launch {
+            pendingDraftWrite?.join()
+            if (switchGuard.isStale(switchToken)) return@launch
             // v1.0.63: 新任务使用设置里的默认助手
             // v2.x: assistantIdOverride 非空时以指定助手创建(伙伴横排快捷入口)
             val currentAssistantId =
@@ -177,8 +186,9 @@ internal class ChatSessionController(
             // 真机反馈「每次进对话页首页就多一条新会话」—— 新建即落库,而空会话用户往往
             // 一句话都没发。只有在「新建到指定文件夹」时才强制新建(那是明确的一次创建意图)。
             val reusableId =
-                if (folderId == null) sessionRepository.findReusableEmptySession(currentAssistantId) else null
+                if (folderId == null && initialDraft == null) sessionRepository.findReusableEmptySession(currentAssistantId) else null
             val id = reusableId ?: sessionRepository.createSession(assistantId = currentAssistantId)
+            if (initialDraft != null) sessionRepository.saveInputDraft(id, initialDraft.encode())
             // 文件夹详情页「新建到此文件夹」：新会话直接落进指定文件夹（null 时维持原行为）。
             if (folderId != null) sessionRepository.setSessionFolder(id, folderId)
             // v1.x: 新会话权限模式跟随全局默认
@@ -199,10 +209,15 @@ internal class ChatSessionController(
             accessor.update {
                 it.copy(
                     currentSessionId = id,
+                    isAgentMode = if (initialDraft != null) false else it.isAgentMode,
                     activeProviderId = sessionDeps.globalActiveProviderId(),
                     selectedModelId = sessionDeps.globalSelectedModelId(),
-                    input = "",
-                    hasDraft = false,
+                    input = initialDraft?.text.orEmpty(),
+                    hasDraft = initialDraft?.hasContent == true,
+                    pendingImages = if (initialDraft != null) initialImages else it.pendingImages,
+                    pendingDocuments = initialDraft?.documents ?: it.pendingDocuments.filterNot(PendingDocument::persistWithDraft),
+                    replyingTo = if (initialDraft != null) null else it.replyingTo,
+                    replyQuoteOverride = if (initialDraft != null) null else it.replyQuoteOverride,
                     errors = emptyList(),
                     isDrawerOpen = false,
                     currentAssistant = assistant,
@@ -307,11 +322,11 @@ internal class ChatSessionController(
         // v1.x: 清理旧会话的"本会话允许"临时缓存
         sessionDeps.currentSessionIdForApproval()?.let { sessionDeps.sessionPermissionStore.clearSession(it) }
         val currentSession = accessor.snapshot.currentSessionId
-        val currentInput = accessor.snapshot.input
+        val currentDraft = accessor.snapshot.let { ChatInputDraft.capture(it.input, it.pendingDocuments) }
         accessor.coroutineScope.launch {
-            if (currentSession != null && currentInput.isNotBlank()) {
+            if (currentSession != null && currentDraft.hasContent) {
                 // 草稿按会话落库（旧实现写 DataStore 且从不读取，等于只存不恢复）
-                resultOf { sessionRepository.saveInputDraft(currentSession, currentInput) }
+                resultOf { sessionRepository.saveInputDraft(currentSession, currentDraft.encode()) }
                     .onError { msg, _ ->
                         Logger.w("ChatVM", "saveInputDraft failed: $msg")
                         MuseToast.show(sessionDeps.appContext.getString(R.string.chat_draft_save_failed))
@@ -341,6 +356,7 @@ internal class ChatSessionController(
                     selectedModelId = sessionDeps.globalSelectedModelId(),
                     input = text,
                     hasDraft = false,
+                    pendingDocuments = it.pendingDocuments.filterNot(PendingDocument::persistWithDraft),
                     errors = emptyList(),
                     isDrawerOpen = false,
                     currentAssistant = assistant,
@@ -439,6 +455,7 @@ internal class ChatSessionController(
                     accessor.update {
                         it.copy(
                             isAgentMode = true,
+                            pendingDocuments = it.pendingDocuments.filterNot(PendingDocument::persistWithDraft),
                             agentSessionId = sessionId,
                             isSwitchingSession = false,
                             isStreaming = agentBackgroundStreaming,
@@ -519,6 +536,7 @@ internal class ChatSessionController(
                     accessor.update {
                         it.copy(
                             isAgentMode = true,
+                            pendingDocuments = it.pendingDocuments.filterNot(PendingDocument::persistWithDraft),
                             agentSessionId = fallbackId,
                             isSwitchingSession = false,
                             isSessionLocked = true,
@@ -565,6 +583,7 @@ internal class ChatSessionController(
                         sessionDeps.assistantRepository.getById(assistantId)
                             ?: sessionDeps.assistantRepository.getById("default")
                     val taskBackgroundStreaming = sessionDeps.chatGenerationManager.isStreaming(sid)
+                    val taskDraft = if (taskBackgroundStreaming) ChatInputDraft() else restoreInputDraft(sid, messages)
                     val restoredAgentPlans =
                         sessionDeps.messageController.restoreAgentPlansForSession(
                             sid,
@@ -586,6 +605,7 @@ internal class ChatSessionController(
                     accessor.update {
                         it.copy(
                             currentAssistant = assistant,
+                            pendingDocuments = it.pendingDocuments.filterNot(PendingDocument::persistWithDraft) + taskDraft.documents,
                             isStreaming = taskBackgroundStreaming,
                             isWaitingFirstToken =
                             taskBackgroundStreaming && messages
@@ -635,7 +655,7 @@ internal class ChatSessionController(
             // Clearing the approval UI alone would leave the old generation suspended forever.
             sessionDeps.onCancelPendingApprovals(currentSession)
         }
-        val currentInput = accessor.snapshot.input
+        val currentDraft = accessor.snapshot.let { ChatInputDraft.capture(it.input, it.pendingDocuments) }
         // C3: 记录最近浏览历史
         accessor.coroutineScope.launch { sessionDeps.settings.recordSessionViewed(sessionId) }
         // v2.6.7: 从库里预热该会话的待办快照 —— 此前待办只在内存，切走再回来就空了。
@@ -662,8 +682,8 @@ internal class ChatSessionController(
             sessionMemoryCache.put(currentSession, sessionDeps.stateStore.messages.value)
         }
         accessor.coroutineScope.launch {
-            if (currentSession != null && currentInput.isNotBlank()) {
-                resultOf { sessionRepository.saveInputDraft(currentSession, currentInput) }
+            if (currentSession != null && currentDraft.hasContent) {
+                resultOf { sessionRepository.saveInputDraft(currentSession, currentDraft.encode()) }
                     .onError { msg, _ ->
                         Logger.w("ChatVM", "saveInputDraft failed: $msg")
                         MuseToast.show(sessionDeps.appContext.getString(R.string.chat_draft_save_failed))
@@ -737,21 +757,7 @@ internal class ChatSessionController(
                 )
             // 草稿恢复：切回会话时把上次没发出去的内容还回输入框。
             // 后台仍在生成的会话不恢复（避免和正在流式的内容混淆）。
-            val restoredDraft = if (isBackgroundStreaming) {
-                ""
-            } else {
-                val draft = resultOf { sessionRepository.loadInputDraft(sessionId) }.getOrNull().orEmpty()
-                val pendingTexts = resultOf { sessionRepository.getPendingOutbox(sessionId) }.getOrNull()
-                    ?.map { it.text }
-                    .orEmpty()
-                // 崩溃也可能落在「消息已落库、草稿还没清掉」之间：这时待发队列已经清空，
-                // 只比对 outbox 就认不出来。取最近几条里的最后一条用户发言做比对——
-                // 助手可能已经回了（甚至回了「已中断」），但那句用户话就是刚发出去的。
-                val lastSentUserText = messages.takeLast(RECENT_SENT_SCAN)
-                    .lastOrNull { it.role == MessageRole.USER }
-                    ?.content
-                dropAlreadySentDraft(draft, pendingTexts, lastSentUserText)
-            }
+            val restoredDraft = if (isBackgroundStreaming) ChatInputDraft() else restoreInputDraft(sessionId, messages)
             if (switchGuard.isStale(switchToken)) {
                 Logger.i("ChatVM", "switchSession 在加载期间被更新的切换取代,丢弃: $sessionId")
                 return@launch
@@ -765,8 +771,8 @@ internal class ChatSessionController(
                     selectedModelId = sessionDeps.selectedModelForSession(sessionId),
                     // 草稿恢复：旧实现这里直接写死空串，切回来永远丢草稿。
                     // 改为读取该会话自己保存的未发送内容（由上方 restoreInput 注入）。
-                    input = restoredDraft,
-                    hasDraft = restoredDraft.isNotBlank(),
+                    input = restoredDraft.text,
+                    hasDraft = restoredDraft.hasContent,
                     errors = emptyList(),
                     isDrawerOpen = false,
                     currentAssistant = assistant,
@@ -791,7 +797,7 @@ internal class ChatSessionController(
                     sessionsError = null,
                     visionProgress = null,
                     pendingImages = emptyList(),
-                    pendingDocuments = emptyList(),
+                    pendingDocuments = restoredDraft.documents,
                     replyingTo = null,
                     replyQuoteOverride = null,
                     inputHistory = emptyList(),
@@ -827,6 +833,14 @@ internal class ChatSessionController(
             }
             sessionDeps.requeueOutboxForSession(sessionId)
         }
+    }
+
+    private suspend fun restoreInputDraft(sessionId: String, messages: List<io.zer0.ai.core.UIMessage>): ChatInputDraft {
+        val draft = resultOf { sessionRepository.loadInputDraft(sessionId) }.getOrNull().orEmpty()
+        val pendingTexts = resultOf { sessionRepository.getPendingOutbox(sessionId) }.getOrNull()?.map { it.text }.orEmpty()
+        // 发送可能先落库，随后才清空草稿。恢复时同时检查待发队列和最近已写入的消息。
+        val lastSent = messages.takeLast(RECENT_SENT_SCAN).lastOrNull { it.role == MessageRole.USER }?.content
+        return ChatInputDraft.decode(draft).forRestore(pendingTexts, lastSent)
     }
 
     companion object {

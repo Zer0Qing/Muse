@@ -21,6 +21,7 @@ import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.IOException
@@ -159,6 +160,47 @@ class ChannelWebhookRoutesTest {
         withServer { port ->
             val response = post(port, "/webhook/feishu", body, chunked = true)
             assertEquals(HttpURLConnection.HTTP_ENTITY_TOO_LARGE, response.status)
+        }
+    }
+
+    @Test
+    fun feishuWebhookRecordsTheFileWithItsOriginalGroupAndMessage() {
+        val channel = feishuConfig("feishu-attachments", "attachment-token")
+        configs.value = listOf(channel)
+        val eventId = UUID.randomUUID().toString()
+        val body = buildJsonObject {
+            putJsonObject("header") {
+                put("token", channel.webhookVerificationToken)
+                put("event_id", eventId)
+                put("create_time", DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(OffsetDateTime.now(ZoneOffset.UTC)))
+                put("event_type", "im.message.receive_v1")
+            }
+            putJsonObject("event") {
+                putJsonObject("sender") {
+                    put("sender_type", "user")
+                    putJsonObject("sender_id") { put("open_id", "ou_group_member") }
+                }
+                putJsonObject("message") {
+                    put("message_id", "om_original_file")
+                    put("chat_type", "group")
+                    put("chat_id", "oc_original_group")
+                    put("message_type", "file")
+                    put("content", """{"file_key":"file_v2_resource","file_name":"notes.txt"}""")
+                }
+            }
+        }.toString()
+        withServer { port ->
+            assertEquals(HttpURLConnection.HTTP_OK, post(port, "/webhook/feishu", body).status)
+            val inbound = requireNotNull(ChannelInbox.messages.value.firstOrNull { it.sourceEventId == eventId })
+            assertEquals("oc_original_group", inbound.from)
+            assertTrue(inbound.isGroup)
+            assertEquals(channel.id, inbound.sourceChannelId)
+            assertEquals("ou_group_member", inbound.feishuWorkflowSender)
+            val attachment = requireNotNull(inbound.feishuAttachment)
+            assertEquals("om_original_file", attachment.messageId)
+            assertEquals("file_v2_resource", attachment.resourceKey)
+            assertEquals("notes.txt", attachment.fileName)
+            assertTrue(inbound.mediaPath.isBlank())
         }
     }
 

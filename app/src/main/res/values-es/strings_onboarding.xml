@@ -65,4 +65,7 @@
     <string name="onboarding_button_open_home">Ir al inicio</string>
     <string name="onboarding_button_finish">Vamos a charlar</string>
     <string name="onboarding_step_progress">Paso %1$d de %2$d</string>
+    <string name="onboarding_progress_load_failed">No se pudo cargar el progreso de la configuración. Inténtalo de nuevo.</string>
+    <string name="onboarding_progress_save_failed">No se pudo guardar este paso. Inténtalo de nuevo.</string>
+    <string name="onboarding_provider_keep_model">Usar el modelo verificado</string>
 </resources>

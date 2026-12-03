@@ -8,7 +8,9 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import io.zer0.common.Logger
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 
 /**
@@ -72,6 +74,15 @@ class OcrManager {
         cont.invokeOnCancellation { }
     }
 
+    suspend fun recognizePng(bytes: ByteArray): String = withContext(Dispatchers.Default) {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext ""
+        val options = BitmapFactory.Options().apply { inSampleSize = ocrSampleSize(bounds.outWidth, bounds.outHeight) }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return@withContext ""
+        recognize(bitmap)
+    }
+
     /** 读取 URI 指向的图片 EXIF 旋转元数据,返回旋转角度(0/90/180/270)。读取失败返回 0。 */
     private fun readExifRotation(uri: Uri, context: Context): Int {
         return runCatching {
@@ -105,14 +116,9 @@ class OcrManager {
                 }
                 BitmapFactory.decodeStream(input, null, opts)
                 // 计算 inSampleSize:最长边 ≤ 2048(OCR 不需要超高清)
-                val target = 2048
-                var sample = 1
-                while (opts.outWidth / sample > target || opts.outHeight / sample > target) {
-                    sample *= 2
-                }
                 // 第二遍:实际解码
                 val decodeOpts = BitmapFactory.Options().apply {
-                    inSampleSize = sample
+                    inSampleSize = ocrSampleSize(opts.outWidth, opts.outHeight)
                 }
                 resolver.openInputStream(uri)?.use { realInput ->
                     BitmapFactory.decodeStream(realInput, null, decodeOpts)
@@ -123,5 +129,13 @@ class OcrManager {
             Logger.w("OcrManager", "Bitmap 解码失败: uri=$uri, ${e.message}", e)
             null
         }.getOrNull()
+    }
+
+    private fun ocrSampleSize(width: Int, height: Int): Int {
+        var sample = 1
+        while (width / sample > 2_048 || height / sample > 2_048) {
+            sample *= 2
+        }
+        return sample
     }
 }

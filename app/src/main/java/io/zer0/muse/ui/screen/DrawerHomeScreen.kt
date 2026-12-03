@@ -98,6 +98,7 @@ import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.displaySessionTitle
 import io.zer0.muse.feature.FeatureFlags
 import io.zer0.muse.ui.agentbot.AgentBotScreen
+import io.zer0.muse.ui.agentbot.AgentChatHistoryDialog
 import io.zer0.muse.ui.agentbot.AgentBotViewModel
 import io.zer0.muse.ui.agentbot.AgentWorkbenchTab
 import io.zer0.muse.ui.assistant.ModelSwitchSheet
@@ -187,6 +188,8 @@ private data class DrawerHomeAgentActions(
     val onOpenArtifactCenter: (() -> Unit)?,
     val onSwitchAssistant: (String) -> Unit,
     val onOpenGroupChats: () -> Unit,
+    val onOpenCollaboration: (() -> Unit)?,
+    val onOpenAgentInbox: (() -> Unit)?,
     val onOpenGroupChat: (String) -> Unit,
     val onExternalWorkbenchTabConsumed: () -> Unit,
 )
@@ -235,6 +238,8 @@ private fun DrawerHomeCanvas(
                     onOpenArtifactCenter = agentActions.onOpenArtifactCenter,
                     onSwitchAssistant = agentActions.onSwitchAssistant,
                     onOpenGroupChats = agentActions.onOpenGroupChats,
+                    onOpenCollaboration = agentActions.onOpenCollaboration,
+                    onOpenAgentInbox = agentActions.onOpenAgentInbox,
                     topOverlayInset = 0.dp,
                     showFloatingHeader = false,
                     externalWorkbenchTab = state.externalWorkbenchTab,
@@ -352,6 +357,8 @@ internal fun DrawerHomeScreen(
     onOpenWorkspace: (String?) -> Unit = {},
     onOpenArtifactCenter: (() -> Unit)? = null,
     onOpenGroupChat: (String) -> Unit = {},
+    onOpenCollaboration: (() -> Unit)? = null,
+    onOpenAgentInbox: (() -> Unit)? = null,
     onOpenArchivedChats: () -> Unit = {},
     onOpenArchivedGroupChats: () -> Unit = {},
     onOpenMiniPhone: () -> Unit = {},
@@ -386,6 +393,8 @@ internal fun DrawerHomeScreen(
     var showModelSheet by remember { mutableStateOf(false) }
     var bannerDismissed by remember { mutableStateOf(false) }
     var showCommandPalette by rememberSaveable { mutableStateOf(false) }
+    val historyAssistantId = state.currentAssistant?.id ?: "default"
+    var showAgentChatHistory by remember(historyAssistantId, activeCanvas) { mutableStateOf(false) }
     var showWorkspacePick by rememberSaveable { mutableStateOf(false) }
     var requestedWorkbenchTab by rememberSaveable { mutableStateOf<AgentWorkbenchTab?>(null) }
 
@@ -554,6 +563,11 @@ internal fun DrawerHomeScreen(
                         onOpenDrawer = { drawerOpen = true },
                         onOpenModelSheet = { showModelSheet = true },
                         onOpenWorkbench = { requestedWorkbenchTab = AgentWorkbenchTab.FOLLOW_UP },
+                        onOpenAgentChatHistory = if (state.isAgentMode && !state.isSwitchingSession) {
+                            { showAgentChatHistory = true }
+                        } else {
+                            null
+                        },
                         onCreateNewTask = openNewTaskCanvas,
                         onOpenSearch = { showCommandPalette = true },
                         onOpenWorkspace = { showWorkspacePick = true },
@@ -605,6 +619,8 @@ internal fun DrawerHomeScreen(
                                 onOpenArtifactCenter = onOpenArtifactCenter,
                                 onSwitchAssistant = viewModel::switchAgentAssistant,
                                 onOpenGroupChats = { activeCanvas = DrawerHomeCanvas.GROUP_CHATS },
+                                onOpenCollaboration = onOpenCollaboration,
+                                onOpenAgentInbox = onOpenAgentInbox,
                                 onOpenGroupChat = onOpenGroupChat,
                                 onExternalWorkbenchTabConsumed = { requestedWorkbenchTab = null },
                             ),
@@ -693,6 +709,9 @@ internal fun DrawerHomeScreen(
             )
         }
 
+        if (showAgentChatHistory && state.isAgentMode && !state.isSwitchingSession) {
+            AgentChatHistoryDialog(historyAssistantId, state.agentSessionId) { showAgentChatHistory = false }
+        }
         if (showModelSheet) {
             DrawerHomeModelSheet(
                 state = DrawerModelSheetState(
@@ -748,6 +767,7 @@ private fun DrawerHomeTopBar(
     onOpenDrawer: () -> Unit,
     onOpenModelSheet: () -> Unit,
     onOpenWorkbench: () -> Unit,
+    onOpenAgentChatHistory: (() -> Unit)?,
     onCreateNewTask: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenWorkspace: () -> Unit,
@@ -892,6 +912,14 @@ private fun DrawerHomeTopBar(
                     horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
                 ) {
                     if (activeCanvas == DrawerHomeCanvas.AGENT && botViewModelPresent) {
+                        if (onOpenAgentChatHistory != null) {
+                            MuseTopBarIconButton(
+                                icon = MuseIcons.history,
+                                contentDescription = stringResource(R.string.agent_chat_history_title),
+                                onClick = onOpenAgentChatHistory,
+                                solid = false,
+                            )
+                        }
                         BadgedBox(
                             badge = {
                                 if (botActiveBadgeCount > 0) {

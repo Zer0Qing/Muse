@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
  * 调用方必须在 MuseDb 事务中执行；checkpoint 显式清理不依赖外键级联配置。
  */
 internal suspend fun clearConversationStateForRestore(db: MuseDb) {
+    db.a2aLedgerDao().clearReceipts()
     db.generationCheckpointDao().deleteAll()
     db.messageDao().deleteAll()
     db.sessionDao().deleteAll()

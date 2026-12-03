@@ -1,7 +1,11 @@
 package io.zer0.muse.channel
 
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 
 /**
  * AUD-CHANNEL-F9: 自动回复必须先发送成功、再记入会话历史。
@@ -11,6 +15,19 @@ import org.junit.Test
  * 文本,而用户实际收到第二次,上下文漂移。
  */
 class ChannelReplyPersistAfterSendTest {
+    @Test
+    fun `transport timeout after sending differs from token or connection failure`() {
+        val timeout = SocketTimeoutException("timed out")
+        assertTrue(timeout.isUncertainChannelDelivery())
+        assertTrue(IllegalStateException("HTTP 503: unavailable").isUncertainChannelDelivery())
+        assertTrue(ChannelDeliveryUnconfirmed().isUncertainChannelDelivery())
+        assertFalse(ChannelTokenRequestFailed(timeout).isUncertainChannelDelivery())
+        assertFalse(ConnectException("refused").isUncertainChannelDelivery())
+        assertFalse(IllegalStateException("HTTP 429: rate limit").isUncertainChannelDelivery())
+        assertTrue("fixture".toRequestBody().forChannelDelivery(true).isOneShot())
+        assertFalse("fixture".toRequestBody().forChannelDelivery(false).isOneShot())
+    }
+
 
     private fun source(): String = java.io.File("src/main/java/io/zer0/muse/channel/ChannelAutoReply.kt").readText()
 

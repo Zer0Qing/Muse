@@ -632,7 +632,7 @@
     <string name="muse_plugins_global_switch_desc">Quando desligada, nenhum plugin é executado. Instalações e configurações são mantidas.</string>
     <string name="muse_plugins_runtime_label">Ambiente de execução: %1$s</string>
     <string name="muse_plugins_install_confirm_code">Ponto de entrada %1$d bytes · %2$d arquivos adicionais · SHA-256 de entrada: %3$s</string>
-    <string name="muse_plugins_install_confirm_summary">Versão %1$s · Autor %2$s · O código externo será executado em uma sandbox JS restrita</string>
+    <string name="muse_plugins_install_confirm_summary">Versão %1$s · Autor %2$s</string>
     <string name="muse_plugins_install_confirm_title">Confirmar instalação: %1$s</string>
     <string name="muse_plugins_install_confirm_tools">Fornece ferramentas: %1$s</string>
     <string name="muse_plugins_install_save_draft">Somente salvar um rascunho desativado</string>
@@ -762,4 +762,18 @@
     <string name="assistant_detail_pinned_remove_cd">Desafixar</string>
     <string name="runtime_ready_continue_prompt">O ambiente de execução está pronto. Continue a tarefa.</string>
     <string name="offline_resources_entry_title">Ambiente de execução</string>
+    <string name="muse_plugins_operation_failed">Ação incompleta: %1$s</string>
+    <string name="plugin_market_submit">Enviar plugin</string>
+    <string name="plugin_market_submit_hint">Envie um pacote para revisão no GitHub</string>
+    <string name="plugin_market_submit_failed">Não foi possível abrir o formulário</string>
+    <string name="mcp_market_title">Mercado MCP</string>
+    <string name="mcp_market_search_label">Nome do servidor</string>
+    <string name="mcp_market_search">Buscar</string>
+    <string name="mcp_market_added">Adicionado</string>
+    <string name="mcp_market_load_failed">Não foi possível carregar o diretório. Tente novamente.</string>
+    <string name="mcp_market_empty">Não há servidores compatíveis nesta página.</string>
+    <string name="mcp_market_next">Carregar mais</string>
+    <string name="mcp_market_add_hint">O servidor fica desativado até você ativá-lo.</string>
+    <string name="mcp_market_add">Adicionar servidor</string>
+    <string name="mcp_market_add_failed">Não foi possível adicionar o servidor. Verifique se ele já foi adicionado.</string>
 </resources>

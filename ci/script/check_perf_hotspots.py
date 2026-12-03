@@ -18,7 +18,7 @@ check_perf_hotspots.py — 性能热点的「回归哨兵」（基线式）。
 | `log_append_text` | `appendText(` | 每行 open+write+close 三次系统调用（应改常驻句柄） |
 | `deque_size` | `ConcurrentLinkedDeque` 文件里的 `.size` 判断 | `size()` 是 O(n) 遍历 |
 | `inline_json` | 非 `val x =` 形式的 `Json {` | 每次调用新建序列化器 |
-| `inline_regex` | 非 `val x =` 形式的 `Regex("` | 每次调用重新编译 |
+| `inline_regex` | 既不是 `val x = Regex(...)`，也不是 `val x = listOf(Regex(...))` 的 `Regex("` | 每次调用重新编译 |
 | `bpe_in_composable` | `@Composable` 邻近行出现 `TokenEstimator.estimate(` | 组合期跑 BPE |
 
 用法：
@@ -48,7 +48,10 @@ SCAN_DIRS = [
 EXEMPT_FILES = {"Logger.kt", "DebugLogStore.kt"}
 
 VAL_DECL = re.compile(r"^\s*(?:private |internal |public |protected |const )?val \w+\s*(?::[^=]+)?=")
-TOP_LEVEL_COLLECTION = re.compile(r"^(?:private |internal |public )?val \w+\s*(?::[^=]+)?=\s*(?:listOf|setOf|mapOf)\s*\(")
+# A visibility modifier cannot occur on a local value. Unmarked, indented values remain ambiguous.
+PROPERTY_DECL = r"(?:(?:\s*(?:private|internal|public|protected)\s+)(?:const\s+)?|(?:const\s+)?)val \w+\s*(?::[^=]+)?="
+PROPERTY_ASSIGNMENT = re.compile(rf"^{PROPERTY_DECL}\s*$")
+PROPERTY_COLLECTION = re.compile(rf"^{PROPERTY_DECL}\s*(?:listOf|setOf|mapOf)\s*\(")
 STRING_LITERAL = re.compile(r'"(?:\\.|[^"\\])*"')
 COMPOSABLE = re.compile(r"^\s*@Composable\b")
 RULES = {
@@ -74,6 +77,7 @@ def scan_file(path: Path) -> dict[str, int]:
     mentions_deque = "ConcurrentLinkedDeque" in text
     composable_window = 0
     collection_depth = 0
+    after_property_assignment = False
 
     for line in lines:
         stripped = line.strip()
@@ -85,12 +89,16 @@ def scan_file(path: Path) -> dict[str, int]:
         elif composable_window > 0:
             composable_window -= 1
 
+        declared_regex = after_property_assignment and stripped.startswith("Regex(")
+        if stripped:
+            after_property_assignment = bool(PROPERTY_ASSIGNMENT.fullmatch(line))
+
         # 排除自定义方法定义/调用：`fun appendText(` 与流式缓冲里同名的 appendText(...)
         if RULES["log_append_text"].search(line) and "fun appendText" not in line and "appendText(sequenceInStream" not in line:
             counts["log_append_text"] = counts.get("log_append_text", 0) + 1
 
         # 声明式赋值（类/对象级 val）不算"每次调用新建"
-        collection_match = TOP_LEVEL_COLLECTION.match(line) if collection_depth == 0 else None
+        collection_match = PROPERTY_COLLECTION.match(line) if collection_depth == 0 else None
         if collection_match and ('"""' in line or "/*" in line):
             static_collection = False
         elif collection_match:
@@ -111,7 +119,7 @@ def scan_file(path: Path) -> dict[str, int]:
         declared = bool(VAL_DECL.match(line)) or static_collection
         if not declared and RULES["inline_json"].search(line):
             counts["inline_json"] = counts.get("inline_json", 0) + 1
-        if not declared and RULES["inline_regex"].search(line):
+        if not declared and not declared_regex and RULES["inline_regex"].search(line):
             counts["inline_regex"] = counts.get("inline_regex", 0) + 1
 
         if composable_window > 0 and RULES["bpe_in_composable"].search(line):

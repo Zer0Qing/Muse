@@ -33,7 +33,13 @@ class VisionBridgePureFunctionsTest {
         val chatService = mockk<ChatService>()
         val settings = mockk<SettingsRepository>()
         val model = Model(id = "vision-model", providerId = "vision-provider", supportsVision = true)
-        val provider = ProviderConfig(id = "vision-provider", displayName = "Vision", models = listOf(model))
+        // 设备视觉走 AgentModelRouter，与其他角色一样要求供应商有凭据；无密钥的本地服务需显式声明。
+        val provider = ProviderConfig(
+            id = "vision-provider",
+            displayName = "Vision",
+            apiKey = "fixture-key",
+            models = listOf(model),
+        )
         val capturedMessages = slot<List<io.zer0.ai.core.UIMessage>>()
         every { settings.visionEnabledFlow } returns flowOf(true)
         every { settings.visionModelIdFlow } returns flowOf(model.id)

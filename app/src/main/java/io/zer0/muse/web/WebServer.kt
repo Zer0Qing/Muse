@@ -3,13 +3,18 @@ package io.zer0.muse.web
 import android.content.Context
 import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
+import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.auth.AuthScheme
+import io.ktor.http.auth.HttpAuthHeader
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.install
 import io.ktor.server.auth.Authentication
+import io.ktor.server.auth.UserIdPrincipal
 import io.ktor.server.auth.authenticate
+import io.ktor.server.auth.principal
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
@@ -24,20 +29,47 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
 import io.zer0.muse.BuildConfig
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.notification.MuseNotificationManager
+import io.zer0.muse.web.a2a.A2aAgentExtension
+import io.zer0.muse.web.a2a.A2aConnection
+import io.zer0.muse.web.a2a.A2aConnectionStore
+import io.zer0.muse.web.a2a.A2aPhoneTask
+import io.zer0.muse.web.a2a.A2aJsonRpc
+import io.zer0.muse.web.a2a.A2aWorkflowResultResolver
+import io.zer0.muse.web.a2a.A2aWorkflowRunService
+import io.zer0.muse.web.a2a.A2aRpcEndpoint
+import io.zer0.muse.web.a2a.A2aV1Wire
+import io.zer0.muse.web.a2a.PHONE_TASK_EXTENSION
+import io.zer0.muse.web.a2a.PhoneTaskState
+import io.zer0.muse.web.a2a.PhoneTaskAccess
+import io.zer0.muse.web.a2a.PhoneRoutineDecision
+import io.zer0.muse.web.a2a.PhoneRoutinePreview
+import io.zer0.muse.web.a2a.WorkflowResultPreview
+import io.zer0.muse.web.a2a.WorkflowShareDecision
+import io.zer0.muse.web.a2a.a2aIdentityDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
@@ -53,14 +85,147 @@ class WebServer(
     private val chatService: io.zer0.ai.ChatService,
     private val assistantRepository: io.zer0.muse.data.assistant.AssistantRepository,
     private val channelManager: io.zer0.muse.channel.ChannelManager,
+    database: MuseDb? = null,
+    agentTasks: io.zer0.muse.data.agentbot.AgentBotRepository? = null,
+    workspaceManager: io.zer0.muse.workspace.WorkspaceManager? = null,
+    taskScheduler: io.zer0.muse.data.agentbot.BotTaskScheduler? = null,
+    workflowsEnabled: () -> Boolean = { io.zer0.muse.feature.FeatureFlags.AGENT_BOT },
 ) {
+    private val connectionStore = A2aConnectionStore.forApplication(context)
+
+    @Volatile
+    private var connectionSigningScope = ""
+
+    internal val a2aConnections = combine(connectionStore.connections, settings.webServerConfigFlow) { connections, config ->
+        val scope = a2aIdentityDigest(config.jwtSecret)
+        connections.filter { it.signingScope == scope }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal val a2aPendingPhoneTasks = settings.webServerConfigFlow
+        .map { a2aIdentityDigest(it.jwtSecret) }
+        .distinctUntilChanged()
+        .flatMapLatest(connectionStore.phoneTasks::pending)
+
     private val a2aHandler = io.zer0.muse.web.a2a.A2aHandler(
         chatService = chatService,
         sessionRepo = sessionRepo,
         assistantRepository = assistantRepository,
+        database = database,
         appVersion = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
             .getOrNull()?.toString() ?: "1.0.0",
+        isConnectionActive = { id -> connectionStore.isActive(id, connectionSigningScope) },
     )
+    private val workflowResults = if (agentTasks != null && workspaceManager != null) {
+        A2aWorkflowResultResolver(agentTasks, workspaceManager)
+    } else {
+        null
+    }
+    private val workflowRuns = if (agentTasks != null && taskScheduler != null) {
+        A2aWorkflowRunService(agentTasks, taskScheduler, workflowsEnabled)
+    } else {
+        null
+    }
+    private val a2aEndpoint = A2aRpcEndpoint(
+        a2aHandler, connectionStore.phoneTasks, supportsWorkflowResults = workflowResults != null, workflowRuns = workflowRuns,
+    )
+
+    internal val a2aLocalWorkflowRuns = workflowRuns?.observeLocalRuns() ?: flowOf(emptyList())
+
+    internal suspend fun revokeA2aConnection(id: String) = a2aHandler.revokeConnection(id) {
+        connectionStore.revoke(id)
+        workflowRuns?.wakeScheduler()
+    }
+
+    internal suspend fun setA2aPhoneTaskAccess(
+        id: String, enabled: Boolean, access: PhoneTaskAccess = PhoneTaskAccess.APP_LAUNCH,
+    ): Boolean = a2aHandler.updateConnections {
+        val changed = connectionStore.setPhoneTaskAccess(id, connectionSigningScope, enabled, access)
+        if (changed && !enabled && access == PhoneTaskAccess.WORKFLOW_RUN) workflowRuns?.wakeScheduler()
+        changed
+    }
+
+    internal suspend fun denyA2aPhoneTask(task: A2aPhoneTask): Boolean = a2aHandler.updateConnections {
+        connectionStore.phoneTasks.settlePending(task.owner, connectionSigningScope, task.id, PhoneTaskState.DENIED) != null
+    }
+
+    internal suspend fun approveA2aPhoneTask(task: A2aPhoneTask, launch: (String) -> Boolean): Boolean? =
+        a2aHandler.updateConnections {
+            if (!isRunning.value || ProcessWriteGate.restoring) return@updateConnections null
+            val generation = ProcessWriteGate.generation
+            // Once the launch is claimed, finish its receipt even if Android backgrounds this page.
+            withContext(NonCancellable) {
+                connectionStore.phoneTasks.launch(task.owner, connectionSigningScope, task.id) { packageName ->
+                    isRunning.value && !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation && launch(packageName)
+                }
+            }
+        }
+
+    internal suspend fun previewA2aWorkflowResult(task: A2aPhoneTask): WorkflowResultPreview? {
+        val request = task.shareRequest ?: return null
+        val signingScope = connectionSigningScope
+        if (!isRunning.value || !connectionStore.phoneTasks.isPendingShare(task, signingScope)) return null
+        val preview = workflowResults?.preview(request) ?: return null
+        return preview.takeIf { isRunning.value && connectionSigningScope == signingScope &&
+            connectionStore.phoneTasks.isPendingShare(task, signingScope)
+        }
+    }
+
+    internal suspend fun approveA2aWorkflowResult(
+        task: A2aPhoneTask,
+        preview: WorkflowResultPreview,
+        isPhoneReady: () -> Boolean,
+    ): WorkflowShareDecision = a2aHandler.updateConnections {
+        val request = task.shareRequest ?: return@updateConnections WorkflowShareDecision.UNAVAILABLE
+        val signingScope = connectionSigningScope
+        val generation = ProcessWriteGate.generation
+        if (!isRunning.value || ProcessWriteGate.restoring || !isPhoneReady() ||
+            !connectionStore.phoneTasks.isPendingShare(task, signingScope)
+        ) return@updateConnections WorkflowShareDecision.UNAVAILABLE
+        val current = workflowResults?.preview(request)
+        if (current != preview) return@updateConnections WorkflowShareDecision.CHANGED
+        if (!isPhoneReady()) return@updateConnections WorkflowShareDecision.UNAVAILABLE
+        val saved = withContext(NonCancellable) {
+            connectionStore.phoneTasks.shareResult(task, signingScope, preview.result) {
+                isRunning.value && connectionSigningScope == signingScope &&
+                    !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation
+            }
+        }
+        if (saved) WorkflowShareDecision.SHARED else WorkflowShareDecision.UNAVAILABLE
+    }
+
+    internal suspend fun previewA2aWorkflowRun(task: A2aPhoneTask): PhoneRoutinePreview? {
+        val workflow = workflowRuns ?: return null
+        val signingScope = connectionSigningScope
+        if (task.routineRequest == null || !isRunning.value || !connectionStore.phoneTasks.isPending(task, signingScope)) return null
+        val input = connectionStore.phoneTasks.readRoutineInput(task) ?: return null
+        val preview = workflow.preview(task, input) ?: return null
+        return preview.takeIf { isRunning.value && connectionSigningScope == signingScope &&
+            connectionStore.phoneTasks.isPending(task, signingScope)
+        }
+    }
+
+    internal suspend fun approveA2aWorkflowRun(
+        task: A2aPhoneTask, preview: PhoneRoutinePreview, isPhoneReady: () -> Boolean,
+    ): PhoneRoutineDecision = a2aHandler.updateConnections {
+        val workflow = workflowRuns ?: return@updateConnections PhoneRoutineDecision.UNAVAILABLE
+        val signingScope = connectionSigningScope
+        val generation = ProcessWriteGate.generation
+        if (task.routineRequest == null || !isRunning.value || ProcessWriteGate.restoring || !isPhoneReady() ||
+            !connectionStore.phoneTasks.isPending(task, signingScope)
+        ) return@updateConnections PhoneRoutineDecision.UNAVAILABLE
+        val input = connectionStore.phoneTasks.readRoutineInput(task) ?: return@updateConnections PhoneRoutineDecision.UNAVAILABLE
+        val current = workflow.preview(task, input) ?: return@updateConnections PhoneRoutineDecision.CHANGED
+        if (!preview.matches(current)) return@updateConnections PhoneRoutineDecision.CHANGED
+        if (!isPhoneReady()) return@updateConnections PhoneRoutineDecision.UNAVAILABLE
+        val started = withContext(NonCancellable) {
+            connectionStore.phoneTasks.approveWorkflow(task, signingScope) {
+                isRunning.value && connectionSigningScope == signingScope && !ProcessWriteGate.restoring &&
+                    ProcessWriteGate.generation == generation && workflow.start(task, signingScope, current, generation)
+            }
+        }
+        if (started == true) PhoneRoutineDecision.STARTED else PhoneRoutineDecision.UNAVAILABLE
+    }
 
     @Volatile
     private var server: EmbeddedServer<*, *>? = null
@@ -123,22 +288,25 @@ class WebServer(
      */
     suspend fun saveAndApplyConfig(config: WebServerConfig): Boolean = applyConfigMutex.withLock {
         val previous = settings.webServerConfigFlow.first()
-        settings.saveWebServerConfig(config)
+        val loginChanged = previous.password != config.password || previous.pin != config.pin
+        val applied = if (loginChanged) config.copy(jwtSecret = WebServerConfig.generateRandomJwtSecret()) else config
+        val signingKeyChanged = previous.jwtSecret != applied.jwtSecret
+        a2aHandler.updateConnections {
+            // An older settings snapshot can contain the previous signing key.
+            if (signingKeyChanged) connectionStore.revokeAll()
+            settings.saveWebServerConfig(applied)
+            if (signingKeyChanged) connectionSigningScope = a2aIdentityDigest(applied.jwtSecret)
+            if (signingKeyChanged || !applied.enabled) workflowRuns?.wakeScheduler()
+        }
         if (!config.enabled) {
             stop()
             return@withLock true
         }
-        // 只有影响绑定的字段变了才需要重启。改 PIN / 密码 / 其他非绑定项时不重启：
-        // 重启会掐断所有已建立的 WebSocket，网页端当时就会报「无法连接」。
         val bindingChanged = previous.enabled != config.enabled ||
             previous.port != config.port ||
             previous.allowLan != config.allowLan ||
             previous.httpsEnabled != config.httpsEnabled
-        if (!bindingChanged && server != null) {
-            currentPin = config.pin
-            currentPassword = config.password
-            return@withLock true
-        }
+        if (!bindingChanged && !signingKeyChanged && server != null) return@withLock true
         stop()
         check(start()) {
             "连接服务启动失败: ${lastError.value ?: "未知错误"}"
@@ -172,6 +340,7 @@ class WebServer(
         if (password != config.password || pin != config.pin || jwtSecret != config.jwtSecret) {
             settings.saveWebServerConfig(config.copy(password = password, pin = pin, jwtSecret = jwtSecret))
         }
+        connectionSigningScope = a2aIdentityDigest(jwtSecret)
 
         // M11: startedAt 在 it.start() 之前赋值,避免 museRoutes 捕获到 0 导致 uptime 计算错误
         startedAt = System.currentTimeMillis()
@@ -300,12 +469,14 @@ class WebServer(
      */
     private fun Application.configureSecurity(jwtSecret: String) {
         val algorithm = Algorithm.HMAC256(jwtSecret)
+        val signingScope = a2aIdentityDigest(jwtSecret)
         install(Authentication) {
             installHostAuthProvider(
                 providerName = AUTH_JWT_NAME,
                 realm = REALM,
                 algorithm = algorithm,
                 cookieName = TOKEN_COOKIE_NAME,
+                isAuthorized = { id -> isAuthorizedConnection(id, signingScope) },
             )
         }
     }
@@ -370,6 +541,8 @@ class WebServer(
         allowLan: Boolean,
     ) {
         val algorithm = Algorithm.HMAC256(jwtSecret)
+        val verifier = JWT.require(algorithm).build()
+        val signingScope = a2aIdentityDigest(jwtSecret)
 
         routing {
             installChannelWebhookRoutes(context, channelManager)
@@ -391,9 +564,10 @@ class WebServer(
                 call.respond(health)
             }
 
-            // 退出登录: A-10 前端 httpOnly Cookie 无法被 JS 删除,需经服务端过期 Set-Cookie 清理。
-            // 无需鉴权(已登录态下浏览器自动带 Cookie,未登录调用亦幂等返回成功),不参与速率限制。
             post("/api/auth/logout") {
+                val header = hostAuthHeader(call) as? HttpAuthHeader.Single
+                val token = header?.takeIf { it.authScheme.equals(AuthScheme.Bearer, ignoreCase = true) }?.blob
+                verifyHostToken(token, verifier)?.let { revokeA2aConnection(it.name) }
                 call.expireTokenCookie()
                 call.respond(LogoutResponse(loggedOut = true))
             }
@@ -427,11 +601,7 @@ class WebServer(
                     return@post
                 }
                 clearAttempts(clientIp)
-                val token = issueJwt(algorithm)
-                // C-29: 密码登录同样通过 Set-Cookie 下发 JWT,与 PIN 登录一致,避免 token 进 query/URL。
-                //   响应体仍返回 token 供非浏览器客户端(如脚本)取用;Web 端走 httpOnly Cookie。
-                call.appendTokenCookie(token)
-                call.respond(LoginResponse(token = token, expiresIn = TOKEN_TTL_MS / 1000))
+                call.respondToLogin(algorithm, signingScope, req.clientName)
             }
 
             // P2-13: PIN 登录 — 6 位 PIN 换 JWT,同时设置 Cookie
@@ -466,23 +636,56 @@ class WebServer(
                     return@post
                 }
                 clearAttempts(clientIp)
-                val token = issueJwt(algorithm)
-                // C-29: token 仅经 Cookie 下发,不进 query/URL;Web 端浏览器后续请求自动携带。
-                call.appendTokenCookie(token)
-                call.respond(LoginResponse(token = token, expiresIn = TOKEN_TTL_MS / 1000))
+                call.respondToLogin(algorithm, signingScope, req.clientName)
             }
 
             // ── v2.x: A2A 标准协议（Agent-to-Agent）──
             // Agent Card：公开元数据，不敏感，无需鉴权（外部 agent 发现用）。
             get(io.zer0.muse.web.a2a.AGENT_CARD_PATH) {
                 val base = "${if (currentHttpsEnabled) "https" else "http"}://${call.request.local.localHost}:$currentPort"
-                call.respond(a2aHandler.agentCard(base))
+                val card = a2aHandler.agentCard(base)
+                if (call.a2aVersion() == "0.3") {
+                    call.respond(card)
+                } else {
+                    val capabilities = card.capabilities.copy(extensions = listOf(A2aAgentExtension(
+                        uri = PHONE_TASK_EXTENSION,
+                        description = buildString {
+                            append("Request an Android app launch")
+                            if (workflowRuns?.isEnabled() == true) append(", a saved workflow run")
+                            if (workflowResults != null) append(", or a workflow result including a named, reviewed file")
+                            append(". Requests require approval on the phone.")
+                        },
+                    )))
+                    call.respond(A2aV1Wire.standardAgentCard(card.copy(capabilities = capabilities)))
+                }
             }
             // JSON-RPC 请求须验证调用方身份。
             authenticate(AUTH_JWT_NAME) {
                 post(io.zer0.muse.web.a2a.A2A_PATH) {
+                    val principal = call.principal<UserIdPrincipal>()
+                    if (principal == null) {
+                        call.respond(HttpStatusCode.Unauthorized)
+                        return@post
+                    }
                     val raw = runCatching { call.receiveText() }.getOrNull().orEmpty()
-                    call.respond(handleA2aJsonRpc(raw))
+                    val extension = call.request.headers.getAll("A2A-Extensions").orEmpty()
+                        .any { header -> header.split(',').any { it.trim() == PHONE_TASK_EXTENSION } }
+                    val respond: suspend () -> Unit = {
+                        val response = a2aEndpoint.handle(raw, principal.name, call.a2aVersion(), call.application, signingScope, extension)
+                        if (!isAuthorizedConnection(principal.name, signingScope)) {
+                            call.respond(HttpStatusCode.Unauthorized)
+                        } else if (response == null) {
+                            call.respond(HttpStatusCode.NoContent)
+                        } else {
+                            call.respondText(response.toString(), ContentType.Application.Json)
+                        }
+                    }
+                    // Result retrieval and revocation share a lock through the response boundary.
+                    if (extension && A2aJsonRpc.classify(raw).method in setOf("GetTask", "tasks/get")) {
+                        a2aHandler.updateConnections(respond)
+                    } else {
+                        respond()
+                    }
                 }
             }
         }
@@ -495,82 +698,46 @@ class WebServer(
      * 返回 JSON 字符串（直写响应，避免 Ktor 序列化器对 JsonElement 的额外处理）。
      */
     @Suppress("TooGenericExceptionCaught", "CyclomaticComplexMethod", "ReturnCount")
-    private suspend fun handleA2aJsonRpc(raw: String): String {
-        val decision = io.zer0.muse.web.a2a.A2aJsonRpc.classify(raw)
-        decision.errorCode?.let { code ->
-            return a2aError(decision.envelopeId, code, decision.errorMessage ?: "invalid JSON-RPC request")
-        }
-        val method = decision.method ?: return a2aError(
-            decision.envelopeId,
-            io.zer0.muse.web.a2a.A2aErrors.INVALID_REQUEST,
-            "missing method",
-        )
-        val idJson = decision.envelopeId ?: kotlinx.serialization.json.JsonNull
-        return try {
-            when (method) {
-                "SendMessage", "message/send" -> {
-                    val params = decision.params?.let {
-                        runCatching { AppJson.decodeFromJsonElement(io.zer0.muse.web.a2a.MessageSendParams.serializer(), it) }
-                            .getOrNull()
-                    } ?: return a2aError(idJson, io.zer0.muse.web.a2a.A2aErrors.INVALID_PARAMS, "missing or invalid params")
-                    val task = a2aHandler.sendMessage(params)
-                    a2aResult(idJson, task)
-                }
-                "GetTask", "tasks/get" -> {
-                    val taskId = io.zer0.muse.web.a2a.A2aJsonRpc.taskIdFrom(decision.params, decision.envelopeId)
-                        ?: return a2aError(idJson, io.zer0.muse.web.a2a.A2aErrors.INVALID_PARAMS, "missing task id")
-                    val task = a2aHandler.getTask(taskId)
-                        ?: return a2aError(idJson, io.zer0.muse.web.a2a.A2aErrors.TASK_NOT_FOUND, "task not found")
-                    a2aResult(idJson, task)
-                }
-                "CancelTask", "tasks/cancel" -> {
-                    val taskId = io.zer0.muse.web.a2a.A2aJsonRpc.taskIdFrom(decision.params, decision.envelopeId)
-                        ?: return a2aError(idJson, io.zer0.muse.web.a2a.A2aErrors.INVALID_PARAMS, "missing task id")
-                    val task = a2aHandler.cancelTask(taskId)
-                        ?: return a2aError(idJson, io.zer0.muse.web.a2a.A2aErrors.TASK_NOT_FOUND, "task not found or not cancelable")
-                    a2aResult(idJson, task)
-                }
-                else -> a2aError(idJson, io.zer0.muse.web.a2a.A2aErrors.METHOD_NOT_FOUND, "method not found: $method")
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Logger.w("WebServer", "A2A 处理失败: ${e.message}", e)
-            a2aError(idJson, io.zer0.muse.web.a2a.A2aErrors.INTERNAL_ERROR, e.message ?: "internal error")
-        }
-    }
+    private fun ApplicationCall.a2aVersion(): String? =
+        request.headers["A2A-Version"] ?: request.queryParameters["A2A-Version"]
 
-    private fun a2aResult(id: kotlinx.serialization.json.JsonElement, result: io.zer0.muse.web.a2a.A2aTask): String =
-        AppJson.encodeToString(
-            kotlinx.serialization.json.JsonObject.serializer(),
-            kotlinx.serialization.json.buildJsonObject {
-                put("jsonrpc", kotlinx.serialization.json.JsonPrimitive("2.0"))
-                put("id", id)
-                put("result", AppJson.encodeToJsonElement(io.zer0.muse.web.a2a.A2aTask.serializer(), result))
-            },
-        )
+    private suspend fun isAuthorizedConnection(id: String, signingScope: String): Boolean =
+        connectionSigningScope == signingScope && connectionStore.isActive(id, signingScope)
 
-    private fun a2aError(id: kotlinx.serialization.json.JsonElement?, code: Int, message: String): String = AppJson.encodeToString(
-        kotlinx.serialization.json.JsonObject.serializer(),
-        kotlinx.serialization.json.buildJsonObject {
-            put("jsonrpc", kotlinx.serialization.json.JsonPrimitive("2.0"))
-            put("id", id ?: kotlinx.serialization.json.JsonNull)
-            put(
-                "error",
-                kotlinx.serialization.json.buildJsonObject {
-                    put("code", kotlinx.serialization.json.JsonPrimitive(code))
-                    put("message", kotlinx.serialization.json.JsonPrimitive(message))
-                },
-            )
-        },
-    )
-
-    private fun issueJwt(algorithm: Algorithm): String {
-        return JWT.create()
+    private suspend fun ApplicationCall.respondToLogin(algorithm: Algorithm, signingScope: String, clientName: String?) {
+        val connectedAt = System.currentTimeMillis()
+        val expiresAt = (connectedAt + TOKEN_TTL_MS) / 1000L * 1000L
+        val token = JWT.create()
             .withSubject(CLAIM_SUB_VALUE)
-            .withIssuedAt(Date())
-            .withExpiresAt(Date(System.currentTimeMillis() + TOKEN_TTL_MS))
+            .withJWTId(java.util.UUID.randomUUID().toString())
+            .withIssuedAt(Date(connectedAt))
+            .withExpiresAt(Date(expiresAt))
             .sign(algorithm)
+        val name = clientName.orEmpty().take(256)
+            .filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }
+            .trim().take(64)
+        val connection = A2aConnection(a2aIdentityDigest(token), signingScope, name, connectedAt, expiresAt)
+        val registered = try {
+            a2aHandler.updateConnections {
+                if (connectionSigningScope == signingScope) connectionStore.register(connection) else null
+            }
+        } catch (error: IOException) {
+            Logger.w(TAG, "Unable to save A2A connection: ${error.javaClass.simpleName}")
+            null
+        }
+        if (registered == null) {
+            respond(HttpStatusCode.ServiceUnavailable, ErrorResponse(
+                "connection_store_unavailable",
+                context.getString(R.string.a2a_connections_load_failed),
+            ))
+            return
+        }
+        if (!registered) {
+            respond(HttpStatusCode.TooManyRequests, ErrorResponse("connection_limit", context.getString(R.string.a2a_connections_limit)))
+            return
+        }
+        appendTokenCookie(token)
+        respond(LoginResponse(token, TOKEN_TTL_MS / 1000, connection.shortId))
     }
 
     /**
@@ -629,14 +796,14 @@ class WebServer(
     data class HealthResponse(val status: String, val version: String? = null, val uptime: Long? = null)
 
     @Serializable
-    data class LoginRequest(val password: String)
+    data class LoginRequest(val password: String, val clientName: String? = null)
 
     /** P2-13: PIN 登录请求体(6 位数字 PIN)。 */
     @Serializable
-    data class PinLoginRequest(val pin: String)
+    data class PinLoginRequest(val pin: String, val clientName: String? = null)
 
     @Serializable
-    data class LoginResponse(val token: String, val expiresIn: Long)
+    data class LoginResponse(val token: String, val expiresIn: Long, val connectionId: String)
 
     /** A-10: 退出登录响应(前端据此确认 Cookie 已清除)。 */
     @Serializable

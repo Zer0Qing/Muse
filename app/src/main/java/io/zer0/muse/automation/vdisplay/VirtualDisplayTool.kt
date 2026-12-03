@@ -135,6 +135,7 @@ class VirtualDisplayTool(
         val displayId = args["display"]?.toIntOrNull() ?: manager.lastDisplayId
         val info = automationManager.readScreenOnDisplay(displayId)
             ?: return "读取失败:虚拟屏语义读屏需要 Shizuku 或 Root 通道"
+        if (info.requiresUserAction()) return "当前屏幕有受保护的输入或系统确认，请用户处理后重新读取。"
         return buildString {
             appendLine(info.toSummary(50))
             if (info.nodes.isNotEmpty()) {

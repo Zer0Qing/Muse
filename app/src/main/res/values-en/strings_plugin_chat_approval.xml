@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_chat_install_identity">Version %1$s · Publisher %2$s · %3$s</string>
+    <string name="plugin_chat_install_trust_effect">Approval adds this publisher to the trusted list on this device. Fingerprint: %1$s</string>
+    <string name="plugin_chat_install_review_more">Review install details</string>
+    <string name="plugin_market_skipped_entries">Skipped %1$d incompatible catalog entries.</string>
+    <string name="plugin_market_runtime_hint">Script plugins need the runtime. Themes and configurations can be used without it.</string>
+    <string name="plugin_market_skills_hint">Import SKILL.md skill packages.</string>
+    <string name="plugin_market_mcp_hint">Import MCP configuration or connect an existing server.</string>
+    <string name="plugin_import_skills_action">Import skills</string>
+</resources>

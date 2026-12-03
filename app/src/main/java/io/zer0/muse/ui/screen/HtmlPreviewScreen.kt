@@ -91,7 +91,13 @@ fun HtmlPreviewByIdScreen(previewId: String, onBack: () -> Unit, title: String? 
  * 支持切换源码视图、刷新、FileProvider 外部浏览器打开、分享与异步导出。
  */
 @Composable
-fun HtmlPreviewScreen(html: String, onBack: () -> Unit, title: String? = null, language: String = "html") {
+fun HtmlPreviewScreen(
+    html: String,
+    onBack: () -> Unit,
+    title: String? = null,
+    language: String = "html",
+    onSaveCopy: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val webViewRef = remember { arrayOfNulls<WebView>(1) }
@@ -142,8 +148,13 @@ fun HtmlPreviewScreen(html: String, onBack: () -> Unit, title: String? = null, l
                     )
                     MuseTactileButton(
                         icon = MuseIcons.download,
-                        contentDescription = stringResource(R.string.html_preview_download_cd),
-                        onClick = { scope.launch { downloadHtml(context, html, normalizedLang, resolvedTitle) } },
+                        contentDescription = stringResource(
+                            if (onSaveCopy == null) R.string.html_preview_download_cd else R.string.workspace_export,
+                        ),
+                        onClick = onSaveCopy ?: {
+                            scope.launch { downloadHtml(context, html, normalizedLang, resolvedTitle) }
+                            Unit
+                        },
                     )
                     MuseTactileButton(
                         icon = MuseIcons.copy,

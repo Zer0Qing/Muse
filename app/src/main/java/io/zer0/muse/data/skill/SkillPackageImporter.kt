@@ -3,11 +3,14 @@ package io.zer0.muse.data.skill
 import android.content.Context
 import android.net.Uri
 import io.zer0.muse.tools.SkillImporter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 
 /**
- * 技能包导入的**唯一入口**：把"一个文件/目录 → 一条可运行的技能记录"这件事收在一处。
+ * 技能包导入的唯一入口，确保文件和对应技能记录一起发布。
  *
  * 为什么单独一个类：解析在 [SkillPackageStore]、落库在 [SkillRepository]、编码在 [SkillImporter]，
  * 三者的先后顺序与失败回滚才是用户会感知的部分 —— 放在 UI 里就变成"每个入口各写一遍"，
@@ -30,17 +33,44 @@ class SkillPackageImporter(
     /** 导入结果。[Failed.reason] 必须能直接显示给用户。 */
     sealed interface Outcome {
         data class Installed(val skill: SkillEntity, val packageDir: File) : Outcome
+        data class InstalledGroup(val skills: List<SkillEntity>) : Outcome
         data class Failed(val reason: String) : Outcome
     }
 
+    data class Preview(val names: List<String>, val sha256: String)
+
+    suspend fun previewUri(uri: Uri): Preview? = withContext(Dispatchers.IO) {
+        val cache = uriToCacheFile(uri) ?: error("无法读取技能包或文件过大")
+        try {
+            val scanned = SkillPackageZip().inspect(cache).getOrNull() ?: return@withContext null
+            val names = scanned.skills.map { SkillPackage.parse(it.manifestText).getOrThrow().name }
+            Preview(names, io.zer0.common.Hashing.sha256Hex(cache))
+        } finally {
+            cache.delete()
+            cache.parentFile?.delete()
+        }
+    }
+
+    suspend fun importConfirmed(uri: Uri, preview: Preview): Outcome = withContext(Dispatchers.IO) {
+        val cache = uriToCacheFile(uri) ?: return@withContext Outcome.Failed("无法读取技能包或文件过大")
+        try {
+            if (io.zer0.common.Hashing.sha256Hex(cache) != preview.sha256) {
+                Outcome.Failed("技能包内容已变化，请重新选择并核对")
+            } else importFile(cache)
+        } finally {
+            cache.delete()
+            cache.parentFile?.delete()
+        }
+    }
+
     /** 从 SAF 等外部 Uri 导入：先整体落到缓存再解包，避免半读状态。 */
-    suspend fun importUri(uri: Uri): Outcome {
+    suspend fun importUri(uri: Uri): Outcome = withContext(Dispatchers.IO) {
         val cache = uriToCacheFile(uri)
-            ?: return Outcome.Failed(
+            ?: return@withContext Outcome.Failed(
                 "无法导入：文件读不出来，或超过 ${MAX_IMPORT_BYTES / (1024 * 1024)}MB 上限" +
                     "（技能包应只含清单与少量参考文件）",
             )
-        return try {
+        try {
             importFile(cache)
         } finally {
             cache.delete()
@@ -52,9 +82,9 @@ class SkillPackageImporter(
      * 导入"单个 `SKILL.md` 文件"这种最常见的情形：
      * 用户从聊天里收到一份 md，直接选它就行，不必自己压成 ZIP。
      */
-    suspend fun importManifestText(text: String): Outcome {
-        val staging = File(appContext.cacheDir, "skill-md-" + System.currentTimeMillis())
-        return try {
+    suspend fun importManifestText(text: String): Outcome = withContext(Dispatchers.IO) {
+        val staging = File(appContext.cacheDir, "skill-md-${UUID.randomUUID()}")
+        try {
             staging.mkdirs()
             File(staging, SkillPackageStore.SKILL_FILE_NAME).writeText(text)
             importFile(staging)
@@ -77,12 +107,13 @@ class SkillPackageImporter(
      *
      * 只接受 github.com（见 [SkillSourceUrl]）：让应用去下载任意 URL 等于把它变成内网探测器。
      */
-    suspend fun importUrl(rawUrl: String, downloader: ArchiveDownloader = httpDownloader()): Outcome {
-        val parsed = SkillSourceUrl.parse(rawUrl)
-        if (parsed is SkillSourceUrl.Parsed.Invalid) return Outcome.Failed(parsed.reason)
-        val github = parsed as SkillSourceUrl.Parsed.GitHub
-        val staging = File(appContext.cacheDir, "skill-url-" + System.currentTimeMillis() + ".zip")
-        return try {
+    suspend fun importUrl(rawUrl: String, downloader: ArchiveDownloader = httpDownloader()): Outcome = withContext(Dispatchers.IO) {
+        val github = when (val parsed = SkillSourceUrl.parse(rawUrl)) {
+            is SkillSourceUrl.Parsed.Invalid -> return@withContext Outcome.Failed(parsed.reason)
+            is SkillSourceUrl.Parsed.GitHub -> parsed
+        }
+        val staging = File(appContext.cacheDir, "skill-url-${UUID.randomUUID()}.zip")
+        try {
             val failure = downloader.download(github.archiveUrl, staging)
             if (failure != null) Outcome.Failed(failure) else importFile(staging)
         } finally {
@@ -100,7 +131,9 @@ class SkillPackageImporter(
     private fun httpDownloader(): ArchiveDownloader = ArchiveDownloader { url, target ->
         var connection: java.net.HttpURLConnection? = null
         try {
-            connection = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            val request = java.net.URL(url).openConnection() as? java.net.HttpURLConnection
+                ?: return@ArchiveDownloader "只接受 HTTPS 下载地址"
+            connection = request.apply {
                 instanceFollowRedirects = true
                 connectTimeout = 15_000
                 readTimeout = 30_000
@@ -140,30 +173,23 @@ class SkillPackageImporter(
 
     /** 从目录或 `.zip` 导入。 */
     suspend fun importFile(source: File): Outcome {
-        val imported = store.import(source)
-        val packageDir = imported.imported?.dir
-        if (packageDir == null) {
-            return Outcome.Failed(imported.reason ?: "技能包导入失败")
+        var skills = emptyList<SkillEntity>()
+        val imported = store.install(source, SkillImporter.RESERVED_IDS, hasRow = { repository.getById(it) != null }) { packages ->
+            skills = packages.map { entityFor(it.skillId, it.definition) }
+            repository.insertPackageSkills(skills)
         }
-        val definition = requireNotNull(imported.imported).definition
-        val skillId = requireNotNull(imported.imported).skillId
-        if (skillId in SkillImporter.RESERVED_IDS) {
-            store.delete(skillId)
-            return Outcome.Failed("技能名与内置工具重名（id=$skillId），请改 SKILL.md 里的 name 后重试")
+        return when (imported.packages.size) {
+            0 -> Outcome.Failed(imported.reason ?: "技能包导入失败")
+            1 -> Outcome.Installed(skills.single(), imported.packages.single().dir)
+            else -> Outcome.InstalledGroup(skills)
         }
-        val skill = entityFor(skillId, definition)
-        return try {
-            repository.upsert(skill)
-            Outcome.Installed(skill, packageDir)
-        } catch (cancellation: kotlinx.coroutines.CancellationException) {
-            // 取消也要回收：不然会留下一份界面看不见、也没人引用它的包目录
-            store.delete(skillId)
-            throw cancellation
-        } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
-            // 落库失败必须把已解包的目录收回去：留下它就是一份界面看不见的孤儿数据
-            store.delete(skillId)
-            Outcome.Failed("保存技能失败：${e.message ?: e.javaClass.simpleName}")
+    }
+
+    suspend fun uninstall(skill: SkillEntity) {
+        if (SkillImporter.promptFilePath(skill.implementationKotlin) != null && store.dirFor(skill.id).exists()) {
+            check(store.delete(skill.id)) { "无法删除技能文件，请重试" }
         }
+        repository.delete(skill.id)
     }
 
     /** 技能被删除时一并回收它的包目录（非技能包是 no-op）。 */
@@ -188,8 +214,8 @@ class SkillPackageImporter(
      * 才想起说"太大了" —— 那不是拒绝，是自伤。
      */
     private fun uriToCacheFile(uri: Uri): File? {
-        val staging = File(appContext.cacheDir, "skill-import-" + System.currentTimeMillis())
-        val target = File(staging, displayName(uri))
+        val staging = File(appContext.cacheDir, "skill-import-${UUID.randomUUID()}")
+        val target = File(staging, "package.zip")
         val copied = runCatching {
             staging.mkdirs()
             appContext.contentResolver.openInputStream(uri)?.use { input ->
@@ -219,11 +245,6 @@ class SkillPackageImporter(
             output.write(buffer, 0, read)
         }
         return total
-    }
-
-    private fun displayName(uri: Uri): String {
-        val fromUri = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() && !it.contains('/') }
-        return fromUri ?: "skill-package"
     }
 
     private companion object {

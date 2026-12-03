@@ -2,4 +2,15 @@
 <resources>
     <string name="settings_provider_free_model_refreshed">Kostenloses Modell auf %1$s aktualisiert</string>
     <string name="settings_provider_free_model_refresh_failed">Kostenloses Modell konnte nicht aktualisiert werden: %1$s</string>
+    <string name="settings_backup_preview_check">Sicherung prüfen</string>
+    <string name="settings_backup_preview_reading">Sicherung wird gelesen…</string>
+    <string name="settings_backup_preview_title">Vorschau der Wiederherstellung</string>
+    <string name="settings_backup_preview_date">Gesichert am %1$s</string>
+    <string name="settings_backup_preview_has_settings">Enthält App-Einstellungen</string>
+    <string name="settings_backup_preview_snapshot_chats">Unterhaltungen und App-Daten</string>
+    <string name="settings_backup_preview_snapshot_summaries">Unterhaltungszusammenfassungen</string>
+    <string name="settings_backup_preview_snapshot_facts">Erinnerungseinträge</string>
+    <string name="settings_backup_preview_declared">Die Zahlen stammen aus der Sicherung.</string>
+    <string name="settings_backup_preview_legacy">Diese ältere Sicherung kann nur durch Überschreiben wiederhergestellt werden.</string>
+    <string name="settings_backup_preview_password_error">Prüfe das Passwort für diese Sicherung und versuche es erneut.</string>
 </resources>

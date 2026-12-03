@@ -22,7 +22,7 @@ val appInfraModule = module {
 
     // Phase 9.5 (M3): MCP server 注册器(管理多个 McpClient,桥接 ToolRegistry)
     // v1.0.79 (C-3): 注入 AssistantRepository — MCP 连接成功后自动绑定到主助手扩展
-    single { io.zer0.muse.mcp.McpRegistry(get(), get(), androidContext(), get()) }
+    single { io.zer0.muse.mcp.McpRegistry(get(), get(), androidContext(), get(), get()) }
 
     // Phase 5-I / Phase 7: 备份导出/导入服务(含 memory.db + facts.db)
     // Phase 8.9: 增加云备份/余额查询依赖
@@ -31,7 +31,7 @@ val appInfraModule = module {
     single { io.zer0.muse.vision.VisionCache(androidContext()) }
 
     // v1.25: 视觉辅助桥接器(让纯文本模型通过视觉模型"看到"图片)
-    single { io.zer0.muse.vision.VisionBridge(get(), get(), get()) }
+    single { io.zer0.muse.vision.VisionBridge(get(), get(), get(), get()) }
 
     /** 跨 MuseDb/MemoryDb/FactDb/DataStore 恢复阶段账本。 */
     single { io.zer0.muse.backup.RestoreJournal(androidContext()) }
@@ -94,7 +94,10 @@ val appInfraModule = module {
     }
     single {
         io.zer0.muse.web.WebServer(
-            get(), get(), get(), get(), androidContext(), get(), get(), get(),
+            get(), get(), get(), get(), androidContext(), get(), get(), get(), get(),
+            agentTasks = get(),
+            workspaceManager = get(),
+            taskScheduler = get(),
         )
     }
 

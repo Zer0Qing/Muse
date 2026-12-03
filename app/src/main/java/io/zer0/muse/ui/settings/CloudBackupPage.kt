@@ -31,8 +31,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.FileSizeFormatter
+import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.backup.BackupImportMode
 import io.zer0.muse.backup.BackupService
 import io.zer0.muse.backup.CloudBackupConfig
 import io.zer0.muse.backup.CloudBackupService
@@ -58,6 +60,7 @@ import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -125,14 +128,9 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit) {
     var cloudBackupDialogVisible by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<String?>(null) }
 
-    // U-4: 云端恢复覆盖确认开关(恢复最新 / 按版本,RESTORE 前先弹确认,确认后才执行)
-    var confirmRestoreLatest by remember { mutableStateOf(false) }
-    var confirmRestoreFile by remember { mutableStateOf<String?>(null) }
+    var pendingRestore by remember { mutableStateOf<CloudRestoreSelection?>(null) }
+    var failedRestore by remember { mutableStateOf<CloudRestoreSelection?>(null) }
     var confirmDeleteFile by remember { mutableStateOf<String?>(null) }
-
-    // v1.141 F1: 恢复失败专项 UX — 记录失败的操作类型与目标文件,弹出可重试的失败对话框
-    var restoreFailKind by remember { mutableStateOf<RestoreFailKind?>(null) }
-    var failedRestoreFile by remember { mutableStateOf<String?>(null) }
 
     // 远端备份列表
     var remoteBackups by remember { mutableStateOf<List<RemoteBackup>>(emptyList()) }
@@ -368,7 +366,7 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit) {
                         }
                         if (backingUp || restoring) return@restoreLatest
                         // U-4: 覆盖式恢复,先弹确认框,确认后再在 onConfirm 里执行实际恢复
-                        confirmRestoreLatest = true
+                        pendingRestore = CloudRestoreSelection(fileName = null)
                     },
                     leadingContent = {
                         Icon(
@@ -464,7 +462,7 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit) {
                                 // 否则同一份归档会被并发改写或删除。
                                 actionsEnabled = deleting == null && !restoring && !backingUp,
                                 onDelete = { confirmDeleteFile = backup.fileName },
-                                onRestore = { confirmRestoreFile = backup.fileName },
+                                onRestore = { pendingRestore = CloudRestoreSelection(backup.fileName) },
                                 isDeleting = deleting == backup.fileName,
                             )
                         }
@@ -617,114 +615,51 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit) {
         )
     }
 
-    // U-4: 云端恢复覆盖确认 — 恢复最新 / 按版本,确认后才发起恢复(恢复前自动生成保护副本)
-    val restoreFilePending = confirmRestoreFile
-    if (restoreFilePending != null) {
-        MuseDialog(
-            onDismissRequest = { confirmRestoreFile = null },
-            title = stringResource(R.string.cloud_backup_restore_this),
-            content = { Text(stringResource(R.string.settings_backup_overwrite_confirm)) },
-            confirmText = stringResource(R.string.settings_backup_overwrite_confirm_action),
-            onConfirm = {
-                val file = restoreFilePending
-                confirmRestoreFile = null
-                restoring = true
-                cloudBackupDialogVisible = true
-                scope.launch {
-                    val result = backupService.importFromCloudFile(file)
-                    restoring = false
-                    cloudBackupDialogVisible = false
-                    if (result == null) {
-                        // v1.141 F1: 失败不再仅 Toast,弹专项对话框(可重试)
-                        restoreFailKind = RestoreFailKind.FILE
-                        failedRestoreFile = file
-                    } else {
-                        val (s, m) = result
-                        MuseToast.show(context.getString(R.string.cloud_backup_restore_success, s, m))
+    pendingRestore?.let { selection ->
+        CloudRestorePreviewDialog(
+            fileName = selection.fileName,
+            backupService = backupService,
+            onDismiss = { pendingRestore = null },
+            onRestore = { prepared ->
+                pendingRestore = null
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        restoring = true
+                        cloudBackupDialogVisible = true
+                        resultOf { backupService.importPrepared(context, prepared, BackupImportMode.OVERWRITE) }
+                            .onSuccess { (sessions, messages) ->
+                                MuseToast.show(context.getString(R.string.cloud_backup_restore_success, sessions, messages))
+                            }
+                            .onError { _, error ->
+                                Logger.w("CloudBackupPage", "Cloud backup restore failed", error)
+                                failedRestore = selection
+                            }
+                    } finally {
+                        prepared.close()
+                        restoring = false
+                        cloudBackupDialogVisible = false
                     }
                 }
             },
-            dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { confirmRestoreFile = null },
-        )
-    } else if (confirmRestoreLatest) {
-        MuseDialog(
-            onDismissRequest = { confirmRestoreLatest = false },
-            title = stringResource(R.string.cloud_backup_restore_latest),
-            content = { Text(stringResource(R.string.settings_backup_overwrite_confirm)) },
-            confirmText = stringResource(R.string.settings_backup_overwrite_confirm_action),
-            onConfirm = {
-                confirmRestoreLatest = false
-                restoring = true
-                cloudBackupDialogVisible = true
-                scope.launch {
-                    val result = backupService.importFromCloud()
-                    restoring = false
-                    cloudBackupDialogVisible = false
-                    if (result == null) {
-                        // v1.141 F1: 失败不再仅 Toast,弹专项对话框(可重试)
-                        restoreFailKind = RestoreFailKind.LATEST
-                    } else {
-                        val (s, m) = result
-                        MuseToast.show(context.getString(R.string.cloud_backup_restore_success, s, m))
-                    }
-                }
-            },
-            dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { confirmRestoreLatest = false },
         )
     }
 
-    // v1.141 F1: 恢复失败专项 UX — 错误对话框 + 重试入口(重试再失败会再次弹出)
-    val failKind = restoreFailKind
-    if (failKind != null) {
+    failedRestore?.let { selection ->
         MuseDialog(
-            onDismissRequest = { restoreFailKind = null },
+            onDismissRequest = { failedRestore = null },
             title = stringResource(R.string.cloud_backup_restore_failed_title),
-            content = {
-                Text(
-                    text = stringResource(R.string.cloud_backup_restore_failed_desc),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
+            content = { Text(stringResource(R.string.cloud_backup_restore_failed_desc)) },
             confirmText = stringResource(R.string.common_retry),
             onConfirm = {
-                val kind = failKind
-                val file = failedRestoreFile
-                restoreFailKind = null
-                failedRestoreFile = null
-                scope.launch {
-                    restoring = true
-                    cloudBackupDialogVisible = true
-                    val result: Pair<Int, Int>? = when (kind) {
-                        RestoreFailKind.LATEST -> backupService.importFromCloud()
-                        RestoreFailKind.FILE -> {
-                            // 文件名不应为空(失败时已记录);防御性为空视为失败重新弹出
-                            if (file == null) null else backupService.importFromCloudFile(file)
-                        }
-                    }
-                    restoring = false
-                    cloudBackupDialogVisible = false
-                    if (result == null) {
-                        restoreFailKind = kind
-                        failedRestoreFile = file
-                    } else {
-                        val (s, m) = result
-                        MuseToast.show(context.getString(R.string.cloud_backup_restore_success, s, m))
-                    }
-                }
+                failedRestore = null
+                pendingRestore = selection
             },
-            dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { restoreFailKind = null },
+            onDismiss = { failedRestore = null },
         )
     }
 }
 
-/**
- * 云端恢复失败类型 — 区分"恢复最新备份"与"按版本恢复",供失败对话框按原操作重试。
- */
-private enum class RestoreFailKind { LATEST, FILE }
+private data class CloudRestoreSelection(val fileName: String?)
 
 /** 自动备份间隔下限(天)。 */
 private const val MIN_INTERVAL_DAYS = 1

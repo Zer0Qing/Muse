@@ -42,7 +42,12 @@
     <string name="settings_unsaved_discard">Отказаться</string>
     <string name="settings_provider_new">Новый провайдер</string>
     <!-- v2.4: standalone connection test result messages (short, distinct from fetchModels error grading) -->
-    <string name="settings_provider_test_success_count">Соединение в порядке · Модели %1$d</string>
+    <string name="settings_provider_probe_alternative">Рабочий адрес %1$s (%2$s)</string>
+    <string name="settings_provider_probe_save_alternative">Сохранить настройки</string>
+    <string name="settings_provider_probe_quota">Проверьте баланс и лимиты у поставщика.</string>
+    <string name="settings_provider_probe_model">Эта модель не ответила на текстовый запрос. Попробуйте другую модель для чата.</string>
+    <string name="settings_provider_probe_failed">Не удалось проверить подключение. Проверьте настройки и повторите попытку.</string>
+    <string name="settings_provider_test_success_count">Получено моделей: %1$d. Чат ещё не проверен.</string>
     <string name="settings_provider_test_error_auth">Ключ API недействителен</string>
     <string name="settings_provider_test_error_404">URL-адрес не поддерживается</string>
     <string name="settings_provider_test_error_timeout">Время подключения истекло</string>
@@ -151,6 +156,17 @@
     <string name="settings_backup_plaintext_export_title">Экспортировать незашифрованную резервную копию?</string>
     <string name="settings_backup_plaintext_export_message">Этот локальный файл резервной копии не зашифрован, и его сможет прочитать любой, кто получит файл. Файл будет создан только после продолжения.</string>
     <string name="settings_backup_plaintext_export_action">Экспортировать без шифрования</string>
+    <string name="settings_backup_preview_check">Проверить копию</string>
+    <string name="settings_backup_preview_reading">Чтение резервной копии…</string>
+    <string name="settings_backup_preview_title">Предпросмотр восстановления</string>
+    <string name="settings_backup_preview_date">Копия от %1$s</string>
+    <string name="settings_backup_preview_has_settings">Содержит настройки приложения</string>
+    <string name="settings_backup_preview_snapshot_chats">Беседы и данные приложения</string>
+    <string name="settings_backup_preview_snapshot_summaries">Краткое содержание бесед</string>
+    <string name="settings_backup_preview_snapshot_facts">Записи памяти</string>
+    <string name="settings_backup_preview_declared">Количество записей указано в резервной копии.</string>
+    <string name="settings_backup_preview_legacy">Эту старую копию можно восстановить только с заменой текущих данных.</string>
+    <string name="settings_backup_preview_password_error">Проверьте пароль этой резервной копии и повторите попытку.</string>
     <string name="settings_backup_import">Импортировать резервную копию</string>
     <string name="settings_backup_export_success">Экспорт выполнен успешно: %1$d сеансов / %2$d сообщений</string>
     <string name="settings_backup_export_failed">Не удалось экспортировать: %1$s</string>
@@ -393,9 +409,8 @@
     <string name="settings_provider_clear_keys">Очистить всё</string>
     <string name="settings_provider_keys_count">Настроено ключей: %1$d</string>
     <string name="settings_provider_remove_key">Удалить этот ключ</string>
-    <string name="settings_provider_test_connection_endpoint">Проверить и определить</string>
-    <string name="settings_provider_test_connection_endpoint_sub">Пробует каждый протокол и сохраняет рабочий</string>
-    <string name="settings_provider_test_success_chat_ok">Подключение в порядке · %1$s ответил</string>
+    <string name="settings_provider_test_connection_endpoint">Проверить подключение</string>
+    <string name="settings_provider_test_success_chat_ok">Модель %1$s ответила</string>
     <string name="settings_rag_config_read_failed">Не удалось прочитать настройки</string>
     <string name="settings_provider_clear_models">Очистить всё</string>
     <string name="settings_mcp_add_action">Добавить сервер</string>

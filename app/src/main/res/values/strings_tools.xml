@@ -71,7 +71,7 @@
 
     <!-- I18N-01 batch1: ToolCallVisuals 摘要/标签 -->
     <string name="tool_summary_add_calendar_event">添加了日历事件</string>
-    <string name="tool_summary_add_contact">添加了联系人</string>
+    <string name="tool_summary_add_contact">已打开新建联系人表单</string>
     <string name="tool_summary_calculator">计算</string>
     <string name="tool_summary_calendar_today">查看了日历</string>
     <string name="tool_summary_cancel_reminder">取消了提醒</string>

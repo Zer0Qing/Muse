@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_history_title">Historial de ejecución</string>
+    <string name="agent_history_search">Buscar en el historial</string>
+    <string name="agent_history_no_matches">No hay coincidencias</string>
+    <string name="agent_history_show_earlier">Mostrar entradas anteriores</string>
+    <string name="agent_history_outputs">Resultados del espacio de trabajo</string>
+    <string name="agent_history_file_current">Archivo actual del espacio de trabajo</string>
+    <string name="agent_history_read_failed">No se pudo cargar el historial. Vuelve a abrir la tarea.</string>
+    <string name="agent_history_output_unavailable">No se pudo mostrar el resultado. Es posible que el archivo se haya movido o que se haya retirado el acceso a la carpeta.</string>
+    <string name="agent_history_planned">Tarea añadida al plan</string>
+    <string name="agent_history_instructions_updated">Instrucciones actualizadas</string>
+    <string name="agent_history_run_started">Ejecución %1$d iniciada</string>
+    <string name="agent_history_run_finished">Ejecución %1$d: %2$s</string>
+    <string name="agent_history_run_execution_ended">Ejecución finalizada</string>
+    <string name="agent_history_step">Ejecución %1$d · Paso %2$d</string>
+    <string name="agent_history_review">Revisión del resultado: %1$s</string>
+    <string name="agent_history_usage">%1$d tokens de entrada, %2$d de salida</string>
+    <string name="agent_history_usage_coverage">%1$d de %2$d respuestas del modelo informaron del uso</string>
+    <string name="agent_history_approval_requested">Aprobación solicitada</string>
+    <string name="agent_history_approved">Aprobado</string>
+    <string name="agent_history_denied">Rechazado</string>
+    <string name="agent_history_approval_expired">Aprobación caducada</string>
+    <string name="agent_history_approval_invalidated">Aprobación invalidada</string>
+    <string name="agent_history_approval_cancelled">Aprobación cancelada</string>
+    <string name="agent_history_source_workspace">Espacio de trabajo</string>
+    <string name="agent_history_source_knowledge">Base de conocimientos</string>
+    <string name="agent_history_source_memory">Memoria</string>
+    <string name="agent_history_source_web">Fuentes web</string>
+    <string name="agent_history_source_phone">Pantalla del teléfono</string>
+    <string name="agent_history_source_mcp">Servicio MCP</string>
+    <string name="agent_history_source_tool">Herramienta</string>
+</resources>

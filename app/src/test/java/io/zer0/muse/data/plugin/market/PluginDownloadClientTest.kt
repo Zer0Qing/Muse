@@ -50,11 +50,25 @@ class PluginDownloadClientTest {
         val result = client().download(entry(sha256(body)))
 
         assertTrue(result.success)
-        val artifact = result.artifact!!
+        val artifact = requireNotNull(result.artifact)
         assertEquals("safe-plugin-1.0.0.muse-plugin", artifact.file.name)
-        assertEquals(staging.canonicalPath, artifact.file.parentFile?.canonicalPath)
+        assertEquals(staging.canonicalPath, artifact.file.parentFile?.parentFile?.canonicalPath)
         assertArrayEquals(body.toByteArray(), artifact.file.readBytes())
         assertEquals(sha256(body), artifact.sha256)
+    }
+
+    @Test
+    fun discardingOneReviewDoesNotDeleteAnotherReviewOfTheSameArtifact() {
+        val body = "reviewed-package"
+        repeat(2) { origin.enqueue(MockResponse().setResponseCode(200).setBody(body)) }
+        val downloader = client()
+        val first = requireNotNull(downloader.download(entry(sha256(body))).artifact)
+        val second = requireNotNull(downloader.download(entry(sha256(body))).artifact)
+
+        PluginDownloadClient.discardStagedArtifact(first.file)
+
+        assertFalse(first.file.exists())
+        assertArrayEquals(body.toByteArray(), second.file.readBytes())
     }
 
     @Test

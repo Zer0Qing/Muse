@@ -1,7 +1,13 @@
 package io.zer0.muse.intent
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.After
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * AUD-20261011-TASKER-ABUSE（.audit REPORT_SECURITY F1 / 性能 F2）：
@@ -17,6 +23,29 @@ import org.junit.Test
  * 判定抽成纯函数以便单测（Receiver 依赖 BroadcastReceiver + Koin，单元内不可直接构造）。
  */
 class TaskerTriggerPolicyTest {
+
+    @After
+    fun resetClaim() {
+        TaskerTriggerGuard.resetClaimForTest()
+    }
+
+    @Test
+    fun `concurrent triggers reserve only one slot in the interval`() = runBlocking {
+        val accepted = AtomicInteger(0)
+        val jobs = (1..20).map { index ->
+            launch(Dispatchers.Default) {
+                val decision = TaskerTriggerGuard.claimFromProcess(
+                    enabled = true,
+                    promptLength = 10,
+                    nowMs = 1_000L + index,
+                )
+                if (decision == TaskerTriggerGuard.Decision.ACCEPTED) accepted.incrementAndGet()
+            }
+        }
+        jobs.joinAll()
+
+        assertEquals("同一限频窗口只能放行一次", 1, accepted.get())
+    }
 
     @Test
     fun `disabled by default rejects the trigger`() {

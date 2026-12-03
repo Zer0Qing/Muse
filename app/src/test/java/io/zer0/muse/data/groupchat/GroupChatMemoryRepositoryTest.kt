@@ -1,9 +1,8 @@
 package io.zer0.muse.data.groupchat
 
 import android.content.Context
-import androidx.room.Database
 import androidx.room.Room
-import androidx.room.RoomDatabase
+import io.zer0.muse.data.session.MuseDb
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -14,16 +13,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-
-/** 测试用最小 Room 库:仅包含群聊记忆表。 */
-@Database(
-    entities = [GroupChatMemoryEntity::class],
-    version = 1,
-    exportSchema = false,
-)
-internal abstract class TestMuseDb : RoomDatabase() {
-    abstract fun groupChatMemoryDao(): GroupChatMemoryDao
-}
 
 /**
  * v1.0.72: 群聊记忆仓库测试。
@@ -36,25 +25,23 @@ internal abstract class TestMuseDb : RoomDatabase() {
  *
  * 用内存 Room 库,不依赖真实 DB 文件,CI 可稳定运行。
  *
- * C-31 评估:[TestMuseDb] 仅在本文件定义,全仓库其他 Room 测试复用生产 MuseDb/FactDb/MemoryDb
- * (in-memory),无同职责跨文件复制。重复度低,不值得建 testFixtures 基建,保持文件内内部类。
- * 见深度审计报告 C-31 修正说明。
+ * 测试库复用生产 MuseDb 的 in-memory 实例，避免额外测试专用 Room 类触发 KSP 解析漂移。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class GroupChatMemoryRepositoryTest {
 
-    private lateinit var db: androidx.room.RoomDatabase
+    private lateinit var db: MuseDb
     private lateinit var dao: GroupChatMemoryDao
     private lateinit var repo: GroupChatMemoryRepository
 
     @Before
     fun setup() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        db = Room.inMemoryDatabaseBuilder(context, TestMuseDb::class.java)
+        db = Room.inMemoryDatabaseBuilder(context, MuseDb::class.java)
             .allowMainThreadQueries()
             .build()
-        dao = (db as TestMuseDb).groupChatMemoryDao()
+        dao = db.groupChatMemoryDao()
         repo = GroupChatMemoryRepository(dao)
     }
 

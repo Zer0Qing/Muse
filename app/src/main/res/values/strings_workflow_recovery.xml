@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workflow_recovery_title">待核对步骤</string>
+    <string name="workflow_recovery_load_failed">读取待核对步骤失败</string>
+    <string name="workflow_recovery_empty">没有待核对的步骤</string>
+    <string name="workflow_recovery_run_date">运行 %1$s · %2$s</string>
+    <string name="workflow_recovery_run_label">运行编号</string>
+    <string name="workflow_recovery_unknown">先查看设备上的结果。重试可能会再次执行这一步。</string>
+    <string name="workflow_recovery_incomplete">这一步未成功。选择处理方式后，再回到原会话继续运行。</string>
+    <string name="workflow_recovery_result_label">补录的结果</string>
+    <string name="workflow_recovery_result_hint">这段文本可供后续步骤使用。</string>
+    <string name="workflow_recovery_copy_run">复制运行编号</string>
+    <string name="workflow_recovery_save">保存选择</string>
+    <string name="workflow_recovery_saved">已保存。回到原会话继续运行。</string>
+    <string name="workflow_recovery_stale">这个断点已变化，请重新打开核对。</string>
+    <string name="workflow_recovery_save_failed">保存失败，请重试。</string>
+    <string name="workflow_recovery_step">第 %1$d 步 · %2$s</string>
+    <string name="workflow_recovery_skip">跳过步骤</string>
+    <string name="workflow_recovery_supply">补录结果</string>
+    <string name="workflow_recovery_retry">确认重试</string>
+    <string name="workflow_recovery_action_launch">打开应用</string>
+    <string name="workflow_recovery_action_tap">点按</string>
+    <string name="workflow_recovery_action_input">输入文字</string>
+    <string name="workflow_recovery_action_read">读取界面</string>
+    <string name="workflow_recovery_action_script">运行脚本</string>
+    <string name="workflow_recovery_action_wait">等待</string>
+    <string name="workflow_recovery_action_swipe">滑动</string>
+    <string name="workflow_recovery_action_device">设备操作</string>
+    <string name="workflow_recovery_review_step">核对当前步骤</string>
+    <string name="workflow_recovery_task_ready">可以从上次进度继续。</string>
+    <string name="workflow_recovery_task_unavailable">无法读取原步骤，请先核对设备上的结果。</string>
+    <string name="workflow_recovery_task_checking">正在检查恢复记录…</string>
+    <string name="workflow_recovery_continue">继续工作流</string>
+</resources>

@@ -1,5 +1,6 @@
 package io.zer0.muse.runtime
 
+import io.zer0.muse.workspace.WorkspaceScriptScope
 import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.muse.tools.TOOL_OUTPUTS_DIR
@@ -246,10 +247,16 @@ object MuseRuntime {
         pb.environment().clear()
         pb.environment().putAll(buildEnv(ctx, env))
 
-        val process = pb.start()
+        WorkspaceScriptScope.useProcess(pb::start) { process, script ->
+            collectOutput(ctx, process, timeoutMs, script)
+        } ?: ExecResult(-1, "", WorkspaceScriptScope.REFUSED)
+    }
+
+    private fun collectOutput(ctx: Context, process: Process, timeoutMs: Long, script: WorkspaceScriptScope?): ExecResult {
         val outputDirectory = File(ctx.filesDir, TOOL_OUTPUTS_DIR)
-        val outCapture = ToolOutputCapture(outputDirectory, "node_stdout")
-        val errCapture = ToolOutputCapture(outputDirectory, "node_stderr")
+        val trackOutput = script?.let { it::trackOutput }
+        val outCapture = ToolOutputCapture(outputDirectory, "node_stdout", onOutputFileStarted = trackOutput)
+        val errCapture = ToolOutputCapture(outputDirectory, "node_stderr", onOutputFileStarted = trackOutput)
         val captureFailure = AtomicReference<Throwable?>(null)
         val tOut = outputReaderThread("muse-node-stdout", process.inputStream, outCapture, captureFailure)
         val tErr = outputReaderThread("muse-node-stderr", process.errorStream, errCapture, captureFailure)
@@ -296,7 +303,7 @@ object MuseRuntime {
                     errCapture.close()
                     errCapture.savedFile?.let { "[stderr 部分输出文件: ${it.absolutePath}]" }.orEmpty()
                 }
-            return@withContext ExecResult(
+            return ExecResult(
                 exitCode = if (finished) runCatching { process.exitValue() }.getOrDefault(-1) else -1,
                 stdout = partialStdout,
                 stderr = partialStderr,
@@ -310,7 +317,7 @@ object MuseRuntime {
         val stdout = outCapture.finish(header = "", emptyMessage = "")
         val stderr = errCapture.finish(header = "", emptyMessage = "")
 
-        ExecResult(
+        return ExecResult(
             exitCode = if (finished) runCatching { process.exitValue() }.getOrDefault(-1) else -1,
             stdout = stdout,
             stderr = stderr,

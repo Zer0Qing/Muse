@@ -138,6 +138,20 @@ class MuseNodeClient(
         return session.events.onCompletion { session.close() }
     }
 
+    internal suspend fun stopExec(node: RemoteComputeNodeEntity, runId: String) {
+        require(RUN_ID_REGEX.matches(runId))
+        val response = executeJson(
+            endpoint = resolveEndpoint(node),
+            method = HttpMethod.POST,
+            pathSegments = listOf("exec", runId, "cancel"),
+        )
+        if (response["ok"]?.jsonPrimitive?.booleanOrNull != true || response.stringValue("runId") != runId ||
+            response.stringValue("status") !in setOf("stopping", "finished", "fenced")
+        ) {
+            throw MuseNodeException(MuseNodeError.INVALID_RESPONSE, message = "Invalid exec stop receipt")
+        }
+    }
+
     /** POST /env/ensure。apt 且未授权系统级安装时返回 [EnvEnsureResult.ApprovalRequired]。 */
     suspend fun envEnsure(node: RemoteComputeNodeEntity, request: EnvEnsureRequest): EnvEnsureResult {
         val endpoint = resolveEndpoint(node)
@@ -642,6 +656,7 @@ class MuseNodeClient(
     private enum class HttpMethod { GET, POST, PUT, DELETE }
 
     private companion object {
+        private val RUN_ID_REGEX = Regex("[A-Za-z0-9._:-]{1,128}")
         private const val TAG = "MuseNodeClient"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val OCTET_STREAM = "application/octet-stream".toMediaType()
@@ -750,11 +765,14 @@ class ExecSession internal constructor(
 
     private val socketRef = AtomicReference<WebSocket?>(null)
     private val finished = AtomicBoolean(false)
+    private val cancelRequested = AtomicBoolean(false)
+    private val cancelSent = AtomicBoolean(false)
 
     val events: Flow<ExecEvent> = callbackFlow {
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 socketRef.set(webSocket)
+                sendCancellation()
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -796,7 +814,16 @@ class ExecSession internal constructor(
 
     /** 发送取消帧；服务端会先发一帧 stderr 说明再结束进程。 */
     fun cancel() {
-        socketRef.get()?.send(CANCEL_FRAME)
+        cancelRequested.set(true)
+        sendCancellation()
+    }
+
+    private fun sendCancellation() {
+        if (!cancelRequested.get() || finished.get()) return
+        val socket = socketRef.get() ?: return
+        if (cancelSent.compareAndSet(false, true) && !socket.send(CANCEL_FRAME)) {
+            cancelSent.set(false)
+        }
     }
 
     override fun close() {

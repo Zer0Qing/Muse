@@ -7,9 +7,11 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDDocumentInformation
+import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.text.TextPosition
 import io.zer0.common.Logger
 import io.zer0.common.Result
 import io.zer0.common.resultOf
@@ -60,9 +62,16 @@ class DocumentParser(
 
         /** v2.2.1: PDFBox 主内存预算(32MB),超出部分外溢到临时文件,防大 PDF 解析把堆打满。 */
         private const val PDF_MAIN_MEMORY_BUDGET_BYTES = 32L * (1 shl 20)
+        internal const val PDF_EXCERPT_MAX_SOURCE_BYTES = 12L * (1 shl 20)
+        private const val PDF_EXCERPT_MAX_PAGES = 12
+        private const val PDF_EXCERPT_MAX_POSITIONS = 32_768
+        private const val PDF_EXCERPT_MEMORY_BYTES = 8L * (1 shl 20)
+        private const val PDF_EXCERPT_STORAGE_BYTES = 32L * (1 shl 20)
 
         /** Word 97-2003 的 MIME:OLE 复合文档,不是文本也不是 OOXML。 */
         private const val LEGACY_WORD_MIME = "application/msword"
+        private val SLIDE_PART = Regex("""ppt/slides/slide\d+\.xml""")
+        private val SHEET_PART = Regex("""xl/worksheets/sheet\d+\.xml""")
     }
 
     /** PDFBox 需要一次性 init(加载字体资源)。 */
@@ -127,6 +136,83 @@ class DocumentParser(
      * @return 提取的文本;失败或空内容返回空串
      */
     fun parse(uri: Uri, context: Context): String = parseResult(uri, context).getOrNull() ?: ""
+
+    internal fun parseOfficePreview(
+        uri: Uri,
+        format: OfficePreviewFormat,
+        context: Context,
+        checkActive: () -> Unit,
+    ): Result<String> = resultOf {
+        OfficePreviewArchive.open(context, uri, checkActive) { parts ->
+            val partNames = parts.names()
+            val containsDocument = when (format) {
+                OfficePreviewFormat.WORD -> "word/document.xml" in partNames
+                OfficePreviewFormat.SHEET -> partNames.any(SHEET_PART::matches)
+                OfficePreviewFormat.SLIDES -> partNames.any(SLIDE_PART::matches)
+            }
+            if (!containsDocument) throw IOException("Missing Office document content")
+            when (format) {
+                OfficePreviewFormat.WORD -> readDocx(context, parts)
+                OfficePreviewFormat.SHEET -> readXlsx(context, parts)
+                OfficePreviewFormat.SLIDES -> readPptx(context, parts)
+            }
+        }
+    }
+
+    private fun officeParts(uri: Uri, context: Context) = object : OfficeDocumentParts {
+        override fun names() = listZipEntries(context, uri)
+        override fun read(name: String) = readZipEntry(context, uri, name)
+    }
+
+    internal data class PdfTextExcerpt(val text: String, val truncated: Boolean)
+
+    internal fun parsePdfExcerpt(
+        file: File,
+        context: Context,
+        maxChars: Int,
+        checkActive: () -> Unit,
+    ): Result<PdfTextExcerpt> = resultOf {
+        require(maxChars in 1 until MAX_TEXT_BYTES / 2)
+        if (!file.isFile || file.length() !in 1..PDF_EXCERPT_MAX_SOURCE_BYTES) {
+            throw IOException("PDF source exceeds the excerpt budget or is unavailable")
+        }
+        checkActive()
+        ensurePdfBoxInited(context)
+        val memory = MemoryUsageSetting.setupMixed(PDF_EXCERPT_MEMORY_BYTES, PDF_EXCERPT_STORAGE_BYTES)
+            .setTempDir(pdfScratchDirectory(context))
+        PDDocument.load(file, memory).use { document ->
+            checkActive()
+            val pageCount = document.numberOfPages
+            val writer = CappedStringWriter(maxChars + 1, checkActive)
+            val stripper = object : PDFTextStripper() {
+                private var textPositions = 0
+
+                override fun startPage(page: PDPage) {
+                    checkActive()
+                    super.startPage(page)
+                }
+
+                override fun processTextPosition(text: TextPosition) {
+                    checkActive()
+                    if (++textPositions > PDF_EXCERPT_MAX_POSITIONS) throw PdfPositionLimitExceeded()
+                    super.processTextPosition(text)
+                }
+            }.apply {
+                sortByPosition = true
+                endPage = minOf(pageCount, PDF_EXCERPT_MAX_PAGES)
+            }
+            val hitLimit = try {
+                stripper.writeText(document, writer)
+                false
+            } catch (_: TextLimitExceededException) {
+                true
+            } catch (_: PdfPositionLimitExceeded) {
+                true
+            }
+            checkActive()
+            PdfTextExcerpt(writer.toString(), hitLimit || pageCount > PDF_EXCERPT_MAX_PAGES)
+        }
+    }
 
     /**
      * v1.0.47 P7-1: 根据 [RagConfig.documentParserType] 路由文档解析。
@@ -578,7 +664,9 @@ class DocumentParser(
      * 磁盘兜底"后,解析内存与文件体积解耦。
      */
     private fun pdfMemorySetting(context: Context): MemoryUsageSetting = MemoryUsageSetting.setupMixed(PDF_MAIN_MEMORY_BUDGET_BYTES)
-        .setTempDir(File(context.cacheDir, "pdfbox-tmp").apply { mkdirs() })
+        .setTempDir(pdfScratchDirectory(context))
+
+    private fun pdfScratchDirectory(context: Context): File = File(context.cacheDir, "pdfbox-tmp").apply { mkdirs() }
 
     /**
      * v2.2.1: 带上限的字符串 Writer(防 PDF 文本抽取无上限增长)。
@@ -587,12 +675,16 @@ class DocumentParser(
      * 单页文本可膨胀到百 MB 级并触发 OOM;改用 [PDFTextStripper.writeText] + 本 Writer,
      * 超过 [limit] 字符即抛 [TextLimitExceededException],由调用方截断收尾,数组不再扩容。
      */
-    private class CappedStringWriter(private val limit: Int) : Writer() {
+    private class CappedStringWriter(
+        private val limit: Int,
+        private val checkActive: () -> Unit = {},
+    ) : Writer() {
         private val sb = StringBuilder()
         var hitLimit = false
             private set
 
         override fun write(cbuf: CharArray, off: Int, len: Int) {
+            checkActive()
             if (hitLimit) throw TextLimitExceededException()
             val room = limit - sb.length
             if (len >= room) {
@@ -604,6 +696,7 @@ class DocumentParser(
         }
 
         override fun write(c: Int) {
+            checkActive()
             if (hitLimit) throw TextLimitExceededException()
             if (sb.length >= limit) {
                 hitLimit = true
@@ -622,6 +715,8 @@ class DocumentParser(
     /** 抽取上限命中标记:仅用于中断 PDFBox 的写入循环,不向上暴露。 */
     private class TextLimitExceededException : IOException("PDF text extraction exceeded the configured limit")
 
+    private class PdfPositionLimitExceeded : RuntimeException("PDF text position budget exceeded")
+
     /**
      * Phase 8.6: DOCX 文本提取(自实现 OOXML 解析)。
      *
@@ -638,8 +733,10 @@ class DocumentParser(
      * 解析策略: 遍历 document.xml,按 <w:p> 切段,合并 <w:t> 文本,
      * 遇 <w:tab>/<w:br>/<w:cr> 转 \t/\n,段落间换行。
      */
-    private fun readDocx(uri: Uri, context: Context): String {
-        val xml = readZipEntry(context, uri, "word/document.xml")
+    private fun readDocx(uri: Uri, context: Context): String = readDocx(context, officeParts(uri, context))
+
+    private fun readDocx(context: Context, parts: OfficeDocumentParts): String {
+        val xml = parts.read("word/document.xml")
             ?: return context.getString(R.string.doc_err_docx_no_document)
         val sb = StringBuilder()
         val parser = newSecurePullParser()
@@ -697,16 +794,18 @@ class DocumentParser(
      * 解析策略: 按文件名排序遍历 slide{N}.xml,每页输出 "— Slide N —" 分隔,
      * 合并 <a:t> 文本。
      */
-    private fun readPptx(uri: Uri, context: Context): String {
-        val slideNames = listZipEntries(context, uri)
-            .filter { it.matches(Regex("""ppt/slides/slide\d+\.xml""")) }
+    private fun readPptx(uri: Uri, context: Context): String = readPptx(context, officeParts(uri, context))
+
+    private fun readPptx(context: Context, parts: OfficeDocumentParts): String {
+        val slideNames = parts.names()
+            .filter(SLIDE_PART::matches)
             .sortedBy { name ->
                 name.removePrefix("ppt/slides/slide").removeSuffix(".xml").toIntOrNull() ?: 0
             }
         if (slideNames.isEmpty()) return context.getString(R.string.doc_err_pptx_no_slides)
         val sb = StringBuilder()
         for ((idx, slideName) in slideNames.withIndex()) {
-            val xml = readZipEntry(context, uri, slideName) ?: continue
+            val xml = parts.read(slideName) ?: continue
             sb.appendLine("— Slide ${idx + 1} —")
             val parser = newSecurePullParser()
             parser.setInput(xml.reader())
@@ -779,13 +878,15 @@ class DocumentParser(
      *  - 公式单元格只取 <v> 计算结果,不取 <f> 公式本身
      *  - 单元格坐标(r 属性)只用于定位,不用于补空列(纯文本场景丢空列可接受)
      */
-    private fun readXlsx(uri: Uri, context: Context): String {
+    private fun readXlsx(uri: Uri, context: Context): String = readXlsx(context, officeParts(uri, context))
+
+    private fun readXlsx(context: Context, parts: OfficeDocumentParts): String {
         // 1. 读共享字符串表(可能不存在 — 全数字表)
-        val sharedStrings = parseSharedStrings(readZipEntry(context, uri, "xl/sharedStrings.xml"))
+        val sharedStrings = parseSharedStrings(parts.read("xl/sharedStrings.xml"))
 
         // 2. 列出所有 sheet 文件,按数字排序
-        val sheetNames = listZipEntries(context, uri)
-            .filter { it.matches(Regex("""xl/worksheets/sheet\d+\.xml""")) }
+        val sheetNames = parts.names()
+            .filter(SHEET_PART::matches)
             .sortedBy { name ->
                 name.removePrefix("xl/worksheets/sheet").removeSuffix(".xml").toIntOrNull() ?: 0
             }
@@ -793,7 +894,7 @@ class DocumentParser(
 
         val sb = StringBuilder()
         for ((idx, sheetName) in sheetNames.withIndex()) {
-            val xml = readZipEntry(context, uri, sheetName) ?: continue
+            val xml = parts.read(sheetName) ?: continue
             sb.appendLine("— Sheet ${idx + 1} —")
             parseWorksheet(xml, sharedStrings, sb)
             sb.appendLine()
@@ -866,7 +967,7 @@ class DocumentParser(
         var inCell = false
         var cellType = "" // <c t="..."> 的 t 属性
         var inInlineStr = false // 是否在 <is> 内
-        val rowCells = mutableListOf<String>()
+        var rowCellCount = 0
         val cellBuffer = StringBuilder()
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
@@ -876,7 +977,7 @@ class DocumentParser(
                     when (name) {
                         "row" -> {
                             inRow = true
-                            rowCells.clear()
+                            rowCellCount = 0
                         }
                         "c" -> {
                             inCell = true
@@ -921,15 +1022,23 @@ class DocumentParser(
                                     // inlineStr / str / n / e / 无 t:直接用 raw
                                     else -> raw
                                 }
-                                rowCells.add(display)
+                                if (inRow) {
+                                    if (rowCellCount++ > 0) sb.append('\t')
+                                    // A single shared string can occur many times in one row.
+                                    val remaining = MAX_TEXT_BYTES / 2 + 1 - sb.length
+                                    if (remaining <= 0) return
+                                    sb.append(display, 0, minOf(display.length, remaining))
+                                    if (sb.length > MAX_TEXT_BYTES / 2) return
+                                }
                                 inCell = false
                                 cellType = ""
                                 cellBuffer.setLength(0)
                             }
                         }
                         "row" -> {
-                            if (inRow && rowCells.isNotEmpty()) {
-                                sb.appendLine(rowCells.joinToString("\t"))
+                            if (inRow && rowCellCount > 0) {
+                                sb.appendLine()
+                                if (sb.length > MAX_TEXT_BYTES / 2) return
                             }
                             inRow = false
                         }

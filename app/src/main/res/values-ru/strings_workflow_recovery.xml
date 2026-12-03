@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workflow_recovery_title">Шаги для проверки</string>
+    <string name="workflow_recovery_load_failed">Не удалось загрузить шаги</string>
+    <string name="workflow_recovery_empty">Нет шагов для проверки</string>
+    <string name="workflow_recovery_run_date">Запуск %1$s · %2$s</string>
+    <string name="workflow_recovery_run_label">Идентификатор запуска</string>
+    <string name="workflow_recovery_unknown">Сначала проверьте результат на устройстве. Повторная попытка может выполнить действие ещё раз.</string>
+    <string name="workflow_recovery_incomplete">Шаг не выполнен. Выберите, что делать, и вернитесь в исходный чат для продолжения.</string>
+    <string name="workflow_recovery_result_label">Результат для записи</string>
+    <string name="workflow_recovery_result_hint">Следующие шаги могут использовать этот текст.</string>
+    <string name="workflow_recovery_copy_run">Скопировать идентификатор</string>
+    <string name="workflow_recovery_save">Сохранить выбор</string>
+    <string name="workflow_recovery_saved">Выбор сохранён. Вернитесь в исходный чат для продолжения.</string>
+    <string name="workflow_recovery_stale">Точка продолжения изменилась. Откройте её снова.</string>
+    <string name="workflow_recovery_save_failed">Не удалось сохранить выбор. Повторите попытку.</string>
+    <string name="workflow_recovery_step">Шаг %1$d · %2$s</string>
+    <string name="workflow_recovery_skip">Пропустить шаг</string>
+    <string name="workflow_recovery_supply">Записать результат</string>
+    <string name="workflow_recovery_retry">Подтвердить повтор</string>
+    <string name="workflow_recovery_action_launch">Открыть приложение</string>
+    <string name="workflow_recovery_action_tap">Нажать</string>
+    <string name="workflow_recovery_action_input">Ввести текст</string>
+    <string name="workflow_recovery_action_read">Прочитать экран</string>
+    <string name="workflow_recovery_action_script">Запустить скрипт</string>
+    <string name="workflow_recovery_action_wait">Подождать</string>
+    <string name="workflow_recovery_action_swipe">Провести пальцем</string>
+    <string name="workflow_recovery_action_device">Действие на устройстве</string>
+    <string name="workflow_recovery_review_step">Проверить текущий шаг</string>
+    <string name="workflow_recovery_task_ready">Можно продолжить с места остановки.</string>
+    <string name="workflow_recovery_task_unavailable">Не удалось загрузить исходные шаги. Проверьте результат на устройстве.</string>
+    <string name="workflow_recovery_task_checking">Проверка записи о восстановлении…</string>
+    <string name="workflow_recovery_continue">Продолжить процесс</string>
+</resources>

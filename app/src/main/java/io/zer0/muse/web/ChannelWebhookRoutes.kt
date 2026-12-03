@@ -41,7 +41,7 @@ private fun Route.installFeishuWebhook(context: Context, channelManager: Channel
             )
             is FeishuDispatch.Inbound -> {
                 ChannelInbox.attach(context)
-                val recorded = recordWebhookInbound(dispatch.source, dispatch.text, dispatch.rawPayload)
+                val recorded = recordWebhookInbound(dispatch.source, dispatch.text, dispatch.rawPayload, dispatch.media)
                 if (recorded == null) {
                     call.respondText("temporarily unavailable", status = HttpStatusCode.ServiceUnavailable)
                 } else {

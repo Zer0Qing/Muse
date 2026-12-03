@@ -42,6 +42,7 @@ object BotTaskStatusMachine {
 
         /** 执行完毕，进入审核。 */
         EXECUTE_DONE,
+        FAIL_BEFORE_EXECUTION,
 
         /** 审核接受。 */
         REVIEW_ACCEPT,
@@ -57,6 +58,7 @@ object BotTaskStatusMachine {
 
         /** 审核后仍需用户决定。 */
         REVIEW_NEEDS_USER,
+        WAIT_DEVICE_WORKFLOW_DECISION,
 
         /** 结果无法确认（副作用已发生但没写回）。 */
         MARK_UNKNOWN,
@@ -88,7 +90,9 @@ object BotTaskStatusMachine {
         BotTaskStatus.RUNNING -> when (event) {
             Event.WAIT_RESOURCE -> BotTaskStatus.WAITING_RESOURCE
             Event.WAIT_APPROVAL -> BotTaskStatus.WAITING_APPROVAL
+            Event.WAIT_DEVICE_WORKFLOW_DECISION -> BotTaskStatus.NEEDS_USER
             Event.EXECUTE_DONE -> BotTaskStatus.REVIEWING
+            Event.FAIL_BEFORE_EXECUTION -> BotTaskStatus.FAILED
             Event.MARK_UNKNOWN -> BotTaskStatus.UNKNOWN
             Event.CANCEL_REQUEST -> BotTaskStatus.CANCEL_REQUESTED
             else -> null

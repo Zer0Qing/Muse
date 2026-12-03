@@ -43,9 +43,32 @@ object ProcessWriteGate {
         }
     }
 
-    /** 退出恢复窗口。 */
+    /**
+     * 恢复失败后永久关闭写入，直到进程重启。
+     *
+     * 保护副本仍在原处，此时让后台任务继续写库只会制造第二个不一致状态。
+     * 冷启动由恢复接管与安全模式重新判定，不在本进程内擅自放行。
+     */
+    fun lockAfterFailedRecovery() {
+        synchronized(this) {
+            lockedAfterFailure = true
+            restoring = true
+        }
+    }
+
+    /** 退出恢复窗口。恢复失败锁定时不允许误放行。 */
     fun end() {
         synchronized(this) {
+            if (!lockedAfterFailure) restoring = false
+        }
+    }
+
+    private var lockedAfterFailure: Boolean = false
+
+    /** 仅供测试复位，避免上一次失败锁泄漏到下一条用例。 */
+    internal fun resetForTest() {
+        synchronized(this) {
+            lockedAfterFailure = false
             restoring = false
         }
     }

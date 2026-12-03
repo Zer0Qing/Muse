@@ -146,7 +146,7 @@ class BackgroundWakeDiagnosticsTest {
     }
 
     @Test
-    fun `snapshot text keeps state and names machine readable`() {
+    fun `snapshot text keeps status and excludes task identifiers`() {
         val report = WakeDiagnostics(
             entries = listOf(
                 WakeWorkEntry(
@@ -171,7 +171,8 @@ class BackgroundWakeDiagnosticsTest {
         assertTrue(text.contains("background_work_enabled=true"))
         assertTrue(text.contains("battery_optimization_exempt=false"))
         assertTrue(text.contains("work_count=1"))
-        assertTrue(text.contains("${ScheduledTaskWorker.UNIQUE_WORK_NAME} | kind=SCHEDULED_TASK | state=ENQUEUED"))
+        assertTrue(text.contains("kind=SCHEDULED_TASK | state=ENQUEUED"))
+        assertFalse(text.contains(ScheduledTaskWorker.UNIQUE_WORK_NAME))
         assertTrue(text.contains("attempts=2"))
         assertTrue(text.contains("stop_reason=APP_STANDBY"))
     }
@@ -216,11 +217,12 @@ class BackgroundWakeDiagnosticsTest {
             appVersion = "0 (0)",
             androidVersion = "0 (API 0)",
             device = "unknown",
-            error = "WorkManager not initialized",
+            error = "WorkManager not initialized under /data/private/account",
         )
         val text = BackgroundWakeDiagnostics.formatSnapshot(report)
         assertTrue(text.contains("work_count=0"))
         assertTrue(text.contains("background_work_enabled=unknown"))
-        assertTrue(text.contains("work_manager_error=WorkManager not initialized"))
+        assertTrue(text.contains("collection=unavailable"))
+        assertFalse(text.contains("/data/private/account"))
     }
 }

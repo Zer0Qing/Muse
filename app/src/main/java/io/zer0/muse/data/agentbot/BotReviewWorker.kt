@@ -330,6 +330,8 @@ data class ReviewDecision(
     /** 稳定发布键：同一条事实重复投递只对应一条对外消息。 */
     val publicationKey: String = "",
     val taskRevision: Int = 1,
+    val candidateContentHashes: Map<String, String> = emptyMap(),
+    val generatedFileRefs: Set<String> = emptySet(),
 ) {
 
     fun encode(): String = AppJson.encodeToString(serializer(), this)
@@ -342,7 +344,7 @@ data class ReviewDecision(
          * 会以审核的名义出现在用户面前。
          */
         fun decode(raw: String): ReviewDecision? = runCatching { AppJson.decodeFromString(serializer(), raw) }
-            .onFailure { Logger.w("BotReviewWorker", "审核事实解析失败: ${it.message}") }
+            .onFailure { Logger.w("BotReviewWorker", "审核事实解析失败: ${it.javaClass.simpleName}") }
             .getOrNull()
     }
 }

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_chat_install_identity">版本 %1$s · 发行者 %2$s · %3$s</string>
+    <string name="plugin_chat_install_trust_effect">允许后，这位发行者会加入此设备的信任列表。指纹：%1$s</string>
+    <string name="plugin_chat_install_review_more">查看安装详情</string>
+    <string name="plugin_market_skipped_entries">已略过 %1$d 个不兼容的目录项。</string>
+    <string name="plugin_market_runtime_hint">脚本插件需要运行环境，皮肤和配置无需安装。</string>
+    <string name="plugin_market_skills_hint">导入 SKILL.md 技能包。</string>
+    <string name="plugin_market_mcp_hint">导入 MCP 配置或连接已有服务。</string>
+    <string name="plugin_import_skills_action">导入技能</string>
+</resources>

@@ -60,4 +60,15 @@ object ChannelReplyFormatter {
         val segs = segments(text, max)
         return if (segs.size <= 1) segs.map { flatten(it) }.filter { it.isNotEmpty() } else segs
     }
+
+    internal fun workflowSegments(reply: String): List<String> = buildList {
+        var start = 0
+        while (start < reply.length) {
+            var end = minOf(start + 2_000, reply.length)
+            if (end < reply.length && reply[end - 1].isHighSurrogate() && reply[end].isLowSurrogate()) end--
+            val part = reply.substring(start, end)
+            if (part.isNotBlank()) add(part)
+            start = end
+        }
+    }
 }

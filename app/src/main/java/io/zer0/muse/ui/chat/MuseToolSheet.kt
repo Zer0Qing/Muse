@@ -1,11 +1,7 @@
 package io.zer0.muse.ui.chat
 
-import android.Manifest
-import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
-import android.os.Build
-import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -17,7 +13,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -44,7 +39,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,11 +50,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedback
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -68,9 +60,7 @@ import androidx.core.content.FileProvider
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseHaptics
@@ -82,8 +72,6 @@ import io.zer0.muse.ui.theme.MuseSpringTier
 import io.zer0.muse.ui.theme.bodyMediumStrong
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.util.launchSafely
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
 
 /** B7-07: 加号工具面板的数据驱动条目。 */
@@ -104,8 +92,7 @@ internal fun List<ToolEntry>.findToolEntry(titleRes: Int): ToolEntry? = firstOrN
  * v1.0.72: 输入栏加号工具面板(浮层式重写)。
  *
  * 布局(从下往上):
- *  - 顶部媒体区:第一格 = 相机实时取景预览(点击进入系统相机拍照),
- *    后面跟随相册最近图片(横向缩略图)。
+ *  - 顶部媒体区提供相机预览和系统照片选择器。
  *  - 功能 tab 行:相册 / 文件 / 文章(知识库) / 技能 / 委托 / 绘图(横向图标+文字)。
  *  - 工具列表:保留原有数据驱动 entries(联网搜索/深度思考/重启上下文等)。
  *
@@ -136,7 +123,7 @@ internal fun MuseToolSheet(
 
         Spacer(Modifier.height(MusePaddings.contentGap))
 
-        // ── 第一行:拍照预览 + 最近相册图片 ──
+        // 相机预览不使用相册权限。
         val cameraPermission = android.Manifest.permission.CAMERA
         val hasCameraPermission = remember {
             ContextCompat.checkSelfPermission(context, cameraPermission) ==
@@ -146,35 +133,6 @@ internal fun MuseToolSheet(
         val cameraPermissionLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission(),
         ) { granted -> cameraGranted = granted }
-
-        val galleryPermission = remember {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                Manifest.permission.READ_MEDIA_IMAGES
-            } else {
-                Manifest.permission.READ_EXTERNAL_STORAGE
-            }
-        }
-        var galleryGranted by remember {
-            mutableStateOf(
-                ContextCompat.checkSelfPermission(context, galleryPermission) ==
-                    android.content.pm.PackageManager.PERMISSION_GRANTED,
-            )
-        }
-        val galleryPermissionLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestPermission(),
-        ) { granted -> galleryGranted = granted }
-        var recentImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
-        var selectedGalleryImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
-        LaunchedEffect(galleryGranted) {
-            recentImages = if (galleryGranted) {
-                withContext(Dispatchers.IO) {
-                    queryRecentGalleryImages(context, maxCount = 12)
-                }
-            } else {
-                emptyList()
-            }
-            selectedGalleryImages = selectedGalleryImages.filter { it in recentImages }
-        }
 
         // 拍照:系统相机 intent(TakePicture 不需要 CAMERA 权限,FileProvider 保存)
         var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -191,14 +149,14 @@ internal fun MuseToolSheet(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(TelegramMediaHeight)
+                .height(AttachmentPickerTileSize)
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
         ) {
             if (cameraGranted) {
                 Box(
                     modifier = Modifier
-                        .size(TelegramMediaHeight)
+                        .size(AttachmentPickerTileSize)
                         .clip(MuseShapes.extraLarge),
                 ) {
                     CameraLivePreviewBox(
@@ -225,76 +183,22 @@ internal fun MuseToolSheet(
                 ToolMediaCard(
                     icon = MuseIcons.camera,
                     label = stringResource(R.string.chat_tool_camera),
-                    modifier = Modifier.size(TelegramMediaHeight),
+                    modifier = Modifier.size(AttachmentPickerTileSize),
                     onClick = {
                         cameraPermissionLauncher.launchSafely(cameraPermission, context)
                     },
                 )
             }
 
-            if (galleryGranted && recentImages.isNotEmpty()) {
-                recentImages.forEach { uri ->
-                    GalleryThumbnail(
-                        uri = uri,
-                        selectionIndex = selectedGalleryImages.indexOf(uri),
-                        onClick = {
-                            selectedGalleryImages = if (uri in selectedGalleryImages) {
-                                selectedGalleryImages - uri
-                            } else if (selectedGalleryImages.size < MAX_GALLERY_SELECTION) {
-                                selectedGalleryImages + uri
-                            } else {
-                                selectedGalleryImages
-                            }
-                        },
-                    )
-                }
-            } else if (!galleryGranted) {
-                ToolMediaCard(
-                    icon = MuseIcons.image,
-                    label = stringResource(R.string.chat_authorize_gallery),
-                    modifier = Modifier.size(TelegramMediaHeight),
-                    onClick = {
-                        galleryPermissionLauncher.launchSafely(galleryPermission, context)
-                    },
-                )
-            }
-
-            // 保留完整系统相册入口,没有最近图片时也能直接选择媒体。
             ToolMediaCard(
                 icon = MuseIcons.image,
                 label = stringResource(R.string.chat_tool_photo),
-                modifier = Modifier.size(TelegramMediaHeight),
+                modifier = Modifier.size(AttachmentPickerTileSize),
                 onClick = {
                     MuseHaptics.light(hapticFeedback)
                     onPickImage(false)
                 },
             )
-        }
-
-        if (selectedGalleryImages.isNotEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.code_gap_gallery_selected, selectedGalleryImages.size),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(MusePaddings.contentGap))
-                MuseCapsuleButton(
-                    text = stringResource(R.string.action_send),
-                    onClick = {
-                        selectedGalleryImages.forEach(onPickGalleryImage)
-                        selectedGalleryImages = emptyList()
-                        onDismiss()
-                    },
-                    variant = IosCapsuleButtonVariant.Secondary,
-                    leadingIcon = MuseIcons.send,
-                    fillWidth = false,
-                )
-            }
         }
 
         // v2.x: 面板内分区间距对齐设置页新标准(cardGap 20)—— 媒体区 / 工具开关 / 附件
@@ -328,16 +232,6 @@ internal fun MuseToolSheet(
 
         // ── 第三行:相册、附件、引用知识库及其余杂项，保持小胶囊并横向滚动 ──
         val miscEntries = buildList {
-            add(
-                QuickAttachEntry(
-                    icon = MuseIcons.image,
-                    label = stringResource(R.string.chat_gallery_cd),
-                    onClick = {
-                        MuseHaptics.light(hapticFeedback)
-                        onPickImage(false)
-                    },
-                ),
-            )
             entries.findToolEntry(R.string.chat_tool_attachment)?.let { entry ->
                 add(QuickAttachEntry(entry.icon, entry.title, onClick = entry.onClick))
             }
@@ -546,56 +440,6 @@ private fun QuickAttachTab(
     }
 }
 
-/** 最近相册图片缩略图,支持多选并显示选择顺序。 */
-@Composable
-private fun GalleryThumbnail(uri: Uri, selectionIndex: Int, onClick: () -> Unit) {
-    val shape = MuseShapes.extraLarge
-    Box(
-        modifier = Modifier
-            .size(TelegramMediaHeight)
-            .clip(shape)
-            .then(
-                if (selectionIndex >= 0) {
-                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
-                } else {
-                    Modifier
-                },
-            )
-            .clickable(onClick = onClick),
-    ) {
-        SmartImage(
-            model = uri,
-            contentDescription = stringResource(R.string.chat_gallery_image_cd),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
-        if (selectionIndex >= 0) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)),
-            )
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(MusePaddings.tinyGap)
-                    .size(26.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = (selectionIndex + 1).toString(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-        }
-    }
-}
-
 /**
  * v1.0.72: 相机实时取景预览(CameraX)。
  *
@@ -775,32 +619,4 @@ private fun ToolListRow(
     }
 }
 
-/** v1.0.72: 媒体区高度(相机/照片入口统一尺寸)。 */
-private val TelegramMediaHeight = 128.dp
-
-private const val MAX_GALLERY_SELECTION = 4
-
-/** 查询系统相册最近图片。每次打开面板都会重新读取,保证显示最新内容。 */
-private fun queryRecentGalleryImages(context: Context, maxCount: Int): List<Uri> {
-    return runCatching {
-        val uris = mutableListOf<Uri>()
-        val projection = arrayOf(MediaStore.Images.Media._ID)
-        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC"
-        context.contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            projection,
-            null,
-            null,
-            sortOrder,
-        )?.use { cursor ->
-            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-            while (cursor.moveToNext() && uris.size < maxCount) {
-                uris += ContentUris.withAppendedId(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    cursor.getLong(idColumn),
-                )
-            }
-        }
-        uris
-    }.onFailure { e -> Logger.w("MuseToolSheet", "查询相册失败", e) }.getOrDefault(emptyList())
-}
+internal val AttachmentPickerTileSize = 128.dp

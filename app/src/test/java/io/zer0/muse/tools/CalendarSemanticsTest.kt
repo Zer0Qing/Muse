@@ -1,6 +1,8 @@
 package io.zer0.muse.tools
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -193,5 +195,51 @@ class CalendarSemanticsTest {
             CalendarSemantics.MutationRejection.INVALID_ID,
             CalendarSemantics.checkDelete(0L, CalendarSemantics.RecurrenceScope.ALL, null),
         )
+    }
+
+    @Test
+    fun `time parsing accepts offsets and rejects nonexistent or ambiguous local times`() {
+        val zone = ZoneId.of("America/Los_Angeles")
+        assertNull(CalendarSemantics.parseTime("2026-02-30 09:00", zone))
+        assertNull(CalendarSemantics.parseTime("2026-03-08 02:15", zone))
+        assertNull(CalendarSemantics.parseTime("2026-11-01 01:15", zone))
+        assertEquals(
+            Instant.parse("2026-11-01T09:15:00Z").toEpochMilli(),
+            CalendarSemantics.parseTime("2026-11-01T01:15:00-08:00", zone)?.epochMillis,
+        )
+    }
+
+    @Test
+    fun `all day windows follow calendar dates even across daylight saving time`() {
+        val zone = ZoneId.of("America/Los_Angeles")
+        val start = checkNotNull(CalendarSemantics.parseTime("2026-03-08", zone, allowDateOnly = true))
+        val window = checkNotNull(CalendarSemantics.createWindow(start, null, allDay = true))
+        assertEquals(utcMidnightOf("2026-03-08"), window.start)
+        assertEquals(utcMidnightOf("2026-03-09"), window.end)
+        assertEquals("P1D", window.recurringDuration())
+
+        val read = CalendarSemantics.ReadWindow(LocalDate.parse("2026-03-08"), 0, zone)
+        assertTrue(read.includes(window.start, window.end, allDay = true))
+        assertFalse(read.includes(window.start, window.start + 3_600_000, allDay = false))
+        assertFalse(read.includes(utcMidnightOf("2026-03-07"), window.start, allDay = true))
+        assertFalse(read.includes(window.end, utcMidnightOf("2026-03-10"), allDay = true))
+        val morning = checkNotNull(CalendarSemantics.parseTime("2026-03-08T09:00:00", zone))
+        val evening = checkNotNull(CalendarSemantics.parseTime("2026-03-08T18:00:00", zone))
+        assertNull(CalendarSemantics.createWindow(evening, morning, allDay = true))
+        assertNull(CalendarSemantics.changeWindow(window, evening, morning, allDay = true, zone = zone))
+    }
+
+    @Test
+    fun `moving an event keeps its duration and rejects a reversed interval`() {
+        val zone = ZoneOffset.UTC
+        val start = checkNotNull(CalendarSemantics.parseTime("2026-12-01T10:00:00Z", zone))
+        val end = checkNotNull(CalendarSemantics.parseTime("2026-12-01T10:30:00Z", zone))
+        assertNull(CalendarSemantics.createWindow(end, start, allDay = false))
+        val original = checkNotNull(CalendarSemantics.createWindow(start, end, allDay = false))
+        val newStart = checkNotNull(CalendarSemantics.parseTime("2026/12/02 14:00", zone))
+        val moved = checkNotNull(CalendarSemantics.changeWindow(original, newStart, null, allDay = false, zone = zone))
+        assertEquals(1_800_000L, moved.end - moved.start)
+        assertEquals("PT1800S", moved.recurringDuration())
+        assertEquals(1_800_000L, CalendarSemantics.durationMillis("P1800S"))
     }
 }

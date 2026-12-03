@@ -3,7 +3,8 @@ package io.zer0.muse.diagnostic
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,7 +18,7 @@ import java.util.zip.ZipFile
  *
  * 重点不是 zip 格式,而是「用户点一下导出,后台唤醒状态也会一起过来」这条链路:
  * [DiagnosticExporter.buildDiagnosticZip] 必须把 background-work.txt 放进包里,
- * 且内容是 [io.zer0.muse.schedule.BackgroundWakeDiagnostics.formatSnapshot] 的快照文本。
+ * 快照保留后台调度状态并排除采集异常原文。
  *
  * 采集本身在测试环境必然失败(没有 Koin、WorkManager 未初始化),这正好覆盖
  * 「采集失败不影响整包导出」这条降级路径。
@@ -36,22 +37,58 @@ class DiagnosticExporterZipTest {
 
     @Test
     fun `diagnostic zip carries the background work snapshot`() = runBlocking {
-        val zip = DiagnosticExporter.buildDiagnosticZip(context)
-        assertNotNull("诊断 zip 打包失败", zip)
-        val entries = entriesOf(zip!!)
+        val zip = checkNotNull(DiagnosticExporter.buildDiagnosticZip(context))
         try {
+            val entries = entriesOf(zip)
             assertTrue("缺少设备信息", entries.containsKey("device-info.txt"))
             assertTrue("缺少后台唤醒快照", entries.containsKey("background-work.txt"))
             val snapshot = entries.getValue("background-work.txt")
             assertTrue("快照缺少表头", snapshot.startsWith("# Muse 后台唤醒快照"))
             assertTrue("快照缺少任务计数", snapshot.contains("work_count="))
-            // 采集失败时仍然要有一行说明,而不是一个空文件
-            assertTrue(
-                "采集失败时快照应有 work_manager_error 或任务行",
-                snapshot.contains("work_manager_error=") || snapshot.contains(" | kind="),
-            )
+            assertTrue("快照缺少采集状态", snapshot.contains("collection="))
+            assertFalse(snapshot.contains("work_manager_error="))
         } finally {
             zip.delete()
+        }
+    }
+
+    @Test
+    fun `archive projects persisted traces instead of copying private fields`() = runBlocking {
+        GenerationTrace.init(context)
+        GenerationTrace.clearForTest()
+        try {
+            GenerationTrace.noteStreamEnd("done", "private-finish-detail")
+            GenerationTrace.record(
+                GenerationTrace.GenerationSummary(
+                    sessionId = "private-session",
+                    modelId = "private-model@sample.invalid",
+                    providerType = "OPENAI",
+                    outcome = "completed",
+                    elapsedMs = 125,
+                    ttftMs = 42,
+                    contentChars = 98,
+                    reasoningChars = 32,
+                    toolCallCount = 1,
+                    round = 1,
+                    uiFlushCount = 3,
+                ),
+            )
+            val zip = checkNotNull(DiagnosticExporter.buildDiagnosticZip(context))
+            try {
+                val entries = entriesOf(zip)
+                assertEquals(setOf("device-info.txt", "background-work.txt", "generation-trace.jsonl"), entries.keys)
+                val trace = entries.getValue("generation-trace.jsonl")
+                assertTrue(trace.contains("\"elapsedMs\":125"))
+                assertTrue(trace.contains("\"providerType\":\"OPENAI\""))
+                assertTrue(trace.contains("\"finishReason\":\"other\""))
+                assertFalse(trace.contains("private-"))
+                assertFalse(trace.contains("sessionHash"))
+                assertFalse(trace.contains("modelId"))
+            } finally {
+                zip.delete()
+            }
+        } finally {
+            GenerationTrace.clearForTest()
         }
     }
 }

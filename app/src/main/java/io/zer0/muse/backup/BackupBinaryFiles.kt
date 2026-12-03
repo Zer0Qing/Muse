@@ -131,8 +131,11 @@ internal object BackupBinaryFiles {
         return files.sortedBy { it.first }
     }
 
-    private fun isAllowedRootBackground(path: String): Boolean = path.matches(Regex("chat_background(?:_dark)?(?:_[0-9]+)?\\.jpg")) ||
-        path.matches(Regex("chat_bg_(?:session|assistant)_[A-Za-z0-9_-]+(?:_[0-9]+)?\\.jpg"))
+    private val ROOT_BACKGROUND = Regex("chat_background(?:_dark)?(?:_[0-9]+)?\\.jpg")
+    private val ROOT_CHAT_BACKGROUND = Regex("chat_bg_(?:session|assistant)_[A-Za-z0-9_-]+(?:_[0-9]+)?\\.jpg")
+
+    private fun isAllowedRootBackground(path: String): Boolean = path.matches(ROOT_BACKGROUND) ||
+        path.matches(ROOT_CHAT_BACKGROUND)
 
     private fun quotaPrefix(path: String): String? = prefixOf(path) ?: if (isAllowedRootBackground(path)) "root_backgrounds/" else null
 

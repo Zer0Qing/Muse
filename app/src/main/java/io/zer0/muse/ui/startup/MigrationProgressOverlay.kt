@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.startup
 
+import io.zer0.muse.ui.common.state.MuseProgressBar
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -7,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -74,14 +74,11 @@ fun MigrationProgressOverlay(modifier: Modifier = Modifier) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    progress = {
-                        if (progress.totalSteps <= 0) {
-                            0f
-                        } else {
-                            progress.completedSteps.toFloat() / progress.totalSteps.toFloat()
-                        }
+                MuseProgressBar(
+                    progress = if (progress.totalSteps > 0) {
+                        progress.completedSteps.toFloat() / progress.totalSteps
+                    } else {
+                        0f
                     },
                 )
             }

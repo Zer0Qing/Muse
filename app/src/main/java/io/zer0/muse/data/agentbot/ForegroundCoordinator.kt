@@ -123,6 +123,8 @@ class ForegroundCoordinator(
         userText: String,
         currentRequestRevision: suspend () -> Long,
         inputImageBase64List: List<String> = emptyList(),
+        replyPreference: String? = null,
+        selectedSkillInstructions: String? = null,
     ): Turn? {
         if (userText.isBlank()) return null
         val identityError = identity.validate()
@@ -133,7 +135,7 @@ class ForegroundCoordinator(
 
         val messages = history + UIMessage(
             role = MessageRole.USER,
-            content = userText,
+            content = modelTextWithTurnAttachments(userText, replyPreference, selectedSkillInstructions),
             imageBase64List = inputImageBase64List,
         )
 

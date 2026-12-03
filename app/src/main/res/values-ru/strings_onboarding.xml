@@ -66,4 +66,7 @@
     <string name="onboarding_button_open_home">Открыть главный экран</string>
     <string name="onboarding_button_finish">Пойдём общаться</string>
     <string name="onboarding_step_progress">Шаг %1$d из %2$d</string>
+    <string name="onboarding_progress_load_failed">Не удалось загрузить ход настройки. Попробуйте ещё раз.</string>
+    <string name="onboarding_progress_save_failed">Не удалось сохранить этот шаг. Попробуйте ещё раз.</string>
+    <string name="onboarding_provider_keep_model">Использовать проверенную модель</string>
 </resources>

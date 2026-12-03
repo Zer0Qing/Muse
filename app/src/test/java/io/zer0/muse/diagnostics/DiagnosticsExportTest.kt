@@ -28,8 +28,9 @@ class DiagnosticsExportTest {
         storage = DiagnosticsSnapshot.StorageSection(
             databases = listOf(
                 DatabaseFootprintEntry("muse.db", 1_000_000, 200_000, 32_000, true),
-                DatabaseFootprintEntry("facts_default.db", 500_000, 0, 0, true),
-                DatabaseFootprintEntry("mystery.db", 1, 0, 0, false),
+                DatabaseFootprintEntry("facts_private-assistant.db", 500_000, 0, 0, true),
+                DatabaseFootprintEntry("facts_other-assistant.db", 20, 0, 0, true),
+                DatabaseFootprintEntry("private-account.db", 1, 0, 0, false),
             ),
             logBytes = 1_048_576,
             totalBytes = 1_732_000,
@@ -105,9 +106,13 @@ class DiagnosticsExportTest {
         for (forbidden in listOf("password", "pin", "jwt", "token", "secret", "/data/", "content", "message")) {
             assertFalse("导出出现敏感字段名: $forbidden\n$json", json.contains(forbidden))
         }
-        // 数据库名允许(不含用户内容),但必须逐条带 known 标记
-        assertTrue(json.contains("mystery.db"))
+        assertTrue(json.contains("\"name\":\"scoped-facts\""))
+        assertTrue(json.contains("\"mainBytes\":500020"))
+        assertTrue(json.contains("\"name\":\"other\""))
         assertTrue(json.contains("\"known\":false"))
+        assertFalse(json.contains("private-assistant"))
+        assertFalse(json.contains("other-assistant"))
+        assertFalse(json.contains("private-account"))
     }
 
     private fun assertEqualsKeys(expected: Set<String>, actual: Set<String>) {

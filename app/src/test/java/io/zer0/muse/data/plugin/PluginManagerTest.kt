@@ -149,6 +149,81 @@ class PluginManagerTest {
     }
 
     @Test
+    fun install_doesNotPublishSuccessWhenSkillWriteFails() = runBlocking {
+        val skillRepo = skillRepoMock()
+        coEvery { skillRepo.upsert(any()) } throws java.io.IOException("database unavailable")
+        val manager = PluginManager(context, skillRepo)
+        val zip = zip(
+            manifest = """
+                {
+                  "id": "test-plugin",
+                  "name": "Test Plugin",
+                  "version": "1.0.0",
+                  "entry": "main.js",
+                  "kind": "tool",
+                  "capabilities": ["ui"],
+                  "tools": [
+                    {
+                      "name": "hello",
+                      "description": "say hello",
+                      "parametersJson": "{}",
+                      "requiredJson": "[]",
+                      "functionName": "hello"
+                    }
+                  ]
+                }
+            """.trimIndent(),
+        )
+
+        val result = draftInstall(manager, zip)
+        assertTrue(result.isFailure)
+        assertTrue(manager.list().isEmpty())
+        assertFalse(File(context.filesDir, "plugins/test-plugin").exists())
+    }
+
+    @Test
+    fun install_rollsBackPreviouslyRegisteredToolsWhenTheNextWriteFails() = runBlocking {
+        val skillRepo = skillRepoMock()
+        val rows = mutableMapOf<String, io.zer0.muse.data.skill.SkillEntity>()
+        coEvery { skillRepo.getById(any()) } coAnswers { rows[firstArg<String>()] }
+        coEvery { skillRepo.upsert(any()) } coAnswers {
+            val row = firstArg<io.zer0.muse.data.skill.SkillEntity>()
+            if (row.implementationKotlin.endsWith(":other")) throw java.io.IOException("second write failed")
+            rows[row.id] = row
+        }
+        coEvery { skillRepo.delete(any()) } coAnswers { rows.remove(firstArg<String>()); Unit }
+        val manager = PluginManager(context, skillRepo)
+        val zip = zip(
+            manifest = """
+                {
+                  "id": "test-plugin",
+                  "name": "Test Plugin",
+                  "version": "1.0.0",
+                  "entry": "main.js",
+                  "kind": "tool",
+                  "capabilities": ["ui"],
+                  "tools": [
+                    {
+                      "name": "hello",
+                      "description": "say hello",
+                      "parametersJson": "{}",
+                      "requiredJson": "[]",
+                      "functionName": "hello"
+                    },
+                    {"name":"other","description":"second","functionName":"other"}
+                  ]
+                }
+            """.trimIndent(),
+        )
+
+        val result = draftInstall(manager, zip)
+        assertTrue(result.isFailure)
+        assertTrue(rows.isEmpty())
+        assertTrue(manager.list().isEmpty())
+        assertFalse(File(context.filesDir, "plugins/test-plugin").exists())
+    }
+
+    @Test
     fun installedEntryRejectsContentTampering() = runBlocking {
         val skillRepo = skillRepoMock()
         val manager = PluginManager(context, skillRepo)
@@ -168,7 +243,7 @@ class PluginManagerTest {
         assertTrue(result.isSuccess)
         assertEquals(setOf(PluginManager.skillId("test-plugin", "hello")), dao.rows.keys)
 
-        manager.uninstall("test-plugin")
+        assertTrue(manager.uninstall("test-plugin").isSuccess)
 
         assertTrue(manager.list().isEmpty())
         assertFalse(File(context.filesDir, "plugins/test-plugin").exists())
@@ -176,14 +251,46 @@ class PluginManagerTest {
     }
 
     @Test
-    fun uninstall_nonexistentPlugin_isHarmlessNoOp() = runBlocking {
-        // P5-4: 卸载不存在的插件必须是无害 no-op(不抛异常、不产生注册表脏数据)
+    fun uninstall_nonexistentPluginReportsFailureWithoutChangingState() = runBlocking {
         val dao = FakeSkillDao()
         val manager = PluginManager(context, SkillRepository(dao))
-        manager.uninstall("never-installed")
+        assertTrue(manager.uninstall("never-installed").isFailure)
         assertTrue(manager.list().isEmpty())
         assertTrue(dao.rows.isEmpty())
         assertFalse(File(context.filesDir, "plugins/never-installed").exists())
+    }
+
+    @Test
+    fun registryWriteFailureKeepsInstalledPluginAndSkipsCleanup() = runBlocking {
+        val dao = FakeSkillDao()
+        val manager = PluginManager(context, SkillRepository(dao))
+        val file = signedZip("test-plugin").file
+        val preview = manager.reviewFromFile(file).getOrThrow().preview
+        manager.installConfirmedFromFile(file, preview, trustPublisher = true).getOrThrow()
+        val installed = manager.list().single()
+        val skills = dao.rows.toMap()
+        val revision = manager.revisionFlow.value
+
+        val registry = File(context.filesDir, "plugin_registry.json")
+        val original = registry.readText()
+        assertTrue(registry.delete())
+        assertTrue(registry.mkdir())
+        val block = File(registry, "block").apply { writeText("Keep target nonempty") }
+        try {
+            assertTrue(manager.setEnabled(installed.id, !installed.enabled).isFailure)
+            assertTrue(manager.uninstall(installed.id).isFailure)
+            assertEquals(listOf(installed), manager.list())
+            assertEquals(skills, dao.rows)
+            assertEquals(revision, manager.revisionFlow.value)
+            assertTrue(File(context.filesDir, "plugins/test-plugin/main.js").isFile)
+        } finally {
+            block.delete()
+            registry.delete()
+            registry.writeText(original)
+        }
+        assertTrue(manager.setEnabled(installed.id, false).isSuccess)
+        assertFalse(manager.list().single().enabled)
+        assertTrue(manager.uninstall(installed.id).isSuccess)
     }
 
     @Test
@@ -646,6 +753,11 @@ class PluginManagerTest {
 
         override suspend fun upsert(entity: SkillEntity) {
             rows[entity.id] = entity
+        }
+
+        override suspend fun insertPackageSkills(entities: List<SkillEntity>) {
+            check(entities.none { it.id in rows })
+            rows.putAll(entities.associateBy(SkillEntity::id))
         }
 
         override suspend fun seedIfAbsent(entity: SkillEntity) {

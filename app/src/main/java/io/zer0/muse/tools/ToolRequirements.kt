@@ -46,9 +46,13 @@ object ToolRequirements {
 
         /** 日历。 */
         CALENDAR,
+        CALENDAR_WRITE,
 
         /** 定位。 */
         LOCATION,
+
+        /** Android 的「修改系统设置」特殊权限。 */
+        WRITE_SYSTEM_SETTINGS,
 
         /** 相机 / 麦克风等运行时权限。 */
         RUNTIME,
@@ -99,12 +103,15 @@ object ToolRequirements {
             "device_shell", "am_start", "input_inject", "virtual_screen", "virtual_screen_input",
             "settings_get", "settings_put",
             "app_force_stop", "app_clear_data", "app_uninstall",
-            "list_packages", "list_installed_apps", "network_toggle", "toggle_wifi",
-            "toggle_bluetooth", "logcat_tail", "set_brightness", "set_volume",
+            "list_packages", "network_toggle", "toggle_wifi",
+            "toggle_bluetooth", "logcat_tail",
             "open_system_setting",
         ).forEach { put(it, SHELL_ONLY) }
 
         put("app_settings", NONE)
+        put("set_volume", NONE)
+        put("list_installed_apps", NONE)
+        put("set_brightness", Requirement(allOf = setOf(Channel.WRITE_SYSTEM_SETTINGS), note = "需要允许 Muse 修改系统设置"))
 
         // ── 单项运行时权限 ──
         put("screen_time", Requirement(anyOf = setOf(Channel.USAGE_STATS), note = "需要「使用情况访问」权限"))
@@ -113,13 +120,17 @@ object ToolRequirements {
             "get_recent_notifications",
             Requirement(anyOf = setOf(Channel.NOTIFICATION_LISTENER), note = "需要「通知使用权」"),
         )
-        listOf("get_contacts_list", "get_contacts_count", "add_contact").forEach {
+        listOf("get_contacts_list", "get_contacts_count").forEach {
             put(it, Requirement(anyOf = setOf(Channel.CONTACTS), note = "需要「联系人」权限"))
         }
+        put("add_contact", NONE)
         put("send_sms", Requirement(allOf = setOf(Channel.SMS), note = "需要「短信」权限"))
         put("make_phone_call", Requirement(allOf = setOf(Channel.PHONE_CALL), note = "需要「电话」权限"))
-        listOf("add_calendar_event", "calendar_today", "list_reminders").forEach {
+        listOf("calendar_today").forEach {
             put(it, Requirement(anyOf = setOf(Channel.CALENDAR), note = "需要「日历」权限"))
+        }
+        listOf("add_calendar_event", "update_calendar_event", "delete_calendar_event").forEach {
+            put(it, Requirement(allOf = setOf(Channel.CALENDAR, Channel.CALENDAR_WRITE), note = "需要日历写入权限"))
         }
         listOf("get_location").forEach {
             put(it, Requirement(anyOf = setOf(Channel.LOCATION), note = "需要「定位」权限"))

@@ -35,9 +35,18 @@
     <string name="media_studio_task_elapsed">Generating %1$ds…</string>
     <string name="media_studio_task_cancel">Cancel</string>
     <string name="media_studio_task_retry">Retry</string>
+    <string name="media_studio_task_query_video">Resume checking</string>
+    <string name="media_studio_task_download_video">Retry download</string>
+    <string name="media_studio_task_refresh_video_link">Refresh link</string>
+    <string name="media_studio_task_retry_failed">The task could not resume. Try again later.</string>
     <string name="media_studio_task_dismiss">Dismiss</string>
     <string name="media_studio_task_interrupted">Background task interrupted by app restart</string>
     <string name="media_studio_submission_unknown">Submission status is unknown. Check the provider for the task and any charges.</string>
+    <string name="media_studio_references_required">The task hasn’t been submitted. Attach the reference images in the original chat and try again.</string>
+    <string name="media_studio_task_stopped">Stopped</string>
+    <string name="media_studio_task_lookup">Find by task ID</string>
+    <string name="media_studio_task_not_found">Task not found</string>
+    <string name="media_studio_task_asset_missing">This task has no saved output</string>
 
     <string name="media_studio_filter_all">All</string>
     <string name="media_studio_filter_images">Images</string>

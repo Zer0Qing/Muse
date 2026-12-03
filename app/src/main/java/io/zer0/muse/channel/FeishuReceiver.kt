@@ -11,6 +11,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -51,10 +52,10 @@ class FeishuReceiver(
         val from: String,
         val text: String,
         val eventId: String,
-        /** 图片消息的 image_key；非图片消息为 null。 */
-        val imageKey: String? = null,
+        val attachment: FeishuInboundAttachment? = null,
         val isGroup: Boolean = false,
         val isMentioned: Boolean = false,
+        val workflowSender: String = "",
     )
 
     /** 启动接收循环(幂等;已有循环先停再起)。 */
@@ -256,20 +257,7 @@ class FeishuReceiver(
         }
     }
 
-    /**
-
-     * 事件 JSON 派发(仅 im.message.receive_v1)。
-
-     *
-
-     * v2.7: 图片消息在这里真正下载 —— 原来 image 只产出 "[图片]" 字面量，
-
-     * 模型拿不到字节，视觉辅助也因为 mediaBase64 为空而整条失效。
-
-     * 下载走协程，不阻塞长连接读循环；失败降级成占位文本。
-
-     */
-
+    /** 先保存消息与附件引用，媒体下载由可恢复的派发队列处理。 */
     private fun dispatchEvent(json: String, config: ChannelConfig) {
         val event = parseInboundEvent(json) ?: return
 
@@ -278,37 +266,19 @@ class FeishuReceiver(
             from = event.from,
             channelId = config.id,
             eventId = event.eventId,
+            replyRouteId = config.replyRouteId,
             isGroup = event.isGroup,
             isMentioned = event.isMentioned,
+            feishuWorkflowSender = event.workflowSender,
         )
         ChannelRuntimeRegistry.markInbound(config.id, platform)
 
-        if (event.imageKey.isNullOrBlank()) {
-            ChannelInbox.record(source, event.text, "")
-
-            return
-        }
-
-        appScope.launch {
-            val base64 = ChannelImageFetcher.fetchFeishu(
-                config = config,
-                imageKey = event.imageKey,
-                tokenProvider = { c -> FeishuChannelSender().fetchToken(c) },
-            )
-
-            if (base64 != null) {
-                ChannelInbox.record(
-                    source = source,
-                    text = event.text,
-                    rawPayload = "",
-                    media = ChannelInbox.Media(kind = "image", base64 = base64),
-                )
-            } else {
-                Logger.w(TAG, "飞书图片获取失败(from=${event.from})")
-
-                ChannelInbox.record(source, "[图片(未能获取)]", "")
-            }
-        }
+        ChannelInbox.record(
+            source = source,
+            text = event.text,
+            rawPayload = "",
+            media = event.attachment?.let { ChannelInbox.Media(kind = it.kind, feishuAttachment = it) } ?: ChannelInbox.Media(),
+        )
     }
 
     private fun parseInboundEvent(json: String): InboundEvent? {
@@ -316,13 +286,13 @@ class FeishuReceiver(
         val header = obj?.get("header")?.jsonObject
         val event = obj?.get("event")?.jsonObject
         val message = event?.get("message")?.jsonObject
-        val sender = event?.get("sender")?.jsonObject
+        val sender = event?.get("sender") as? JsonObject
         val eventType = header?.get("event_type")?.jsonPrimitive?.contentOrNull
-        val senderType = sender?.get("sender_type")?.jsonPrimitive?.contentOrNull
+        val senderType = (sender?.get("sender_type") as? JsonPrimitive)?.contentOrNull
         val chatType = message?.get("chat_type")?.jsonPrimitive?.contentOrNull.orEmpty()
         val messageType = message?.get("message_type")?.jsonPrimitive?.contentOrNull.orEmpty()
-        val openId = sender?.get("sender_id")?.jsonObject
-            ?.get("open_id")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val senderIds = sender?.get("sender_id") as? JsonObject
+        val openId = (senderIds?.get("open_id") as? JsonPrimitive)?.contentOrNull.orEmpty()
         val chatId = message?.get("chat_id")?.jsonPrimitive?.contentOrNull.orEmpty()
         val from = if (chatType == "p2p") openId else chatId
         val text = inboundText(message, messageType)
@@ -332,25 +302,15 @@ class FeishuReceiver(
         val messageReady = from.isNotBlank() && text.isNotBlank()
         val mentions = message?.get("mentions") as? kotlinx.serialization.json.JsonArray
         val isMentioned = mentions != null && mentions.isNotEmpty()
-        // 图片消息附带 image_key，供后续真正下载；其余类型为 null。
-
-        val imageKey =
-            if (messageType == "image") {
-                ChannelImageFetcher.feishuImageKey(
-                    message?.get("content")?.jsonPrimitive?.contentOrNull.orEmpty(),
-                )
-            } else {
-                null
-            }
-
         return if (supportedEvent && userMessage && messageReady) {
             InboundEvent(
                 from = from,
                 text = text,
                 eventId = eventId,
-                imageKey = imageKey,
+                attachment = FeishuInboundAttachment.fromMessage(message),
                 isGroup = chatType != "p2p",
                 isMentioned = isMentioned,
+                workflowSender = verifiedFeishuWorkflowSender(sender, chatType),
             )
         } else {
             null

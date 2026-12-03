@@ -2,13 +2,17 @@ package io.zer0.muse.workspace
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import io.zer0.common.Logger
 import io.zer0.common.Result
 import io.zer0.common.resultOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.InputStream
-import java.io.OutputStream
 
 /**
  * 挂在系统授权目录上的文件系统。
@@ -17,16 +21,27 @@ import java.io.OutputStream
  * 只能拿到一个目录 URI，再用文档句柄逐层访问。安全边界由那次授权本身保证：
  * 所有查找都从授权根开始逐段下钻，不拼绝对路径，也就没有越界可言。
  *
- * 写文件用 `wa` 模式追加；部分提供方不支持时退回「读全量再写回」。
+ * 写文件用 `wa` 模式追加；部分提供方不支持时把原内容和追加内容流式写入暂存。
  *
  * @param context 应用 Context，用于取 ContentResolver
  * @param treeUri 用户授权目录的持久化 URI
  */
 @Suppress("TooManyFunctions")
-class SafWorkspaceFs(private val context: Context, treeUri: Uri) : WorkspaceFs {
+class SafWorkspaceFs internal constructor(
+    private val context: Context,
+    private val treeUri: Uri,
+    private val stages: SafWorkspaceStages?,
+) : WorkspaceFs {
+    constructor(context: Context, treeUri: Uri) : this(context, treeUri, null)
 
     private val root: DocumentFile = DocumentFile.fromTreeUri(context, treeUri)
         ?: throw WorkspaceIoException("无法打开授权目录")
+    private val stageAccess = AndroidSafStageAccess(context, treeUri)
+
+    private fun recoverStages(checkActive: () -> Unit) = stages?.recover(treeUri.toString(), stageAccess, checkActive)
+
+    private fun backend(parent: DocumentFile, checkActive: () -> Unit, replaceExisting: Boolean = true): SafDocumentBackend =
+        SafDocumentBackend(context, parent, checkActive, replaceExisting, stages, treeUri)
 
     /** 逐段下钻到目标文档。 */
     private fun find(relative: String): DocumentFile? {
@@ -67,6 +82,8 @@ class SafWorkspaceFs(private val context: Context, treeUri: Uri) : WorkspaceFs {
     }
 
     override suspend fun list(relative: String): List<FsEntry> = withContext(Dispatchers.IO) {
+        val operation = currentCoroutineContext()
+        recoverStages { operation.ensureActive() }
         val dir = find(relative) ?: throw WorkspaceIoException("目录不存在: $relative")
         if (!dir.isDirectory) throw WorkspaceIoException("不是文件夹: $relative")
         val base = relative.trim('/')
@@ -151,67 +168,32 @@ class SafWorkspaceFs(private val context: Context, treeUri: Uri) : WorkspaceFs {
     override suspend fun writeText(relative: String, content: String, append: Boolean): Unit = withContext(Dispatchers.IO) {
         val parentAndName = findParent(relative) ?: throw WorkspaceIoException("路径非法: $relative")
         val (parent, name) = parentAndName
-        val existing = parent.findFile(name)
-        val target = existing ?: parent.createFile(MIME_BINARY, name)
-            ?: throw WorkspaceIoException("无法创建文件: $relative")
-        workspaceIo("写入") {
-            if (append && existing != null) {
-                appendBytes(target, content.toByteArray(Charsets.UTF_8))
+        val operation = currentCoroutineContext()
+        val checkActive = { operation.ensureActive() }
+        recoverStages(checkActive)
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        backend(parent, checkActive).use { documentBackend ->
+            val coordinator = SafWriteCoordinator(documentBackend, checkActive)
+            if (append && parent.findFile(name) != null) {
+                coordinator.append(name, bytes)
             } else {
-                context.contentResolver.openOutputStream(target.uri, "wt")?.use { out ->
-                    out.write(content.toByteArray(Charsets.UTF_8))
-                } ?: throw WorkspaceIoException("无法写入: $relative")
+                coordinator.writeStream(name, bytes.inputStream(), bytes.size.toLong())
             }
         }
+        Unit
     }
 
-    override suspend fun writeStream(relative: String, source: InputStream, maxBytes: Long): Long = withContext(Dispatchers.IO) {
-        val parentAndName = findParent(relative) ?: throw WorkspaceIoException("路径非法: $relative")
-        val (parent, name) = parentAndName
-        val target = parent.findFile(name) ?: parent.createFile(MIME_BINARY, name)
-            ?: throw WorkspaceIoException("无法创建文件: $relative")
-        var written = 0L
-        val result = resultOf {
-            context.contentResolver.openOutputStream(target.uri, "wt")?.use { out ->
-                val buffer = ByteArray(64 * 1024)
-                var read = source.read(buffer)
-                while (read >= 0) {
-                    if (read > 0) {
-                        written += read
-                        if (written > maxBytes) throw WorkspaceIoException("文件过大")
-                        out.write(buffer, 0, read)
-                    }
-                    read = source.read(buffer)
-                }
-            } ?: throw WorkspaceIoException("无法写入: $relative")
+    override suspend fun writeStream(relative: String, source: InputStream, maxBytes: Long, replaceExisting: Boolean): Long =
+        withContext(Dispatchers.IO) {
+            val parentAndName = findParent(relative) ?: throw WorkspaceIoException("路径非法: $relative")
+            val (parent, name) = parentAndName
+            val operation = currentCoroutineContext()
+            val checkActive = { operation.ensureActive() }
+            recoverStages(checkActive)
+            backend(parent, checkActive, replaceExisting).use { documentBackend ->
+                SafWriteCoordinator(documentBackend, checkActive).writeStream(name, source, maxBytes)
+            }
         }
-        if (result is Result.Error) {
-            runCatching { target.delete() }
-            val cause = result.throwable
-            throw if (cause is WorkspaceIoException) cause else WorkspaceIoException("写入失败: ${result.message}", cause)
-        }
-        written
-    }
-
-    /** 追加写入：优先用 `wa` 打开，提供方不支持时读全量重写。 */
-    private fun appendBytes(target: DocumentFile, bytes: ByteArray) {
-        val appended = runCatching {
-            context.contentResolver.openOutputStream(target.uri, "wa")?.use { out ->
-                out.write(bytes)
-                true
-            } ?: false
-        }.getOrDefault(false)
-        if (appended) return
-        val old = readBytesSync(target) ?: ByteArray(0)
-        context.contentResolver.openOutputStream(target.uri, "wt")?.use { out ->
-            out.write(old)
-            out.write(bytes)
-        } ?: throw WorkspaceIoException("无法追加写入")
-    }
-
-    private fun readBytesSync(doc: DocumentFile): ByteArray? = runCatching {
-        context.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() }
-    }.getOrNull()
 
     /**
      * 删除一个文件或目录。
@@ -235,39 +217,143 @@ class SafWorkspaceFs(private val context: Context, treeUri: Uri) : WorkspaceFs {
 
     override suspend fun move(from: String, to: String): Unit = withContext(Dispatchers.IO) {
         val src = find(from) ?: throw WorkspaceIoException("源路径不存在: $from")
+        if (src.isDirectory && to.startsWith("$from/", ignoreCase = true)) {
+            throw WorkspaceIoException("不能把目录移动到自身的子目录")
+        }
         val fromParent = findParent(from) ?: throw WorkspaceIoException("路径非法: $from")
         val toParentAndName = findParent(to) ?: throw WorkspaceIoException("目标路径非法: $to")
         val (toParent, toName) = toParentAndName
         if (toParent.findFile(toName) != null) throw WorkspaceIoException("目标已存在: $to")
-        if (fromParent.first.uri == toParent.uri && src.renameTo(toName)) return@withContext
+        if (fromParent.first.uri == toParent.uri && src.renameTo(toName)) {
+            if (matchesChild(toParent, toName, src.uri)) return@withContext
+            val originalName = fromParent.second
+            if (toParent.findFile(originalName) == null &&
+                src.renameTo(originalName) &&
+                matchesChild(toParent, originalName, src.uri)
+            ) {
+                throw WorkspaceIoException("系统目录更改了目标名称，已恢复原文件名")
+            }
+            throw WorkspaceIoException("系统目录更改了目标名称，请在目标目录检查文件")
+        }
         copy(from, to)
         if (!src.delete()) throw WorkspaceIoException("移动后清理失败: $from")
     }
 
+    private fun matchesChild(parent: DocumentFile, name: String, uri: Uri): Boolean {
+        val resolved = parent.findFile(name)?.uri ?: return false
+        if (resolved == uri) return true
+        if (resolved.authority != uri.authority) return false
+        return resultOf { DocumentsContract.getDocumentId(resolved) == DocumentsContract.getDocumentId(uri) }
+            .onError { _, error -> Logger.w("SafWorkspaceFs", "无法核对重命名后的文件", error) }
+            .getOrNull() == true
+    }
+
     override suspend fun copy(from: String, to: String): Unit = withContext(Dispatchers.IO) {
         val src = find(from) ?: throw WorkspaceIoException("源路径不存在: $from")
+        if (src.isDirectory && to.startsWith("$from/", ignoreCase = true)) {
+            throw WorkspaceIoException("不能把目录复制到自身的子目录")
+        }
         val (parent, name) = findParent(to) ?: throw WorkspaceIoException("目标路径非法: $to")
         if (parent.findFile(name) != null) throw WorkspaceIoException("目标已存在: $to")
-        copyDocument(src, parent, name)
+        val operation = currentCoroutineContext()
+        val checkActive = { operation.ensureActive() }
+        recoverStages(checkActive)
+        workspaceIo("复制") { copyDocument(src, parent, name, checkActive) }
     }
 
     /** 递归复制一个文档到目标目录下。 */
-    private fun copyDocument(src: DocumentFile, parent: DocumentFile, name: String) {
-        if (src.isDirectory) copyDirectory(src, parent, name) else copyFile(src, parent, name)
+    private fun copyDocument(src: DocumentFile, parent: DocumentFile, name: String, checkActive: () -> Unit) {
+        checkActive()
+        if (src.isDirectory) copyDirectory(src, parent, name, checkActive) else copyFile(src, parent, name, checkActive)
     }
 
-    private fun copyDirectory(src: DocumentFile, parent: DocumentFile, name: String) {
-        val dir = parent.createDirectory(name) ?: throw WorkspaceIoException("无法创建目录: $name")
-        src.listFiles().forEach { child ->
-            copyDocument(child, dir, child.name ?: return@forEach)
+    private fun copyDirectory(src: DocumentFile, parent: DocumentFile, name: String, checkActive: () -> Unit) {
+        backend(parent, checkActive, replaceExisting = false).use { documentBackend ->
+            val stage = documentBackend.createDirectoryStage()
+            try {
+                copyDirectoryContents(src.uri, stage, checkActive)
+                checkActive()
+            } catch (error: Exception) {
+                val cleaned = documentBackend.discardStage()
+                if (cleaned || error is CancellationException) throw error
+                throw WorkspaceIoException("复制未完成，暂存目录保留为 ${stage.name.orEmpty()}。", error)
+            }
+            documentBackend.beginPublication()
+            if (parent.findFile(name) != null) throw WorkspaceIoException("目标已存在，完整副本保留为 ${stage.name.orEmpty()}。")
+            val stageName = stage.name ?: throw WorkspaceIoException("无法核对暂存目录")
+            if (stage.renameTo(name)) {
+                if (!matchesChild(parent, name, stage.uri)) throw WorkspaceIoException("无法核对改名后的目录，请检查目标位置")
+                documentBackend.finishRename()
+                return
+            }
+            if (!matchesChild(parent, stageName, stage.uri) || parent.findFile(name) != null) {
+                throw WorkspaceIoException("无法核对目录发布状态，请检查目标位置")
+            }
+            publishDirectoryByCopy(stage, parent, name, checkActive)
+            documentBackend.finishCopy()
         }
     }
 
-    private fun copyFile(src: DocumentFile, parent: DocumentFile, name: String) {
-        val target = parent.createFile(MIME_BINARY, name) ?: throw WorkspaceIoException("无法创建文件: $name")
+    private fun publishDirectoryByCopy(stage: DocumentFile, parent: DocumentFile, name: String, checkActive: () -> Unit) {
+        val dir = parent.createDirectory(name)
+            ?: throw WorkspaceIoException("无法创建目标目录，完整副本保留为 ${stage.name.orEmpty()}。")
+        val createdName = dir.name
+        try {
+            if (createdName != name) throw WorkspaceIoException("系统目录更改了目标目录名")
+            copyDirectoryContents(stage.uri, dir, checkActive)
+            checkActive()
+            if (!matchesChild(parent, name, dir.uri)) throw WorkspaceIoException("无法核对复制后的目标目录")
+        } catch (error: Exception) {
+            val cleaned = runCatching {
+                createdName != null && matchesChild(parent, createdName, dir.uri) && dir.delete()
+            }.onFailure { Logger.w("SafWorkspaceFs", "系统目录未完成的副本留待核对：${it.javaClass.simpleName}") }.getOrDefault(false)
+            if (error is CancellationException) throw error
+            val hint = if (cleaned) "目录未发布。" else "请检查 ${createdName ?: name}。"
+            throw WorkspaceIoException("$hint 完整副本保留为 ${stage.name.orEmpty()}。", error)
+        }
+    }
+
+    private fun copyDirectoryContents(
+        src: Uri,
+        target: DocumentFile,
+        checkActive: () -> Unit,
+        ancestors: MutableSet<Uri> = mutableSetOf(),
+    ) {
+        if (!ancestors.add(src)) throw WorkspaceIoException("源目录有循环引用")
+        try {
+            val children = stageAccess.children(src.toString()) ?: throw WorkspaceIoException("无法完整读取源目录")
+            for (child in children) {
+                checkActive()
+                val uri = Uri.parse(child.uri)
+                if (child.directory) {
+                    val dir = target.createDirectory(child.name) ?: throw WorkspaceIoException("无法复制子目录")
+                    if (dir.name != child.name) throw WorkspaceIoException("系统目录更改了子目录名")
+                    copyDirectoryContents(uri, dir, checkActive, ancestors)
+                } else {
+                    copyIntoNewDirectory(uri, target, child.name, checkActive)
+                }
+            }
+        } finally {
+            ancestors.remove(src)
+        }
+    }
+
+    private fun copyIntoNewDirectory(uri: Uri, target: DocumentFile, name: String, checkActive: () -> Unit) {
+        val file = target.createFile(MIME_BINARY, name) ?: throw WorkspaceIoException("无法复制文件")
+        if (file.name != name) throw WorkspaceIoException("系统目录更改了文件名")
+        val source = context.contentResolver.openInputStream(uri) ?: throw WorkspaceIoException("无法读取源文件")
+        source.use { input ->
+            val output = context.contentResolver.openOutputStream(file.uri, "wt") ?: throw WorkspaceIoException("无法写入副本")
+            output.use { copyWorkspaceStream(input, it, Long.MAX_VALUE, checkActive) }
+        }
+    }
+
+    private fun copyFile(src: DocumentFile, parent: DocumentFile, name: String, checkActive: () -> Unit) {
         workspaceIo("复制") {
             openInput(src).use { input ->
-                openOutput(target, name).use { output -> input.copyTo(output) }
+                backend(parent, checkActive, replaceExisting = false).use { documentBackend ->
+                    SafWriteCoordinator(documentBackend, checkActive).writeStream(name, input, Long.MAX_VALUE)
+                }
             }
         }
     }
@@ -275,10 +361,6 @@ class SafWorkspaceFs(private val context: Context, treeUri: Uri) : WorkspaceFs {
     /** 打开源文档的读取流。 */
     private fun openInput(src: DocumentFile): InputStream =
         context.contentResolver.openInputStream(src.uri) ?: throw WorkspaceIoException("无法读取 ${src.name}")
-
-    /** 打开目标文档的写入流。 */
-    private fun openOutput(target: DocumentFile, name: String): OutputStream =
-        context.contentResolver.openOutputStream(target.uri, "wt") ?: throw WorkspaceIoException("无法写入 $name")
 
     override suspend fun walkFiles(relative: String, limit: Int): List<String> = withContext(Dispatchers.IO) {
         val out = mutableListOf<String>()
@@ -306,7 +388,7 @@ class SafWorkspaceFs(private val context: Context, treeUri: Uri) : WorkspaceFs {
 
     companion object {
         /** 通用二进制类型：避免部分提供方按类型自动追加扩展名。 */
-        private const val MIME_BINARY = "application/octet-stream"
+        internal const val MIME_BINARY = "application/octet-stream"
     }
 }
 

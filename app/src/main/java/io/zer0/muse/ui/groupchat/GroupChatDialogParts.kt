@@ -1,10 +1,5 @@
 package io.zer0.muse.ui.groupchat
 
-import android.content.ContentUris
-import android.content.Context
-import android.graphics.Bitmap
-import android.net.Uri
-import android.provider.MediaStore
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -65,7 +60,6 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.bodyMediumStrong
 import io.zer0.muse.ui.theme.semiLarge
-import java.io.ByteArrayOutputStream
 
 /**
  * 群聊的待发送附件行、成员与编辑对话框、媒体卡、相机预览、相册读取。
@@ -509,41 +503,7 @@ internal fun EditGroupChatDialog(
     )
 }
 
-/**
- * H5: 把 Bitmap 编码为 base64 字符串。
- *
- * 用 JPEG 递减 quality 压缩,直到 base64 字符串不超过 2MB。
- * 最终仍超过 2MB 则抛异常,提示用户选择较小图片。
- */
-internal fun readImageBytes(context: android.content.Context, uri: Uri): ByteArray {
-    val stream = context.contentResolver.openInputStream(uri)
-    if (stream != null) return stream.use { it.readBytes() }
-    val fd = context.contentResolver.openFileDescriptor(uri, "r")
-        ?: error("无法读取图片")
-    return fd.use { java.io.FileInputStream(it.fileDescriptor).use { fis -> fis.readBytes() } }
-}
-
-internal fun encodeBitmapToBase64(bitmap: Bitmap): String {
-    val maxBase64Length = 2 * 1024 * 1024 // 2MB(base64 字符串长度上限)
-    val baos = ByteArrayOutputStream()
-    var quality = 90
-    var base64: String
-    do {
-        baos.reset()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-        base64 = android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.DEFAULT)
-        if (base64.length > maxBase64Length) {
-            quality -= 10
-        } else {
-            break
-        }
-    } while (quality >= 20)
-
-    check(base64.length <= maxBase64Length) { "图片过大,请选择较小图片" }
-    return base64
-}
-
-/** v1.0.72: 群聊加号菜单媒体卡(相机/授权占位)。 */
+/** 群聊相机和系统照片选择入口。 */
 @Composable
 internal fun GroupMediaCard(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -665,29 +625,4 @@ internal fun CameraLivePreviewBox(modifier: Modifier, onTap: () -> Unit) {
         },
         modifier = modifier,
     )
-}
-
-/** v1.0.72: 查询系统相册最近图片。 */
-internal fun queryRecentGalleryImages(context: Context, maxCount: Int): List<Uri> {
-    return runCatching {
-        val uris = mutableListOf<Uri>()
-        val projection = arrayOf(MediaStore.Images.Media._ID)
-        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
-        context.contentResolver.query(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            projection,
-            null,
-            null,
-            sortOrder,
-        )?.use { cursor ->
-            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-            var count = 0
-            while (cursor.moveToNext() && count < maxCount) {
-                val id = cursor.getLong(idColumn)
-                uris.add(ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id))
-                count++
-            }
-        }
-        uris
-    }.onFailure { e -> Logger.w("GroupChatToolSheet", "查询相册失败", e) }.getOrDefault(emptyList())
 }

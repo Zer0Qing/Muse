@@ -34,6 +34,8 @@ class AgentCapabilityPromptBuilder(
         val taskId: String,
         val goal: String,
         val status: String,
+        val runId: String = "",
+        val attempt: Int? = null,
     )
 
     suspend fun build(assistantName: String, assistantSystemPrompt: String, activeMissions: List<ActiveMissionSummary>): String {
@@ -86,7 +88,8 @@ class AgentCapabilityPromptBuilder(
             )
             appendLine("- 单步可完成的查信息或轻量动作可在前台直接调工具完成；需长链路执行、脚本或写文件时简短告知已开始并调用 `launch_mission`（前台不要用 `subagent_run` / `subagent_task`）。")
             appendLine("- 收到任务或情绪表达时，可用 `react_message` 给用户消息贴单个 Emoji（接单 👌 / 查阅 👀 / 赞同 ❤️ / 疑问 🤔）。")
-            appendLine("- 对运行中任务补充或纠偏，用 `steer_mission`，不要重复新建。")
+            appendLine("- 任务进度、是否完成和重试前的状态用 `mission_status` 确认。任务不明确时先问用户。查询状态不派新任务。")
+            appendLine("- 对运行中任务补充或纠偏时，用 `steer_mission` 并填写该轮的 run_id。工具确认排队后才告诉用户；排队表示等待任务接收。")
             appendLine("- 遇阻需用户拍板时，说明原因并调用 `offer_choices` 给 2–4 个选项。")
             appendLine("- 用户明确要求跟进某个公开 GitHub PR 时，使用 `watch_github_pr` 生成待确认卡，不编写脚本；缺链接就先问。")
             appendLine("- 其它周期性或事件触发事项用 `create_routine` 沉淀。")
@@ -165,9 +168,10 @@ class AgentCapabilityPromptBuilder(
 
             if (activeMissions.isNotEmpty()) {
                 if (isNotEmpty()) appendLine()
-                appendLine("## 运行中任务")
+                appendLine("## 本会话最近任务")
                 activeMissions.take(6).forEach { mission ->
-                    appendLine("- [${mission.taskId}] (${mission.status}) ${mission.goal}")
+                    val run = mission.runId.takeIf { it.isNotBlank() }?.let { " run_id=$it attempt=${mission.attempt}" }.orEmpty()
+                    appendLine("- [${mission.taskId}] (${mission.status}) ${mission.goal}$run")
                 }
             }
         }.trim()

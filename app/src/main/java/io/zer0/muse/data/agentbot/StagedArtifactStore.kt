@@ -1,7 +1,11 @@
 package io.zer0.muse.data.agentbot
 
+import io.zer0.common.AppJson
+import io.zer0.common.Hashing
 import io.zer0.common.Logger
+import kotlinx.serialization.Serializable
 import java.security.MessageDigest
+import java.util.Base64
 
 /**
  * 候选产物的暂存与独占发布。
@@ -25,6 +29,7 @@ class StagedArtifactStore(
 ) {
 
     /** 一份候选产物。 */
+    @Serializable
     data class Candidate(
         /** 目标资源标识（路径 / 文档 id）。 */
         val targetRef: String,
@@ -39,7 +44,21 @@ class StagedArtifactStore(
         val contentHash: String = hashOf(content),
         val hasBaseSnapshot: Boolean = false,
         val baseContent: String? = null,
+        val generatedFile: GeneratedFile? = null,
     )
+
+    @Serializable
+    data class GeneratedFile(val title: String, val bytesBase64: String) {
+        internal fun decodeBytes(): ByteArray? {
+            if (bytesBase64.length !in 1..((MAX_GENERATED_FILE_BYTES + 2) / 3 * 4)) return null
+            return try {
+                Base64.getDecoder().decode(bytesBase64).takeIf { it.size in 1..MAX_GENERATED_FILE_BYTES }
+            } catch (error: IllegalArgumentException) {
+                Logger.w("StagedArtifact", "Generated file staging data is invalid: ${error.javaClass.simpleName}")
+                null
+            }
+        }
+    }
 
     data class StagedArtifact(
         val ref: String,
@@ -139,10 +158,14 @@ class StagedArtifactStore(
         stagedId: String,
         currentTaskRevision: Int,
         currentTargetHash: String,
+        expectedCandidate: Candidate? = null,
         write: suspend (targetRef: String, content: String) -> Unit,
     ): ApplyResult {
         val candidate = read(stagedId)
             ?: return ApplyResult.Stale("暂存条目不存在或已损坏")
+        if (expectedCandidate != null && candidate.copy(verificationState = expectedCandidate.verificationState) != expectedCandidate) {
+            return ApplyResult.Stale("候选文件版本已变化，需要重新审核")
+        }
 
         if (candidate.verificationState == VerificationState.CONFLICTED) {
             return ApplyResult.Stale("候选曾与目标冲突，必须重新审核后再应用")
@@ -267,7 +290,14 @@ class StagedArtifactStore(
             .onFailure { Logger.w("StagedArtifact", "暂存区清理失败: ${it.message}") }
     }
 
-    private fun encode(candidate: Candidate): String = buildString {
+    private fun encode(candidate: Candidate): String {
+        if (candidate.generatedFile != null) {
+            return "$FORMAT_GENERATED_FILE\n${AppJson.encodeToString(Candidate.serializer(), candidate)}"
+        }
+        return encodeText(candidate)
+    }
+
+    private fun encodeText(candidate: Candidate): String = buildString {
         appendLine(FORMAT_V3)
         appendLine(candidate.targetRef)
         appendLine(candidate.baseHash)
@@ -287,6 +317,14 @@ class StagedArtifactStore(
     }
 
     private fun decode(raw: String): Candidate? {
+        if (raw.startsWith("$FORMAT_GENERATED_FILE\n")) {
+            val candidate = AppJson.decodeFromString(Candidate.serializer(), raw.substringAfter('\n'))
+            val bytes = candidate.generatedFile?.decodeBytes() ?: return null
+            return candidate.takeIf {
+                it.baseHash == MISSING_TARGET_HASH && it.hasBaseSnapshot && it.baseContent == null && it.content.isEmpty() &&
+                    it.contentHash == Hashing.sha256Hex(bytes)
+            }
+        }
         val parts = raw.split("\n", limit = 11)
         if (parts.firstOrNull() == FORMAT_V3) {
             if (parts.size < 11) return null
@@ -345,6 +383,8 @@ class StagedArtifactStore(
     }
 
     companion object {
+        internal const val MAX_GENERATED_FILE_BYTES = 10 * 1024 * 1024
+        private const val FORMAT_GENERATED_FILE = "MUSE_GENERATED_ARTIFACT_V1"
         private const val FORMAT_V3 = "MUSE_ARTIFACT_V3"
         private const val FORMAT_V2 = "MUSE_ARTIFACT_V2"
 

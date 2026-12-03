@@ -1,6 +1,7 @@
 package io.zer0.muse.data.plugin.market
 
 import io.zer0.muse.data.plugin.PluginSecurityGate
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,13 +54,11 @@ class PluginCatalogTest {
     }
 
     @Test
-    fun verifyRejectsCatalogEntriesWithHttpUrl() {
-        val fixture = signedCatalog(
-            entry = baseEntry().copy(
-                artifactUrl = "http://example.com/plugin.zip",
-                capabilities = listOf("network"),
-            ),
-        )
+    fun signedCatalogKeepsOtherPluginsWhenOneEntryCannotBeInstalled() {
+        val valid = baseEntry()
+        val badUrl = baseEntry().copy(id = "bad-url", artifactUrl = "http://example.com/plugin.zip")
+        val badVersion = baseEntry().copy(id = "bad-version", version = "../../x")
+        val fixture = signedCatalog(entries = listOf(badUrl, valid, badVersion))
 
         val result = PluginCatalogVerifier.verify(
             fixture.signed,
@@ -67,7 +66,10 @@ class PluginCatalogTest {
             nowEpochMs = 1_000L,
         )
 
-        assertFalse(result.valid)
+        assertTrue(result.valid)
+        assertEquals(listOf(valid), fixture.signed.payload.installableEntries)
+        val tampered = fixture.signed.copy(payload = fixture.signed.payload.copy(entries = listOf(valid)))
+        assertFalse(PluginCatalogVerifier.verify(tampered, mapOf("root-1" to fixture.publicKey), 1_000L).valid)
     }
 
     private data class Fixture(
@@ -75,7 +77,7 @@ class PluginCatalogTest {
         val publicKey: String,
     )
 
-    private fun signedCatalog(sequence: Long = 1L, expiresAt: Long = 10_000L, entry: PluginCatalogEntry = baseEntry()): Fixture {
+    private fun signedCatalog(sequence: Long = 1L, expiresAt: Long = 10_000L, entries: List<PluginCatalogEntry> = listOf(baseEntry())): Fixture {
         val generator = KeyPairGenerator.getInstance("EC")
         generator.initialize(ECGenParameterSpec("secp256r1"))
         val pair = generator.generateKeyPair()
@@ -85,7 +87,7 @@ class PluginCatalogTest {
             sequence = sequence,
             generatedAtEpochMs = 0L,
             expiresAtEpochMs = expiresAt,
-            entries = listOf(entry),
+            entries = entries,
         )
         val signature = Signature.getInstance(PluginSecurityGate.SIGNATURE_ALGORITHM).apply {
             initSign(pair.private)

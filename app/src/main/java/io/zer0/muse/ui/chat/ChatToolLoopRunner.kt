@@ -260,6 +260,8 @@ internal class ChatToolLoopRunner(
                 // 卡片的身份是承载它的消息 id。模型拿不到它，只能由宿主注入 ——
                 // 否则 update_card_data 没有任何可靠的 key 可用。
                 messageId = state.assistantId.toString(),
+                allowsNativeNavigation = true,
+                allowsForegroundClipboard = true,
             )
 
         // v1.42: 流式过程中 UI/通知/token 更新采用字符+时间双阈值节流,降低重组频率。

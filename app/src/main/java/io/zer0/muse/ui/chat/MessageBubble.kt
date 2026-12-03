@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +81,8 @@ import io.zer0.muse.data.artifact.ArtifactEntity
 import io.zer0.muse.data.session.MessageMarkers
 import io.zer0.muse.transformer.InternalMarkupSanitizer
 import io.zer0.muse.transformer.MoodSkinParser
+import io.zer0.muse.ui.navigation.LocalNativeChatLinkSource
+import io.zer0.muse.ui.navigation.NativeChatLinkSource
 import io.zer0.muse.ui.artifact.ArtifactCardList
 import io.zer0.muse.ui.common.MusePopover
 import io.zer0.muse.ui.common.feedback.MuseDialog
@@ -333,6 +336,7 @@ internal fun MessageBubble(
     onShareSession: () -> Unit = {},
     // F-2: 跨会话转发 — 将本条消息文本转发到其他会话
     onForward: () -> Unit = {},
+    onSaveChecklist: (() -> Unit)? = null,
     // v1.58: 从此消息分叉对话(复制历史到新会话)
     onFork: () -> Unit = {},
     // v1.48: 长按菜单删除消息(误发消息可从菜单删除)
@@ -495,7 +499,7 @@ internal fun MessageBubble(
     // mediaPreview 为 Pair 类型,自定义 Saver 过于复杂,保持 remember
     var mediaPreview by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     // v2.6.13: 附件预览。附件芯片点开后要拿到原件，所以存整条引用而不是路径。
-    var attachmentPreview by remember { mutableStateOf<io.zer0.ai.core.AttachmentRef?>(null) }
+    var attachmentPreviewId by androidx.compose.runtime.saveable.rememberSaveable(msg.id) { mutableStateOf<String?>(null) }
     // v1.48: 删除消息确认对话框
     var showDeleteConfirm by remember { mutableStateOf(false) }
     // v1.0.92: 消息批注对话框(写入/查看/删除)
@@ -1120,7 +1124,7 @@ internal fun MessageBubble(
                         if (msg.attachments.isNotEmpty()) {
                             MessageAttachmentChips(
                                 attachments = msg.attachments,
-                                onOpen = { attachmentPreview = it },
+                                onOpen = { attachmentPreviewId = it.id },
                             )
                         }
                         if (voiceUri != null) {
@@ -1639,28 +1643,35 @@ internal fun MessageBubble(
                                     } else {
                                         // v2.x: 表情包标记 [[sticker:分类]] → 纯图片卡片;无标记时零开销直通原 MarkdownText
                                         // ```card 块已在 MarkdownText 内按块级内联渲染，不再吞掉前后正文。
-                                        StickerAwareMarkdownBody(
-                                            text = bodyWithoutInlineEffect,
-                                            stickerSeed = msg.id.hashCode().toLong(),
-                                            style = bodyStyle,
-                                            color = bodyTextColor,
-                                            modifier = Modifier.fillMaxWidth(),
-                                            citationUrls = safeCitationUrls,
-                                            isStreaming = isLastAssistant && isStreaming,
-                                            // v1.0.72: 选择模式或文本选择模式都禁用链接检测:
-                                            // 文本选择模式必须禁用,否则 LinkableText 的 pointerInput 拦截长按,
-                                            // 系统文本选择手柄永远无法激活(用户反馈"选择文本完全失效")
-                                            disableLinks = selectionMode,
-                                            onHtmlPreview = onHtmlPreview,
-                                            onCardAction = onCardAction,
-                                            // v2.6.13: 卡片身份必须直通 —— 正文里的 ```html / ```svg
-                                            // 卡片靠它读自己的绑定数据、回传时带来源。
-                                            cardId = msg.id.toString(),
-                                            // v1.0.72: 长按非链接区域 → 弹气泡长按菜单(修复长按消息无反应)
-                                            onLongPressOutside = {
-                                                actionSurface = MessageActionSurface.Compact
-                                            },
-                                        )
+                                        val nativeLinkSource = if (msg.role == io.zer0.ai.core.MessageRole.ASSISTANT) {
+                                            NativeChatLinkSource(msg.id.toString())
+                                        } else {
+                                            null
+                                        }
+                                        CompositionLocalProvider(LocalNativeChatLinkSource provides nativeLinkSource) {
+                                            StickerAwareMarkdownBody(
+                                                text = bodyWithoutInlineEffect,
+                                                stickerSeed = msg.id.hashCode().toLong(),
+                                                style = bodyStyle,
+                                                color = bodyTextColor,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                citationUrls = safeCitationUrls,
+                                                isStreaming = isLastAssistant && isStreaming,
+                                                // v1.0.72: 选择模式或文本选择模式都禁用链接检测:
+                                                // 文本选择模式必须禁用,否则 LinkableText 的 pointerInput 拦截长按,
+                                                // 系统文本选择手柄永远无法激活(用户反馈"选择文本完全失效")
+                                                disableLinks = selectionMode,
+                                                onHtmlPreview = onHtmlPreview,
+                                                onCardAction = onCardAction,
+                                                // v2.6.13: 卡片身份必须直通 —— 正文里的 ```html / ```svg
+                                                // 卡片靠它读自己的绑定数据、回传时带来源。
+                                                cardId = msg.id.toString(),
+                                                // v1.0.72: 长按非链接区域 → 弹气泡长按菜单(修复长按消息无反应)
+                                                onLongPressOutside = {
+                                                    actionSurface = MessageActionSurface.Compact
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                                 // 功能3: 链接预览卡片(仅非流式时,避免流式增量导致重抓)
@@ -2312,6 +2323,18 @@ internal fun MessageBubble(
                                                 onEdit()
                                             },
                                         )
+                                        onSaveChecklist?.let { saveChecklist ->
+                                            val label = stringResource(R.string.artifact_checklist_save_reply)
+                                            ActionMenuItem(
+                                                icon = MuseIcons.check,
+                                                text = label,
+                                                contentDescription = label,
+                                                onClick = {
+                                                    actionSurface = MessageActionSurface.Hidden
+                                                    saveChecklist()
+                                                },
+                                            )
+                                        }
                                     }
                                     // v2.x（用户反馈）: 删除消息已移至消息下方快捷按钮排（可配置），
                                     // 长按菜单不再重复提供，避免两处入口。
@@ -2454,16 +2477,8 @@ internal fun MessageBubble(
                     mediaPreview = null
                 }
             }
-            // v2.6.13: 附件预览。字节用工作区读取 —— 工作区可能是 SAF 挂载，
-            // 拿不到可共享的 File 路径，所以不能走 FileProvider。
-            attachmentPreview?.let { attachment ->
-                val workspace: io.zer0.muse.workspace.WorkspaceManager? =
-                    org.koin.compose.koinInject()
-                AttachmentPreviewDialog(
-                    attachment = attachment,
-                    loadBytes = { attachment.workspacePath?.let { workspace?.readBytes(it) } },
-                    onDismiss = { attachmentPreview = null },
-                )
+            msg.attachments.firstOrNull { it.id == attachmentPreviewId }?.let { attachment ->
+                WorkspaceAttachmentPreview(attachment, onDismiss = { attachmentPreviewId = null })
             }
             // v1.0.15: 全屏媒体查看器抽取为共享组件(原 v1.60-B 内联实现),供群聊复用
             mediaPreview?.let { (images, initialIndex) ->

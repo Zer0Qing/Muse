@@ -25,8 +25,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,19 +39,25 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import io.zer0.common.AppJson
+import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.media.MediaAssetStorage
 import io.zer0.muse.data.media.MediaGenAssetEntity
 import io.zer0.muse.data.media.MediaGenTaskEntity
 import io.zer0.muse.data.media.MediaGenerationManager
+import io.zer0.muse.data.media.canResumeWorkflowMedia
+import io.zer0.muse.data.media.MediaTaskRecovery
+import io.zer0.muse.data.media.MediaTaskWithAssets
 import io.zer0.muse.data.media.StudioImageRequest
-import io.zer0.muse.data.media.isVideoSubmissionUncertain
+import io.zer0.muse.data.media.mediaTaskRecovery
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseSearchField
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.FullScreenMediaViewer
@@ -57,16 +65,31 @@ import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.largeCard
 import io.zer0.muse.ui.theme.semiLarge
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.io.File
 
 private enum class GalleryFilter { ALL, IMAGES, VIDEOS, FAVORITES }
+
+private sealed interface MediaTaskLookup {
+    data object Loading : MediaTaskLookup
+    data class Checked(val match: MediaTaskWithAssets?) : MediaTaskLookup
+}
+
+private fun isActiveTask(task: MediaGenTaskEntity): Boolean =
+    task.status == MediaGenTaskEntity.STATUS_RUNNING || task.status == MediaGenTaskEntity.STATUS_QUEUED
+
+private fun isRecoverableHistoryTask(task: MediaGenTaskEntity): Boolean =
+    task.status == MediaGenTaskEntity.STATUS_FAILED ||
+        (task.kind == MediaGenTaskEntity.KIND_VIDEO && task.status == MediaGenTaskEntity.STATUS_CANCELLED)
 
 @Composable
 internal fun MediaStudioGalleryTab(
@@ -81,18 +104,25 @@ internal fun MediaStudioGalleryTab(
     onUseImageForVideo: (localPath: String) -> Unit,
 ) {
     var filter by remember { mutableStateOf(GalleryFilter.ALL) }
+    var taskQuery by rememberSaveable { mutableStateOf("") }
     var previewImageAsset by remember { mutableStateOf<MediaGenAssetEntity?>(null) }
     var playingVideoAsset by remember { mutableStateOf<MediaGenAssetEntity?>(null) }
     var deleteConfirmAsset by remember { mutableStateOf<MediaGenAssetEntity?>(null) }
 
-    val activeTasks = remember(tasks) {
-        tasks.filter {
-            it.status == MediaGenTaskEntity.STATUS_RUNNING || it.status == MediaGenTaskEntity.STATUS_QUEUED
+    val lookupId = taskQuery.trim()
+    val lookup = if (lookupId.isBlank()) null else key(lookupId) {
+        val flow: Flow<MediaTaskLookup> = remember(manager, lookupId) {
+            manager.observeTaskWithAssets(lookupId).map { MediaTaskLookup.Checked(it) }
         }
+        flow.collectAsStateWithLifecycle(initialValue = MediaTaskLookup.Loading).value
     }
-    val failedTasks = remember(tasks) {
-        tasks.filter { it.status == MediaGenTaskEntity.STATUS_FAILED }.take(5)
+    val match = when (lookup) {
+        is MediaTaskLookup.Checked -> lookup.match
+        MediaTaskLookup.Loading, null -> null
     }
+    val displayTasks = if (lookup == null) tasks else listOfNotNull(match?.task)
+    val activeTasks = remember(displayTasks) { displayTasks.filter(::isActiveTask) }
+    val failedTasks = remember(displayTasks) { displayTasks.filter(::isRecoverableHistoryTask).take(5) }
     val filteredAssets = remember(assets, filter) {
         when (filter) {
             GalleryFilter.ALL -> assets
@@ -107,12 +137,15 @@ internal fun MediaStudioGalleryTab(
             filter = filter,
             activeTasks = activeTasks,
             failedTasks = failedTasks,
-            filteredAssets = filteredAssets,
+            filteredAssets = if (lookup == null) filteredAssets else match?.assets.orEmpty(),
+            taskQuery = taskQuery,
+            lookup = lookup,
             manager = manager,
             scope = scope,
         ),
         actions = MediaGalleryGridActions(
             onFilter = { filter = it },
+            onTaskQueryChange = { taskQuery = it },
             onGoCreateImage = onGoCreateImage,
             onGoCreateVideo = onGoCreateVideo,
             onOpenAsset = { asset ->
@@ -321,14 +354,34 @@ private fun MediaGalleryActiveTasks(tasks: List<MediaGenTaskEntity>, manager: Me
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MediaGalleryFailedTasks(
     tasks: List<MediaGenTaskEntity>,
     manager: MediaGenerationManager,
     scope: CoroutineScope,
 ) {
+    val context = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
         tasks.forEach { task ->
+            val recovery = remember(task.id, task.kind, task.paramsJson) { mediaTaskRecovery(task) }
+            val mayRetry = task.source != MediaGenTaskEntity.SOURCE_WORKFLOW || canResumeWorkflowMedia(task)
+            val retryLabel = if (mayRetry) {
+                when (recovery) {
+                MediaTaskRecovery.RETRY -> R.string.media_studio_task_retry
+                MediaTaskRecovery.QUERY_VIDEO -> R.string.media_studio_task_query_video
+                MediaTaskRecovery.DOWNLOAD_VIDEO, MediaTaskRecovery.DOWNLOAD_VIDEO_WITH_REFRESH ->
+                    R.string.media_studio_task_download_video
+                MediaTaskRecovery.SUBMISSION_UNCERTAIN, MediaTaskRecovery.REFERENCES_REQUIRED -> null
+                }
+            } else null
+            val requestRetry: (Boolean) -> Unit = { refreshLink ->
+                scope.launch {
+                    resultOf { checkNotNull(manager.retryTask(task.id, refreshVideoLink = refreshLink)) }.onError { _, _ ->
+                        MuseToast.show(context.getString(R.string.media_studio_task_retry_failed))
+                    }
+                }
+            }
             Surface(
                 shape = MuseShapes.semiLarge,
                 color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
@@ -347,10 +400,11 @@ private fun MediaGalleryFailedTasks(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val errorMessage = if (isVideoSubmissionUncertain(task)) {
-                            stringResource(R.string.media_studio_submission_unknown)
-                        } else {
-                            task.errorMessage
+                        val errorMessage = when {
+                            recovery == MediaTaskRecovery.SUBMISSION_UNCERTAIN -> stringResource(R.string.media_studio_submission_unknown)
+                            recovery == MediaTaskRecovery.REFERENCES_REQUIRED -> stringResource(R.string.media_studio_references_required)
+                            task.status == MediaGenTaskEntity.STATUS_CANCELLED -> stringResource(R.string.media_studio_task_stopped)
+                            else -> task.errorMessage
                         }
                         errorMessage?.takeIf(String::isNotBlank)?.let {
                             Text(
@@ -359,15 +413,26 @@ private fun MediaGalleryFailedTasks(
                                 color = MaterialTheme.colorScheme.error,
                             )
                         }
-                    }
-                    if (!isVideoSubmissionUncertain(task)) {
-                        MuseTactileButton(
-                            icon = MuseIcons.refresh,
-                            onClick = { scope.launch { manager.retryTask(task.id) } },
-                            contentDescription = stringResource(R.string.media_studio_task_retry),
-                            tint = MaterialTheme.colorScheme.primary,
-                            size = MuseIconSizes.touchTarget,
-                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                            if (retryLabel != null) {
+                                MuseCapsuleButton(
+                                    text = stringResource(retryLabel),
+                                    onClick = { requestRetry(false) },
+                                    variant = IosCapsuleButtonVariant.Text,
+                                    fillWidth = false,
+                                    size = MuseButtonSize.Compact,
+                                )
+                            }
+                            if (mayRetry && recovery == MediaTaskRecovery.DOWNLOAD_VIDEO_WITH_REFRESH) {
+                                MuseCapsuleButton(
+                                    text = stringResource(R.string.media_studio_task_refresh_video_link),
+                                    onClick = { requestRetry(true) },
+                                    variant = IosCapsuleButtonVariant.Text,
+                                    fillWidth = false,
+                                    size = MuseButtonSize.Compact,
+                                )
+                            }
+                        }
                     }
                     MuseTactileButton(
                         icon = MuseIcons.x,
@@ -551,12 +616,15 @@ private data class MediaGalleryGridState(
     val activeTasks: List<MediaGenTaskEntity>,
     val failedTasks: List<MediaGenTaskEntity>,
     val filteredAssets: List<MediaGenAssetEntity>,
+    val taskQuery: String,
+    val lookup: MediaTaskLookup?,
     val manager: MediaGenerationManager,
     val scope: CoroutineScope,
 )
 
 private data class MediaGalleryGridActions(
     val onFilter: (GalleryFilter) -> Unit,
+    val onTaskQueryChange: (String) -> Unit,
     val onGoCreateImage: () -> Unit,
     val onGoCreateVideo: () -> Unit,
     val onOpenAsset: (MediaGenAssetEntity) -> Unit,
@@ -583,7 +651,14 @@ private fun MediaGalleryGrid(
         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
         verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
     ) {
-        item(key = "gallery_filters", span = { GridItemSpan(maxLineSpan) }) {
+        item(key = "gallery_task_search", span = { GridItemSpan(maxLineSpan) }) {
+            MuseSearchField(
+                query = state.taskQuery,
+                onQueryChange = actions.onTaskQueryChange,
+                placeholder = stringResource(R.string.media_studio_task_lookup),
+            )
+        }
+        if (state.lookup == null) item(key = "gallery_filters", span = { GridItemSpan(maxLineSpan) }) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
@@ -617,8 +692,23 @@ private fun MediaGalleryGrid(
         }
 
         if (filteredAssets.isEmpty()) {
-            item(key = "gallery_empty", span = { GridItemSpan(maxLineSpan) }) {
-                MediaGalleryEmptyState(actions.onGoCreateImage, actions.onGoCreateVideo)
+            if (state.lookup == null) {
+                item(key = "gallery_empty", span = { GridItemSpan(maxLineSpan) }) {
+                    MediaGalleryEmptyState(actions.onGoCreateImage, actions.onGoCreateVideo)
+                }
+            } else if (activeTasks.isEmpty() && failedTasks.isEmpty()) {
+                item(key = "gallery_task_result", span = { GridItemSpan(maxLineSpan) }) {
+                    when (val lookup = state.lookup) {
+                        MediaTaskLookup.Loading -> MuseSpinner()
+                        is MediaTaskLookup.Checked -> MuseEmptyState(
+                            icon = MuseIcons.video,
+                            title = stringResource(
+                                if (lookup.match == null) R.string.media_studio_task_not_found else R.string.media_studio_task_asset_missing,
+                            ),
+                        )
+                        null -> Unit
+                    }
+                }
             }
         } else {
             items(filteredAssets, key = { it.id }) { asset ->

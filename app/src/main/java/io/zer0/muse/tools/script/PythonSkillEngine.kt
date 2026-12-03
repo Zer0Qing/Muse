@@ -4,6 +4,7 @@ import android.content.Context
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.runtime.PythonRuntime
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -53,6 +54,8 @@ class PythonSkillEngine(private val context: Context) : SkillEngine {
                 env = sandboxEnv(scopeKey),
             )
             interpret(r)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Logger.w(TAG, "Python 脚本执行失败: ${e.message}", e)
             SkillEngineResult.Error(message = e.message ?: "执行异常")

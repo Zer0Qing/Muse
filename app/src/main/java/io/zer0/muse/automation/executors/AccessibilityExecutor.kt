@@ -227,16 +227,17 @@ class AccessibilityExecutor(
             state.depthTruncated = true
             return
         }
-        val rawText = AccessibilityPathUtils.textForModel(node.text, node.isPassword)
-        val description = AccessibilityPathUtils.textForModel(node.contentDescription, node.isPassword)
-        val hasUsefulInfo = !rawText.isNullOrBlank() ||
+        val protectedInput = isProtectedInput(node)
+        val rawText = if (protectedInput) null else AccessibilityPathUtils.textForModel(node.text, false)
+        val description = if (protectedInput) null else AccessibilityPathUtils.textForModel(node.contentDescription, false)
+        val hasUsefulInfo = protectedInput || !rawText.isNullOrBlank() ||
             !description.isNullOrBlank() ||
             node.isClickable || node.isEditable || node.isScrollable
         if (hasUsefulInfo) {
             val rect = android.graphics.Rect()
             node.getBoundsInScreen(rect)
             if (rect.width() > 0 && rect.height() > 0) {
-                val effectiveText = if (rawText.isNullOrBlank() && description.isNullOrBlank() && node.isClickable) {
+                val effectiveText = if (!protectedInput && rawText.isNullOrBlank() && description.isNullOrBlank() && node.isClickable) {
                     firstDescendantLabel(node)
                 } else {
                     rawText
@@ -256,10 +257,13 @@ class AccessibilityExecutor(
                         isScrollable = node.isScrollable,
                         isChecked = if (node.isCheckable) node.isChecked else null,
                         isEnabled = node.isEnabled,
+                        isProtectedInput = protectedInput,
+                        packageName = node.packageName?.toString(),
                     ),
                 )
             }
         }
+        if (protectedInput) return
         for (i in 0 until node.childCount) {
             node.getChild(i)?.let { child ->
                 try {
@@ -270,6 +274,9 @@ class AccessibilityExecutor(
             }
         }
     }
+
+    private fun isProtectedInput(node: AccessibilityNodeInfo): Boolean =
+        node.isPassword || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && node.isAccessibilityDataSensitive)
 
     /**
      * B-33: 安全回收节点。无障碍控件树是高动态对象,节点可能在遍历/查询期间被系统自动回收
@@ -436,8 +443,9 @@ class AccessibilityExecutor(
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             try {
-                val label = AccessibilityPathUtils.textForModel(child.text, child.isPassword)
-                    ?: AccessibilityPathUtils.textForModel(child.contentDescription, child.isPassword)
+                if (isProtectedInput(child)) continue
+                val label = AccessibilityPathUtils.textForModel(child.text, false)
+                    ?: AccessibilityPathUtils.textForModel(child.contentDescription, false)
                 if (!label.isNullOrBlank()) return label.take(40)
                 firstDescendantLabel(child, depth + 1)?.let { return it }
             } finally {

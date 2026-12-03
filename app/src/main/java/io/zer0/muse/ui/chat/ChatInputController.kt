@@ -21,13 +21,19 @@ class ChatInputController(
     private val onEnqueueSend: (text: String, images: List<String>, sessionId: String) -> Unit,
 ) {
 
-    fun updateInput(text: String) {
+    fun updateInput(text: String, imageBase64: String? = null) {
         // v1.0.47 P5: 用户手动编辑输入时退出历史导航,重置 inputHistoryIndex
         // v2.6.7: hasDraft 退回“已存草稿”的原义 —— 只有从持久化恢复的内容才算草稿。
         //         上一版改成 text.isNotBlank() 是错的：那样键入任何字符都会点亮
         //         「草稿」标签并弹“草稿已恢复”提示，用户看到的是“我打什么都是草稿”。
         //         输入就是输入，不是状态。
-        accessor.update { it.copy(input = text, inputHistoryIndex = null) }
+        accessor.update { state ->
+            state.copy(
+                input = text,
+                inputHistoryIndex = null,
+                pendingImages = imageBase64?.let { state.pendingImages + it } ?: state.pendingImages,
+            )
+        }
     }
 
     /** v1.205 B2: 把当前输入加入待发送队列(生成期间排队,不打断当前生成)。 */

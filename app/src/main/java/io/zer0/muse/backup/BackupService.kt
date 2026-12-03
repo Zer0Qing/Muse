@@ -59,6 +59,7 @@ import io.zer0.common.Hashing
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
@@ -74,8 +75,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.io.BufferedWriter
 import java.io.BufferedInputStream
+import java.io.BufferedReader
+import java.io.BufferedWriter
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -274,6 +276,7 @@ class BackupService(
         val botAnnotations: List<io.zer0.muse.data.agentbot.BotAnnotationEntity> = emptyList(),
         val botMessageCards: List<io.zer0.muse.data.agentbot.BotMessageCardEntity> = emptyList(),
         val botRoutines: List<io.zer0.muse.data.agentbot.BotRoutineEntity> = emptyList(),
+        val routineWorkflows: List<io.zer0.muse.data.agentbot.RoutineWorkflowRun> = emptyList(),
         /** v2.7.x: 帮你跟进（Watcher）—— 换机后仍要盯住同一件事。 */
         val agentWatchers: List<io.zer0.muse.data.agentbot.AgentWatcherEntity> = emptyList(),
         /** v2.7.x: 长期目标（Goal）—— 里程碑与进度是用户资产。 */
@@ -400,36 +403,157 @@ class BackupService(
         val imported = withBackupImportWriteGate {
             val rawInput = context.contentResolver.openInputStream(uri)
                 ?: error(context.getString(R.string.backup_cannot_read, uri))
-            rawInput.use { input ->
-                val buffered = BufferedInputStream(input)
-                val header = readBackupHeader(buffered)
-                if (BackupCrypto.isEncrypted(header)) {
-                    val password = backupPassword?.takeIf { it.isNotEmpty() }
-                        ?: settings.cloudBackupConfigFlow.first().backupPassword
-                    require(password.isNotEmpty()) {
-                        context.getString(R.string.backup_encrypted_need_password)
-                    }
-                    importReader(context, decryptBackup(buffered, header, password).bufferedReader(Charsets.UTF_8), mode)
-                } else if (header.size >= 4 && header[0] == 'P'.code.toByte() && header[1] == 'K'.code.toByte()) {
-                    // 兼容旧版/文件管理器导出的 ZIP 备份,选取首个 JSON 或 NDJSON 备份条目。
-                    ZipInputStream(buffered).use { zip ->
-                        var entry = zip.nextEntry
-                        while (entry != null && (entry.isDirectory || !isBackupEntry(entry.name))) {
-                            entry = zip.nextEntry
-                        }
-                        if (entry == null) {
-                            error(context.getString(R.string.backup_format_unrecognized))
-                        }
-                        importReader(context, zip.bufferedReader(Charsets.UTF_8), mode)
-                    }
-                } else {
-                    importReader(context, buffered.bufferedReader(Charsets.UTF_8), mode)
-                }
+            withPortableBackupReader(context, rawInput, backupPassword) { reader, _ ->
+                importReader(context, reader, mode)
             }
         }
         runAfterRestoreRecovery()
         imported
     }
+
+    internal suspend fun prepareImport(context: Context, uri: Uri, password: String?): PreparedBackupImport =
+        prepareBackupFile(context.cacheDir) { file ->
+            val input = context.contentResolver.openInputStream(uri)
+                ?: error(context.getString(R.string.backup_cannot_read, uri))
+            copyBackupForPreview(input, file)
+            withPortableBackupReader(context, file.inputStream(), password) { reader, resolvedPassword ->
+                PreparedBackupImport(file, readImportPreview(context, reader), resolvedPassword)
+            }
+        }
+
+    internal suspend fun prepareCloudImport(fileName: String?): PreparedBackupImport =
+        prepareBackupFile(context.cacheDir) { file ->
+            val config = settings.cloudBackupConfigFlow.first()
+            check(cloudBackupService.downloadBackupTo(config, fileName, file)) { "Cloud backup could not be downloaded" }
+            file.inputStream().buffered().use { input ->
+                val password = config.backupPassword.takeIf { BackupCrypto.isEncrypted(readBackupHeader(input)) }
+                openCloudBackup(input, config).bufferedReader(Charsets.UTF_8).use { reader ->
+                    PreparedBackupImport(file, readImportPreview(context, reader), password)
+                }
+            }
+        }
+
+    private suspend fun prepareBackupFile(
+        cacheDir: File,
+        stage: suspend (File) -> PreparedBackupImport,
+    ): PreparedBackupImport {
+        var staged: File? = null
+        try {
+            val prepared = withContext(Dispatchers.IO) {
+                val file = BackupPreviewFiles.create(cacheDir)
+                staged = file
+                stage(file)
+            }
+            currentCoroutineContext().ensureActive()
+            staged = null
+            return prepared
+        } finally {
+            staged?.let(::deletePreparedBackupFile)
+        }
+    }
+
+    internal suspend fun importPrepared(
+        context: Context,
+        prepared: PreparedBackupImport,
+        mode: BackupImportMode,
+    ): Pair<Int, Int> {
+        val file = prepared.claimFile()
+        try {
+            require(!prepared.preview.isLegacy || mode == BackupImportMode.OVERWRITE) {
+                context.getString(R.string.settings_backup_merge_unsupported)
+            }
+            return withContext(Dispatchers.IO) {
+                val imported = withBackupImportWriteGate {
+                    withPortableBackupReader(context, file.inputStream(), prepared.password) { reader, _ ->
+                        importReader(context, reader, mode)
+                    }
+                }
+                runAfterRestoreRecovery()
+                imported
+            }
+        } finally {
+            deletePreparedBackupFile(file)
+        }
+    }
+
+    private suspend fun copyBackupForPreview(input: InputStream, destination: File) {
+        val coroutine = currentCoroutineContext()
+        input.use { source ->
+            destination.outputStream().buffered().use { output ->
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    coroutine.ensureActive()
+                    val count = source.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                }
+            }
+        }
+    }
+
+    private suspend fun <T> withPortableBackupReader(
+        context: Context,
+        input: InputStream,
+        backupPassword: String?,
+        read: suspend (BufferedReader, String?) -> T,
+    ): T = input.buffered().use { buffered ->
+        val header = readBackupHeader(buffered)
+        when {
+            BackupCrypto.isEncrypted(header) -> {
+                val password = backupPassword?.takeIf { it.isNotEmpty() }
+                    ?: settings.cloudBackupConfigFlow.first().backupPassword
+                if (password.isEmpty()) {
+                    throw BackupPasswordRequired(context.getString(R.string.backup_encrypted_need_password))
+                }
+                decryptBackup(buffered, header, password).bufferedReader(Charsets.UTF_8).use { read(it, password) }
+            }
+            header.size >= 4 && header[0] == 'P'.code.toByte() && header[1] == 'K'.code.toByte() -> {
+                ZipInputStream(buffered).use { zip ->
+                    var entry = zip.nextEntry
+                    while (entry != null && (entry.isDirectory || !isBackupEntry(entry.name))) {
+                        entry = zip.nextEntry
+                    }
+                    checkNotNull(entry) { context.getString(R.string.backup_format_unrecognized) }
+                    zip.bufferedReader(Charsets.UTF_8).use { read(it, null) }
+                }
+            }
+            else -> buffered.bufferedReader(Charsets.UTF_8).use { read(it, null) }
+        }
+    }
+
+    private fun readImportPreview(context: Context, reader: BufferedReader): PortableBackupPreview {
+        val firstLine = readBackupFirstLine(context, reader)
+        val meta = readBackupMeta(firstLine)
+        if (meta != null) {
+            val counts = backupDeclaredCounts(meta, ndjsonTypeToMetaKey.values.toSet())
+            if (counts.values.none { it > 0 }) {
+                check(generateSequence { reader.readLine() }.any { it.isNotBlank() }) {
+                    "空备份文件(meta 无任何数据),已拒绝导入"
+                }
+            }
+            return PortableBackupPreview(
+                exportedAt = (meta["exportedAt"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull(),
+                counts = counts.toBackupImportSummary(),
+                isLegacy = false,
+                hasSettings = (counts["settings"] ?: 0) > 0,
+            )
+        }
+        val backup = readLegacyBackup(context, reader, firstLine)
+        return PortableBackupPreview(
+            exportedAt = backup.exportedAt,
+            counts = backup.toImportSummary(),
+            isLegacy = true,
+            hasSettings = backup.settingsSnapshot.isNotEmpty(),
+        )
+    }
+
+    private fun readBackupFirstLine(context: Context, reader: BufferedReader): String =
+        generateSequence { reader.readLine() }.firstOrNull { it.isNotBlank() }
+            ?: error(context.getString(R.string.backup_format_unrecognized))
+
+    private fun readBackupMeta(firstLine: String): JsonObject? =
+        resultOf { json.decodeFromString(JsonObject.serializer(), firstLine) }.getOrNull()
+            ?.takeIf { (it["type"] as? JsonPrimitive)?.content == "meta" }
 
     private fun readBackupHeader(input: BufferedInputStream): ByteArray {
         val header = ByteArray(5)
@@ -474,7 +598,7 @@ class BackupService(
         return lower.endsWith(".json") || lower.endsWith(".ndjson") || lower.contains("backup")
     }
 
-    private suspend fun importReader(context: Context, reader: java.io.BufferedReader): Pair<Int, Int> =
+    private suspend fun importReader(context: Context, reader: BufferedReader): Pair<Int, Int> =
         importReader(context, reader, BackupImportMode.OVERWRITE)
 
     /**
@@ -483,16 +607,10 @@ class BackupService(
      * [mode] 只影响 NDJSON 正文（当前导出格式）；单 JSON 旧备份一律按覆盖处理，
      * 因为它没有可安全重映射的引用关系，强行合并会产生悬空外键。
      */
-    private suspend fun importReader(context: Context, reader: java.io.BufferedReader, mode: BackupImportMode): Pair<Int, Int> {
+    private suspend fun importReader(context: Context, reader: BufferedReader, mode: BackupImportMode): Pair<Int, Int> {
         reader.use { source ->
-            val firstLine = generateSequence { source.readLine() }
-                .firstOrNull { !it.isNullOrBlank() }
-                ?: error(context.getString(R.string.backup_format_unrecognized))
-            val isNdJson = resultOf {
-                val obj = json.decodeFromString(JsonObject.serializer(), firstLine)
-                obj["type"]?.let { (it as? JsonPrimitive)?.content } == "meta"
-            }.getOrNull() ?: false
-            if (isNdJson) {
+            val firstLine = readBackupFirstLine(context, source)
+            if (readBackupMeta(firstLine) != null) {
                 // B4-07: 首行已消费,继续从 reader 流式读取,不整读
                 val rest = sequence {
                     while (true) {
@@ -513,36 +631,37 @@ class BackupService(
                 // 因此明确拒绝而不是静默退化成覆盖（静默覆盖会删掉用户全部数据）。
                 error(context.getString(R.string.settings_backup_merge_unsupported))
             }
-            // B-25: 单 JSON 备份防 OOM — 逐行读入时累计 UTF-8 体量,超过上限立即抛错。
-            val text = readSingleJsonWithLimit(source, firstLine)
-            val backup = resultOf { json.decodeFromString(Backup.serializer(), text) }
-                .onError { msg, t -> Logger.w("BackupService", "单 JSON 备份解析失败", t) }
-                .getOrNull()
-                ?: error(context.getString(R.string.backup_format_unrecognized))
-            if (!backup.hasAnyData()) {
-                error("空备份文件,已拒绝导入")
-            }
-            lastImportSummary = BackupImportSummary(
-                mode = BackupImportMode.OVERWRITE,
-                sessions = backup.sessions.size,
-                messages = backup.messages.size,
-                assistants = backup.assistants.size,
-                knowledgeDocs = backup.knowledgeDocs.size,
-                scheduledTasks = backup.scheduledTasks.size,
-                quickNotes = backup.quickNotes.size,
-                groupChats = backup.groupChats.size,
-                providersIncluded = backup.settingsSnapshot.containsKey(KEY_PROVIDERS_SETTING),
-                mcpServersIncluded = countPortableMcpServers(backup.settingsSnapshot),
-                mcpCredentialsOmitted = backup.settingsSnapshot[
-                    SettingsSnapshotPolicy.MCP_CREDENTIALS_OMITTED_KEY,
-                ] == "true",
-                settingsKeys = backup.settingsSnapshot.size,
-            )
+            val backup = readLegacyBackup(context, source, firstLine)
+            lastImportSummary = backup.toImportSummary()
             val imported = applyBackup(backup)
             warmUpRoomAfterImport()
             return imported
         }
     }
+
+    private fun readLegacyBackup(context: Context, reader: BufferedReader, firstLine: String): Backup {
+        val text = readSingleJsonWithLimit(reader, firstLine)
+        val backup = resultOf { json.decodeFromString(Backup.serializer(), text) }
+            .onError { _, error -> Logger.w("BackupService", "单 JSON 备份解析失败: ${error?.javaClass?.simpleName}") }
+            .getOrNull()
+            ?: error(context.getString(R.string.backup_format_unrecognized))
+        check(backup.hasAnyData()) { "空备份文件,已拒绝导入" }
+        return backup
+    }
+
+    private fun Backup.toImportSummary(): BackupImportSummary = BackupImportSummary(
+        sessions = sessions.size,
+        messages = messages.size,
+        assistants = assistants.size,
+        knowledgeDocs = knowledgeDocs.size,
+        scheduledTasks = scheduledTasks.size,
+        quickNotes = quickNotes.size,
+        groupChats = groupChats.size,
+        providersIncluded = settingsSnapshot.containsKey(KEY_PROVIDERS_SETTING),
+        mcpServersIncluded = countPortableMcpServers(settingsSnapshot),
+        mcpCredentialsOmitted = settingsSnapshot[SettingsSnapshotPolicy.MCP_CREDENTIALS_OMITTED_KEY] == "true",
+        settingsKeys = settingsSnapshot.size,
+    )
 
     /**
      * B-25: 读取单 JSON 备份文本并做体量上限校验。
@@ -700,6 +819,7 @@ class BackupService(
                 botAnnotations = db.botAnnotationDao().getAll(),
                 botMessageCards = db.botMessageCardDao().getAll(),
                 botRoutines = db.botRoutineDao().getAll(),
+                routineWorkflows = db.routineWorkflowRunDao().getAll(),
                 agentWatchers = db.agentWatcherDao().getAll(),
                 agentGoals = db.agentGoalDao().getAll(),
                 remoteComputeNodes = db.remoteComputeNodeDao().getAll(),
@@ -777,6 +897,7 @@ class BackupService(
         val botAnnotations = muse.botAnnotations
         val botMessageCards = muse.botMessageCards
         val botRoutines = muse.botRoutines
+        val routineWorkflows = muse.routineWorkflows
         val agentWatchers = muse.agentWatchers
         val agentGoals = muse.agentGoals
         // 供应商密钥开关仅覆盖供应商配置，节点备份只含连接配置。
@@ -1113,6 +1234,7 @@ class BackupService(
         writeTypedLines(writer, "botAnnotation", botAnnotations, io.zer0.muse.data.agentbot.BotAnnotationEntity.serializer())
         writeTypedLines(writer, "botMessageCard", botMessageCards, io.zer0.muse.data.agentbot.BotMessageCardEntity.serializer())
         writeTypedLines(writer, "botRoutine", botRoutines, io.zer0.muse.data.agentbot.BotRoutineEntity.serializer())
+        writeTypedLines(writer, "routineWorkflow", routineWorkflows, io.zer0.muse.data.agentbot.RoutineWorkflowRun.serializer())
         writeTypedLines(writer, "agentWatcher", agentWatchers, io.zer0.muse.data.agentbot.AgentWatcherEntity.serializer())
         writeTypedLines(writer, "agentGoal", agentGoals, io.zer0.muse.data.agentbot.AgentGoalEntity.serializer())
         writeTypedLines(writer, "remoteComputeNode", remoteComputeNodes, RemoteComputeNodeEntity.serializer())
@@ -1259,6 +1381,7 @@ class BackupService(
         val botAnnotations: List<io.zer0.muse.data.agentbot.BotAnnotationEntity>,
         val botMessageCards: List<io.zer0.muse.data.agentbot.BotMessageCardEntity>,
         val botRoutines: List<io.zer0.muse.data.agentbot.BotRoutineEntity>,
+        val routineWorkflows: List<io.zer0.muse.data.agentbot.RoutineWorkflowRun>,
         /** v2.7.x: 帮你跟进（Watcher）与长期目标（Goal）。 */
         val agentWatchers: List<io.zer0.muse.data.agentbot.AgentWatcherEntity>,
         val agentGoals: List<io.zer0.muse.data.agentbot.AgentGoalEntity>,
@@ -1440,42 +1563,23 @@ class BackupService(
         firstLine: String?,
         allowEmptyBackup: Boolean,
         typeToMetaKey: Map<String, String>,
-    ): MutableMap<String, Int> {
+    ): Map<String, Int> {
         if (firstLine.isNullOrBlank()) {
             throw IllegalArgumentException("备份文件为空,已拒绝导入")
         }
-        val expectedCounts = mutableMapOf<String, Int>()
-        resultOf {
+        return resultOf {
             val obj = json.decodeFromString(JsonObject.serializer(), firstLine)
             val type = obj["type"]?.let { (it as? JsonPrimitive)?.content }
             require(type == "meta") { "NDJSON 备份缺少 meta 首行,已拒绝导入" }
-            typeToMetaKey.values.distinct().forEach { key ->
-                obj[key]?.let { value ->
-                    val count = (value as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
-                        ?: error("备份 meta 计数非法: $key")
-                    require(count >= 0) { "备份 meta 计数不能为负数: $key" }
-                    expectedCounts[key] = count
-                }
-            }
-            if (!allowEmptyBackup && (expectedCounts.isEmpty() || expectedCounts.values.sum() == 0)) {
+            val expectedCounts = backupDeclaredCounts(obj, typeToMetaKey.values.toSet())
+            if (!allowEmptyBackup && expectedCounts.values.none { it > 0 }) {
                 throw IllegalArgumentException("空备份文件(meta 无任何数据),已拒绝导入")
             }
-            lastImportSummary = BackupImportSummary(
-                mode = BackupImportMode.OVERWRITE,
-                sessions = expectedCounts["sessions"] ?: 0,
-                messages = expectedCounts["messages"] ?: 0,
-                assistants = expectedCounts["assistants"] ?: 0,
-                knowledgeDocs = expectedCounts["knowledgeDocs"] ?: 0,
-                scheduledTasks = expectedCounts["scheduledTasks"] ?: 0,
-                quickNotes = expectedCounts["quickNotes"] ?: 0,
-                groupChats = expectedCounts["groupChats"] ?: 0,
-                settingsKeys = 0,
-                providersIncluded = false,
-            )
+            lastImportSummary = expectedCounts.toBackupImportSummary()
+            expectedCounts
         }.onError { msg, t ->
             throw IllegalArgumentException(t?.message ?: msg)
-        }
-        return expectedCounts
+        }.getOrThrow()
     }
 
     private suspend fun applyNdJsonRecords(
@@ -1561,7 +1665,11 @@ class BackupService(
         invalidateRagAfterRestore()
 
         // v4: 恢复文件型存储(白名单内,单个失败不阻塞)
-        if (restoreBuffers.fileStores.isNotEmpty()) writeFileStores(restoreBuffers.fileStores)
+        writeFileStores(restoreBuffers.fileStores.filterKeys { it != "workspace_session_mounts.json" })
+        io.zer0.muse.workspace.WorkspaceSessionBindingStore(context).restoreSnapshot(
+            restoreBuffers.fileStores["workspace_session_mounts.json"],
+            db.sessionDao().observeAll().first().mapTo(mutableSetOf()) { it.id },
+        )
         // v4.1: 恢复目录型文件(白名单 + 容量上限;写失败向上传播触发回滚)
         if (restoreBuffers.binaryFiles.stats.skippedFiles > 0) {
             Logger.w(
@@ -1702,6 +1810,7 @@ class BackupService(
             db.proactiveBacklogScheduleDao().deleteAll()
             db.sessionProactivePreferenceDao().deleteAll()
             db.botRoutineDao().deleteAll()
+            db.routineWorkflowRunDao().deleteAll()
             db.agentGoalDao().deleteAll()
             db.agentWatcherDao().deleteAll()
             db.remoteComputeNodeDao().deleteAll()
@@ -2777,6 +2886,12 @@ class BackupService(
             "botRoutine" -> db.botRoutineDao().upsert(
                 json.decodeFromJsonElement(io.zer0.muse.data.agentbot.BotRoutineEntity.serializer(), data),
             )
+            "routineWorkflow" -> db.routineWorkflowRunDao().upsert(
+                normalizeRoutineWorkflowForRestore(
+                    json.decodeFromJsonElement(io.zer0.muse.data.agentbot.RoutineWorkflowRun.serializer(), data),
+                    now,
+                ),
+            )
             "agentWatcher" -> db.agentWatcherDao().upsert(
                 json.decodeFromJsonElement(io.zer0.muse.data.agentbot.AgentWatcherEntity.serializer(), data),
             )
@@ -2816,6 +2931,7 @@ class BackupService(
 
         /** v4: 纳入备份的文件型存储(相对 filesDir)。 */
         internal val backupFileStorePaths = listOf(
+            "workspace_session_mounts.json",
             "channel_configs.json",
             "connector_configs.json",
             "annotations.json",
@@ -3076,6 +3192,17 @@ class BackupService(
     suspend fun restoreFromAutoBackup(path: String): Pair<Int, Int> =
         autoBackupOperationMutex.withLock { restoreAutoBackupLocked(path) }
 
+    internal suspend fun previewAutoBackup(path: String): AutoBackupRestorePreview = withContext(Dispatchers.IO) {
+        autoBackupOperationMutex.withLock { inspectAutoBackup(File(path)) }
+    }
+
+    internal suspend fun restoreFromAutoBackup(preview: AutoBackupRestorePreview): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        autoBackupOperationMutex.withLock {
+            preview.checkStillAvailable()
+            restoreAutoBackupLocked(preview.file.path)
+        }
+    }
+
     private suspend fun restoreAutoBackupLocked(path: String): Pair<Int, Int> = withContext(Dispatchers.IO) {
         val bundle = File(path)
         require(bundle.isFile) { "自动备份文件不存在" }
@@ -3150,7 +3277,13 @@ class BackupService(
                             settings.restoreLocalPreferencesForRecovery(oldSettings)
                             retainRecovery = false
                         } catch (rollbackError: Exception) {
-                            Logger.e("BackupService", "本机数据库快照回滚未完成，保护副本已保留", rollbackError)
+                            // 回滚失败后不能放开写入：保护副本仍在，下一步必须进入隔离恢复。
+                            retainRecovery = true
+                            io.zer0.common.ProcessWriteGate.lockAfterFailedRecovery()
+                            val marker = File(recovery, "ROLLBACK_FAILED")
+                            resultOf { marker.writeText("rollback failed; recovery copy retained") }
+                                .onError { msg, t -> Logger.e("BackupService", "写入恢复失败标记未完成: $msg", t) }
+                            Logger.e("BackupService", "本机数据库快照回滚未完成，保护副本已保留且写入闸门保持关闭", rollbackError)
                             error.addSuppressed(rollbackError)
                         }
                         throw error
@@ -3181,19 +3314,12 @@ class BackupService(
     }
 
     private fun extractAutoBackupBundle(bundle: File, targetDir: File) {
-        val allowed = setOf(
-            AutoBackupHelper.ENTITY_MUSE_DB,
-            AutoBackupHelper.ENTITY_MEMORY_DB,
-            AutoBackupHelper.ENTITY_FACTS_DB,
-            AutoBackupHelper.ENTITY_SETTINGS,
-            AutoBackupHelper.ENTITY_FORMAT,
-        )
         val seen = mutableSetOf<String>()
         ZipInputStream(BufferedInputStream(bundle.inputStream())).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
                 val name = entry.name.substringAfterLast('/')
-                if (name in allowed && !entry.isDirectory) {
+                if (name in autoBackupSnapshotEntryNames && !entry.isDirectory) {
                     require(seen.add(name)) { "备份包有重复的快照文件" }
                     File(targetDir, name).outputStream().use { output ->
                         val limit = when (name) {
@@ -3317,6 +3443,7 @@ class BackupService(
         val botAnnotations: List<io.zer0.muse.data.agentbot.BotAnnotationEntity>,
         val botMessageCards: List<io.zer0.muse.data.agentbot.BotMessageCardEntity>,
         val botRoutines: List<io.zer0.muse.data.agentbot.BotRoutineEntity>,
+        val routineWorkflows: List<io.zer0.muse.data.agentbot.RoutineWorkflowRun>,
         /** v2.7.x: 帮你跟进（Watcher）与长期目标（Goal）。 */
         val agentWatchers: List<io.zer0.muse.data.agentbot.AgentWatcherEntity>,
         val agentGoals: List<io.zer0.muse.data.agentbot.AgentGoalEntity>,
@@ -3336,10 +3463,10 @@ class BackupService(
 
     /** v4: 读取文件型存储快照(缺失/失败跳过)。 */
     private suspend fun readFileStores(): Map<String, String> = withContext(Dispatchers.IO) {
-        readBackupFileStores(backupFileStorePaths) { name ->
+        readBackupFileStores(backupFileStorePaths.filterNot { it == "workspace_session_mounts.json" }) { name ->
             val file = File(context.filesDir, name)
             file.takeIf { it.isFile }?.readText()
-        }
+        } + ("workspace_session_mounts.json" to io.zer0.muse.workspace.WorkspaceSessionBindingStore(context).backupSnapshot())
     }
 
     /** v4: 恢复文件型存储(白名单内逐个写回,单个失败不阻塞其余)。 */
@@ -3416,11 +3543,25 @@ class BackupService(
         now: Long,
     ): io.zer0.muse.data.agentbot.BotTaskEntity = if (
         task.status == io.zer0.muse.data.agentbot.BotTaskStatus.RUNNING ||
-        task.status == io.zer0.muse.data.agentbot.BotTaskStatus.CANCEL_REQUESTED
+        task.status == io.zer0.muse.data.agentbot.BotTaskStatus.CANCEL_REQUESTED ||
+        task.requestMessageId.startsWith(io.zer0.muse.data.agentbot.ROUTINE_WORKFLOW_STEP_PREFIX) &&
+        !io.zer0.muse.data.agentbot.BotTaskStatus.isTerminal(task.status)
     ) {
         task.copy(status = io.zer0.muse.data.agentbot.BotTaskStatus.UNKNOWN, updatedAt = now)
     } else {
         task
+    }
+
+    private fun normalizeRoutineWorkflowForRestore(
+        run: io.zer0.muse.data.agentbot.RoutineWorkflowRun,
+        now: Long,
+    ): io.zer0.muse.data.agentbot.RoutineWorkflowRun {
+        val restored = run.copy(summaryPending = false, noticeDueAt = 0L, noticeAttempts = 0)
+        return when (run.status) {
+            io.zer0.muse.data.agentbot.RoutineWorkflowStatus.RUNNING, io.zer0.muse.data.agentbot.RoutineWorkflowStatus.STOPPING ->
+                restored.copy(status = io.zer0.muse.data.agentbot.RoutineWorkflowStatus.NEEDS_REVIEW, pauseRequested = false, updatedAt = now)
+            else -> restored
+        }
     }
 
     private fun normalizeBotRunForRestore(
@@ -3541,6 +3682,7 @@ class BackupService(
                 botAnnotations = db.botAnnotationDao().getAll(),
                 botMessageCards = db.botMessageCardDao().getAll(),
                 botRoutines = db.botRoutineDao().getAll(),
+                routineWorkflows = db.routineWorkflowRunDao().getAll(),
                 agentWatchers = db.agentWatcherDao().getAll(),
                 agentGoals = db.agentGoalDao().getAll(),
                 remoteComputeNodes = db.remoteComputeNodeDao().getAll(),
@@ -3619,6 +3761,7 @@ class BackupService(
         val botAnnotations = snap.botAnnotations
         val botMessageCards = snap.botMessageCards
         val botRoutines = snap.botRoutines
+        val routineWorkflows = snap.routineWorkflows
         val agentWatchers = snap.agentWatchers
         val agentGoals = snap.agentGoals
         val sessionProactivePreferences = snap.sessionProactivePreferences
@@ -3699,6 +3842,7 @@ class BackupService(
             botAnnotations = botAnnotations,
             botMessageCards = botMessageCards,
             botRoutines = botRoutines,
+            routineWorkflows = routineWorkflows,
             agentWatchers = agentWatchers,
             agentGoals = agentGoals,
             remoteComputeNodes = remoteComputeNodes,
@@ -4023,6 +4167,7 @@ class BackupService(
             db.proactiveBacklogScheduleDao().deleteAll()
             db.sessionProactivePreferenceDao().deleteAll()
             db.botRoutineDao().deleteAll()
+            db.routineWorkflowRunDao().deleteAll()
             db.agentGoalDao().deleteAll()
             db.agentWatcherDao().deleteAll()
             db.remoteComputeNodeDao().deleteAll()
@@ -4132,6 +4277,7 @@ class BackupService(
             if (backup.botAnnotations.isNotEmpty()) db.botAnnotationDao().upsertAll(backup.botAnnotations)
             if (backup.botMessageCards.isNotEmpty()) db.botMessageCardDao().upsertAll(backup.botMessageCards)
             if (backup.botRoutines.isNotEmpty()) db.botRoutineDao().upsertAll(backup.botRoutines)
+            backup.routineWorkflows.forEach { db.routineWorkflowRunDao().upsert(normalizeRoutineWorkflowForRestore(it, restoreAt)) }
             if (backup.agentWatchers.isNotEmpty()) db.agentWatcherDao().upsertAll(backup.agentWatchers)
             if (backup.agentGoals.isNotEmpty()) db.agentGoalDao().upsertAll(backup.agentGoals)
             if (restoredRemoteComputeNodes.isNotEmpty()) db.remoteComputeNodeDao().upsertAll(restoredRemoteComputeNodes)
@@ -4203,7 +4349,11 @@ class BackupService(
         }
 
         // 5. v4: 恢复文件型存储(渠道/连接器/批注/收件箱/插件)
-        if (backup.fileStores.isNotEmpty()) writeFileStores(backup.fileStores)
+        writeFileStores(backup.fileStores.filterKeys { it != "workspace_session_mounts.json" })
+        io.zer0.muse.workspace.WorkspaceSessionBindingStore(context).restoreSnapshot(
+            backup.fileStores["workspace_session_mounts.json"],
+            db.sessionDao().observeAll().first().mapTo(mutableSetOf()) { it.id },
+        )
 
         // 5.5 v4.1: 恢复目录型文件(笔记附件/头像)。写失败向上传播 ——
         // 文件型存储与三个 Room 库共享恢复账本,失败才能触发 recovery point 回滚。

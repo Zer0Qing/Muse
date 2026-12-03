@@ -23,6 +23,7 @@ import io.zer0.muse.ui.settings.ChatSettingsPage
 import io.zer0.muse.ui.settings.CloudBackupPage
 import io.zer0.muse.ui.settings.ExperimentsSettingsPage
 import io.zer0.muse.ui.settings.MediaSettingsPage
+import io.zer0.muse.ui.settings.McpMarketPage
 import io.zer0.muse.ui.settings.MemorySettingsPage
 import io.zer0.muse.ui.settings.MultiAgentSettingsPage
 import io.zer0.muse.ui.settings.PermissionWizardScreen
@@ -205,6 +206,17 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
             onBack = { navController.popBackStackSafe() },
             onOpenRuntime = { navController.navigateSingleTop(SettingsRuntimeRoute) },
             onOpenChatDraft = openMcpDraft,
+            onOpenMarket = { navController.navigateSingleTop(McpMarketRoute) },
+        )
+    }
+    composable<McpMarketRoute>(
+        enterTransition = { MuseTransitions.horizontalPushEnter() },
+        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
+    ) {
+        McpMarketPage(
+            onBack = { navController.popBackStackSafe() },
+            onOpenServer = { navController.navigateSingleTop(McpServerSettingsRoute(it)) },
+            onOpenRuntime = { navController.navigateSingleTop(SettingsRuntimeRoute) },
         )
     }
     composable<McpServerSettingsRoute>(
@@ -216,6 +228,7 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
             onOpenRuntime = { navController.navigateSingleTop(SettingsRuntimeRoute) },
             onOpenChatDraft = openMcpDraft,
             focusServerId = entry.toRoute<McpServerSettingsRoute>().serverId,
+            onOpenMarket = { navController.navigateSingleTop(McpMarketRoute) },
         )
     }
     // v1.133: 设置二级页 — 助手资源(从 SettingsModelPage 拆出:收藏夹/世界书/快捷消息/模式注入/Skills/记忆开关)
@@ -601,6 +614,15 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
                 sharedViewModel.switchSession(sessionId)
                 navController.navigate(ChatDetailRoute) { launchSingleTop = true }
             },
+            onOpenChecklistSource = { sessionId, messageId ->
+                sharedViewModel.openMessageFromSearch(sessionId, messageId, query = "")
+                navController.navigate(ChatDetailRoute) { launchSingleTop = true }
+            },
+            onUseChecklistDraft = { markdown ->
+                sharedViewModel.createChatDraft(markdown) {
+                    navController.navigate(ChatDetailRoute) { launchSingleTop = true }
+                }
+            },
             onOpenMediaStudio = { navController.navigateSingleTop(MediaStudioRoute) },
         )
     }
@@ -650,6 +672,9 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
     ) {
         PluginManagePage(
             onBack = { navController.popBackStackSafe() },
+            onOpenSkills = { navController.navigateSingleTop(SkillsRoute) },
+            onOpenMcp = { navController.navigateSingleTop(McpMarketRoute) },
+            onOpenRuntime = { navController.navigateSingleTop(SettingsRuntimeRoute) },
         )
     }
     // v1.0.20: 工具批准管理页 — 从设置 → 聊天 → 工具调用批准 进入

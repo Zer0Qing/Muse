@@ -87,6 +87,14 @@ const cases = {
         ["jsonToCsv", { data: [{ a: 1, b: 2 }, { a: 3, b: 4 }] }, "ok"],
         ["csvStats", { csv: "n,s\n1,a\n2,b\n3,a" }, "ok"],
     ],
+    "json-compare": [
+        ["compareJson", { before: '{"a/b":1,"missing":5}', after: '{"a/b":2,"new":null}' }, "ok",
+            { changes: [{ path: "/a~1b", kind: "changed" }, { path: "/missing", kind: "removed" },
+                { path: "/new", kind: "added" }], truncated: false }],
+        ["compareJson", { before: '{"a":1,"b":2}', after: '{"b":2,"a":1}' }, "ok",
+            { changes: [], truncated: false }],
+        ["compareJson", { before: "{", after: "{}" }, "error"],
+    ],
 };
 
 function loadPlugin(id) {
@@ -118,7 +126,7 @@ for (const [pluginId, pluginCases] of Object.entries(cases)) {
     }
 
     const declared = new Set(plugin.manifest.tools.map((tool) => tool.functionName));
-    for (const [functionName, args, expectation] of pluginCases) {
+    for (const [functionName, args, expectation, expectedValue] of pluginCases) {
         const label = `${pluginId}/${functionName}`;
         if (!declared.has(functionName)) {
             failed += 1;
@@ -158,6 +166,11 @@ for (const [pluginId, pluginCases] of Object.entries(cases)) {
         if (expectation === "error" && !hasError) {
             failed += 1;
             failures.push(`${label}: 期望错误却成功了（${JSON.stringify(value).slice(0, 80)}）`);
+            continue;
+        }
+        if (expectedValue && JSON.stringify(expectedValue) !== JSON.stringify(value)) {
+            failed += 1;
+            failures.push(`${label}: 返回值与预期不一致`);
             continue;
         }
         passed += 1;

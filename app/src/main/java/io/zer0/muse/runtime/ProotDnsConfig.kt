@@ -11,6 +11,7 @@ internal object ProotDnsConfig {
     private const val TAG = "ProotDnsConfig"
     private const val FALLBACK_DNS = "1.1.1.1"
     private val writeLock = Any()
+    private val SEARCH_DOMAIN_DELIMITERS = Regex("\\s+")
 
     fun ensureFile(context: Context): File {
         val properties = runCatching {
@@ -49,7 +50,7 @@ internal object ProotDnsConfig {
             .ifEmpty { listOf(FALLBACK_DNS) }
         return buildString {
             servers.forEach { append("nameserver ").append(it).append('\n') }
-            searchDomains?.split(Regex("\\s+"))
+            searchDomains?.split(SEARCH_DOMAIN_DELIMITERS)
                 ?.map(String::trim)
                 ?.filter(String::isNotBlank)
                 ?.distinct()

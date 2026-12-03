@@ -89,6 +89,38 @@ class ChannelInboxMediaLifecycleTest {
     }
 
     @Test
+    fun feishuResourceSurvivesClaimInterruptionAndSettlesOnce() {
+        val attachment = FeishuInboundAttachment("om_message", "file_v2_sample", "file", "report.txt")
+        val source = ChannelInbox.Source("FEISHU", "user", "feishu-a", "event")
+        val pending = ChannelInbox.Inbound(
+            platform = "FEISHU",
+            from = "user",
+            summary = "[文件]",
+            sourceChannelId = "feishu-a",
+            sourceEventId = "event",
+            dispatchId = "dispatch-attachment",
+            dispatchState = ChannelInbox.DispatchState.PENDING,
+            mediaKind = "file",
+            feishuAttachment = attachment,
+        )
+        journal.record(source, pending)
+        assertEquals(attachment, journal.claimNextPending()?.feishuAttachment)
+        val reopened = ChannelInboxJournal(nowMillis = { nowMillis.get() })
+        reopened.attach(inboxFile, ledgerFile)
+        // 重启后已领取的那条仍是 PROCESSING：认领权只在内存里，必须由恢复流程
+        // 决定去向（退回 PENDING 或按回执未知转 BLOCKED），否则它永远不会被再领取。
+        reopened.recoverInterruptedDispatches()
+        val claimed = requireNotNull(reopened.claimNextPending())
+        assertEquals(attachment, claimed.feishuAttachment)
+        val media = ChannelInbox.Media(kind = "file", path = File(directory, "report.txt").absolutePath)
+        assertEquals(null, reopened.settleFeishuAttachment(claimed.dispatchId, attachment.copy(resourceKey = "other"), media, "report.txt"))
+        val settled = requireNotNull(reopened.settleFeishuAttachment(claimed.dispatchId, attachment, media, "report.txt"))
+        assertEquals(media.path, settled.mediaPath)
+        assertEquals(null, settled.feishuAttachment)
+        assertEquals(null, reopened.settleFeishuAttachment(claimed.dispatchId, attachment, media, "report.txt"))
+    }
+
+    @Test
     fun `ignored_dispatch_also_drops_image_bytes`() {
         journal.record(source("e2"), imageInbound("e2"))
         val claimed = journal.claimNextPending()!!

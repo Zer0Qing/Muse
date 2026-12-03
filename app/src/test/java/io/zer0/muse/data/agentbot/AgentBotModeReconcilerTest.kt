@@ -72,18 +72,17 @@ class AgentBotModeReconcilerTest {
     }
 
     @Test
-    fun `dead lease from the disabled window becomes unknown`() = runTest {
+    fun `expired lease alone does not affect an active attempt`() = runTest {
         val task = newTask()
         repo.transition(task.taskId, BotTaskStatusMachine.Event.START)
         val run = repo.openRun(task.taskId)!!
-        // 关掉功能很久之后重新启用
         clock = run.leaseUntil + 1
 
         val report = reconciler.reconcileOnEnable("bot-1")
 
-        assertEquals("死租约要让用户核验", 1, report.needsUser)
+        assertEquals(0, report.needsUser)
         assertEquals(
-            BotTaskStatus.UNKNOWN,
+            BotTaskStatus.RUNNING,
             repo.getTask(task.taskId)!!.status,
         )
     }

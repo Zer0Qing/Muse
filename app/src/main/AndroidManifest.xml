@@ -41,6 +41,7 @@
     <!-- v1.136: 修改屏幕亮度(set_brightness) -->
     <uses-permission android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- v1.136: Android 12+ 获取已配对蓝牙设备(get_bluetooth_devices) -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- v1.136: 定时提醒(schedule_reminder)设置精确闹钟 -->
@@ -48,8 +49,6 @@
     <!-- v2.x: AlarmClock.ACTION_SET_ALARM / ACTION_SET_TIMER 启动系统时钟应用所需(normal 权限,无运行时弹窗);
          此前缺失导致 set_alarm/set_timer 被系统拦截(Permission Denial) -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
-    <!-- v1.27: 相册访问权限(InputBar 授权访问相册需要) -->
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <!-- v1.43: 前台服务保活(切后台时保持 AI 生成) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
@@ -174,11 +173,12 @@
             </intent-filter>
             <!-- P1-6: OAuth 回调 io.zer0.muse://oauth/callback 已迁移到 OAuthCallbackActivity -->
             <!-- (原 Phase 10.4 的 pathPrefix="/callback" filter 已移除,避免与 OAuthCallbackActivity 冲突) -->
-            <!-- Phase 8.10: 接收系统分享(纯文本) -->
+            <!-- 系统分享：文本与任意类型的本地文件。 -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/*" />
+                <data android:mimeType="*/*" />
             </intent-filter>
             <!-- Phase 8.10: 长按选中文本 → "在 muse 中发送" -->
             <intent-filter>
@@ -196,6 +196,21 @@
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
+        </activity>
+
+        <activity
+            android:name=".ui.assist.SharedScreenImageActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|smallestScreenSize|uiMode"
+            android:label="@string/assist_shared_image_target"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
         </activity>
 
         <!--
@@ -314,6 +329,17 @@
                 <action android:name="io.zer0.muse.action.TASKER_TRIGGER" />
             </intent-filter>
         </receiver>
+
+        <service
+            android:name=".automation.ui.AutomationSettingsTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_shortcut_settings"
+            android:label="@string/automation_quick_settings_tile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <!-- v1.43: 聊天生成前台服务(切后台时保持 AI 生成不中断) -->
         <service

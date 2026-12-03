@@ -730,6 +730,7 @@ fun SettingsMcpPage(
     onOpenRuntime: () -> Unit,
     onOpenChatDraft: (String, String) -> Unit,
     focusServerId: String? = null,
+    onOpenMarket: () -> Unit,
 ) {
     var openAddTrigger by remember { mutableIntStateOf(0) }
     SettingsSubPageScaffold(
@@ -744,6 +745,15 @@ fun SettingsMcpPage(
             )
         },
     ) {
+        item(key = "mcp_market") {
+            CardGroup {
+                navigationItem(
+                    key = "browse_mcp_market",
+                    title = stringResource(R.string.mcp_market_title),
+                    onClick = onOpenMarket,
+                )
+            }
+        }
         item(key = "mcp_section") {
             McpSection(openAddTrigger, focusServerId, onOpenRuntime, onOpenChatDraft)
         }

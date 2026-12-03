@@ -7,6 +7,8 @@ import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.ui.theme.MuseDateFormats
+import io.zer0.muse.workspace.WorkspaceSessionBindingStore
+import io.zer0.muse.workspace.WorkspaceToolScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,6 +70,7 @@ class ToolRegistry(
     private val context: Context,
     private val browserManager: BrowserManager = BrowserManager(context),
 ) {
+    private val workspaceBindings by lazy { WorkspaceSessionBindingStore(context.applicationContext) }
     /** 工具定义(UI 展示用,parameters 是参数名 → 描述)。
      *
      * v1.???: 新增 [parameterTypes] 支持为每个参数指定 JSON Schema type,解决
@@ -255,7 +258,7 @@ class ToolRegistry(
 
         // P1-C: Node 脚本执行(内置 Node 运行时,完整能力;高风险同 execute_javascript)
         registerOutcomeWithContext(NodeScriptTool.toolDef()) { args, executionContext ->
-            ToolOutcome.ok(NodeScriptTool.execute(context, args, executionContext?.onRemoteExecStarted))
+            scriptToolOutcome(NodeScriptTool.execute(context, args, executionContext?.onRemoteExecStarted, executionContext?.sessionId))
         }
 
         // P2-6: 浏览器自动化工具集(navigate/click/type/extract/scroll_bottom/get_html)
@@ -277,6 +280,7 @@ class ToolRegistry(
         synchronized(registerLock) {
             tools[def.name] = fn
             contextTools.remove(def.name)
+            outcomeContextTools.remove(def.name)
             outcomeTools.remove(def.name)
             jsonTools.remove(def.name)
             toolDefs[def.name] = def
@@ -302,6 +306,7 @@ class ToolRegistry(
         synchronized(registerLock) {
             contextTools[def.name] = fn
             tools.remove(def.name)
+            outcomeContextTools.remove(def.name)
             outcomeTools.remove(def.name)
             jsonTools.remove(def.name)
             toolDefs[def.name] = def
@@ -318,6 +323,7 @@ class ToolRegistry(
             outcomeTools[def.name] = fn
             tools.remove(def.name)
             contextTools.remove(def.name)
+            outcomeContextTools.remove(def.name)
             jsonTools.remove(def.name)
             toolDefs[def.name] = def
             bumpRevision()
@@ -335,6 +341,7 @@ class ToolRegistry(
             jsonTools[def.name] = fn
             tools.remove(def.name)
             contextTools.remove(def.name)
+            outcomeContextTools.remove(def.name)
             outcomeTools.remove(def.name)
             toolDefs[def.name] = def
             bumpRevision()
@@ -346,6 +353,7 @@ class ToolRegistry(
         synchronized(registerLock) {
             tools.remove(name)
             contextTools.remove(name)
+            outcomeContextTools.remove(name)
             outcomeTools.remove(name)
             jsonTools.remove(name)
             toolDefs.remove(name)
@@ -527,6 +535,9 @@ class ToolRegistry(
         executionContext: ToolExecutionContext?,
         cancellationToken: () -> Boolean,
     ): ToolOutcome {
+        WorkspaceToolScope.refusal(name, executionContext?.sessionId, workspaceBindings)?.let {
+            return ToolOutcome.error(it, mapOf("errorType" to "workspace_directory_scope"))
+        }
         jsonTools[name]?.let { fn ->
             return executeJson(name, stringArgsToJson(args), fn, cancellationToken)
         }
@@ -646,40 +657,9 @@ class ToolRegistry(
                 ToolDataPrivacy.safeArgumentsForPreview(name, argumentsJson),
             )
 
-        jsonTools[name]?.let { fn ->
-            val outcome = withDeviceInteractionLock(name) { executeJson(name, obj, fn) }
-            val content =
-                outcome.content.ifBlank {
-                    context.getString(R.string.tool_exec_empty_result, name)
-                }
-            return if (outcome.isError && !content.startsWith("Error:", ignoreCase = true)) {
-                "Error: $content"
-            } else {
-                content
-            }
-        }
-
-        val args =
-            resultOf {
-                obj.entries.associate { (k, v) -> k to jsonArgValue(v) }
-            }.onError { msg, _ ->
-                Logger.w(
-                    "ToolRegistry",
-                    "executeFromJson 参数转换失败: $msg " +
-                        ToolDataPrivacy.safeArgumentsForPreview(name, argumentsJson),
-                )
-            }.getOrNull() ?: return context.getString(
-                R.string.tool_param_parse_failed,
-                ToolDataPrivacy.safeArgumentsForPreview(name, argumentsJson),
-            )
         // v1.0.53: execute 返回 ToolOutcome,取 content 保持 String 语义。
         // 空字符串不能继续向上游传播,否则工具卡片只能显示“执行中”而没有终态。
-        val outcome =
-            if (executionContext != null) {
-                execute(name, args, executionContext)
-            } else {
-                execute(name, args)
-            }
+        val outcome = executeObject(name, obj, executionContext)
         val content =
             outcome.content.ifBlank {
                 context.getString(R.string.tool_exec_empty_result, name)
@@ -689,6 +669,16 @@ class ToolRegistry(
         } else {
             content
         }
+    }
+
+    internal suspend fun executeObject(name: String, arguments: JsonObject, executionContext: ToolExecutionContext?): ToolOutcome {
+        jsonTools[name]?.let { fn ->
+            WorkspaceToolScope.refusal(name, executionContext?.sessionId, workspaceBindings)?.let {
+                return ToolOutcome.error(it, mapOf("errorType" to "workspace_directory_scope"))
+            }
+            return withDeviceInteractionLock(name) { executeJson(name, arguments, fn) }
+        }
+        return executeInternal(name, arguments.mapValues { (_, value) -> jsonArgValue(value) }, executionContext) { false }
     }
 
     private suspend fun executeJson(
@@ -747,11 +737,14 @@ class ToolRegistry(
         return ToolOutcome.error(message)
     }
 
+    private val PRIVATE_PATH = Regex("""/(?:data/user/\d+|storage/emulated/\d+)/[^\s,;)]+""")
+    private val WHITESPACE = Regex("""\s+""")
+
     private fun sanitizeToolException(throwable: Throwable?, rawMessage: String?): String {
         val type = throwable?.javaClass?.simpleName?.takeIf { it.isNotBlank() } ?: "Error"
         val cleaned = (throwable?.message ?: rawMessage).orEmpty()
-            .replace(Regex("""/(?:data/user/\d+|storage/emulated/\d+)/[^\s,;)]+"""), "<path>")
-            .replace(Regex("""\s+"""), " ")
+            .replace(PRIVATE_PATH, "<path>")
+            .replace(WHITESPACE, " ")
             .trim()
         val redacted = ToolDataPrivacy.redactText(cleaned)
         return if (redacted.isBlank()) {
@@ -901,7 +894,7 @@ class ToolRegistry(
                 "pin_memory", "unpin_memory", "save_memory", "delete_memory",
                 "memory_config_get", "memory_config_set",
                 "recall_experience", "record_experience",
-                "todo_write", "show_card", "render_data", "notify", "current_status",
+                "todo_write", "show_card", "render_data", "notify", "current_status", NativeChatDestination.TOOL_NAME,
                 // v2.x: token 消耗与上下文占用自查（AgentToolsRegistrar 注册）
                 "get_token_usage",
                 // v2.0: 卡片数据绑定(AgentToolsRegistrar 注册)
@@ -921,6 +914,7 @@ class ToolRegistry(
                 "connector_list", "call_connector",
                 // P2-7: 工作区文件管理工具(WorkspaceToolsRegistrar 注册)
                 "workspace_list", "workspace_read", "workspace_write",
+                WorkspaceDocumentTool.NAME,
                 "workspace_edit", "workspace_delete", "workspace_mkdir", "workspace_move",
                 "workspace_copy", "workspace_mounts",
                 "workspace_grep",

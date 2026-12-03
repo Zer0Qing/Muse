@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workflow_recovery_title">Steps to review</string>
+    <string name="workflow_recovery_load_failed">Couldn’t load steps to review</string>
+    <string name="workflow_recovery_empty">No steps to review</string>
+    <string name="workflow_recovery_run_date">Run %1$s · %2$s</string>
+    <string name="workflow_recovery_run_label">Run ID</string>
+    <string name="workflow_recovery_unknown">Check what happened on the device first. Retrying may repeat this action.</string>
+    <string name="workflow_recovery_incomplete">This step didn’t succeed. Choose how to handle it, then return to the original conversation to resume.</string>
+    <string name="workflow_recovery_result_label">Result to record</string>
+    <string name="workflow_recovery_result_hint">Later steps can use this text.</string>
+    <string name="workflow_recovery_copy_run">Copy run ID</string>
+    <string name="workflow_recovery_save">Save choice</string>
+    <string name="workflow_recovery_saved">Saved. Return to the original conversation to resume.</string>
+    <string name="workflow_recovery_stale">This checkpoint has changed. Reopen it to review.</string>
+    <string name="workflow_recovery_save_failed">Couldn’t save the choice. Try again.</string>
+    <string name="workflow_recovery_step">Step %1$d · %2$s</string>
+    <string name="workflow_recovery_skip">Skip step</string>
+    <string name="workflow_recovery_supply">Record result</string>
+    <string name="workflow_recovery_retry">Confirm retry</string>
+    <string name="workflow_recovery_action_launch">Open app</string>
+    <string name="workflow_recovery_action_tap">Tap</string>
+    <string name="workflow_recovery_action_input">Enter text</string>
+    <string name="workflow_recovery_action_read">Read screen</string>
+    <string name="workflow_recovery_action_script">Run script</string>
+    <string name="workflow_recovery_action_wait">Wait</string>
+    <string name="workflow_recovery_action_swipe">Swipe</string>
+    <string name="workflow_recovery_action_device">Device action</string>
+    <string name="workflow_recovery_review_step">Review current step</string>
+    <string name="workflow_recovery_task_ready">You can continue from where the workflow stopped.</string>
+    <string name="workflow_recovery_task_unavailable">Couldn’t load the original steps. Check what happened on the device.</string>
+    <string name="workflow_recovery_task_checking">Checking recovery record…</string>
+    <string name="workflow_recovery_continue">Resume workflow</string>
+</resources>

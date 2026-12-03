@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="restore_isolation_title">Restauração precisa ser repetida</string>
+    <string name="restore_isolation_message">A restauração local não foi concluída. A cópia de proteção foi mantida e as gravações estão bloqueadas nesta sessão. Reinicie o app para tentar novamente.</string>
+    <string name="restore_isolation_restart_hint">Reiniciar para tentar novamente</string>
+    <string name="tool_reminder_status_undelivered">Vencido mas não entregue. Verifique a permissão de notificação ou trate manualmente.</string>
+    <string name="agent_follow_up_watcher_notify_paused">Alerta pausado: o agendamento em segundo plano está desativado. Ative-o para retomar a entrega.</string>
+</resources>

@@ -2,6 +2,8 @@ package io.zer0.muse.tools
 
 import io.zer0.muse.channel.ChannelManager
 import io.zer0.muse.channel.ChannelRelayLedger
+import io.zer0.muse.channel.ChannelSendOptions
+import io.zer0.muse.channel.replyScope
 import kotlinx.coroutines.runBlocking
 
 /**
@@ -82,9 +84,13 @@ class ChannelToolsRegistrar(
                 if (!ChannelRelayLedger.tryReserveSend(now)) {
                     return@runBlocking "转发过于频繁或本轮已达上限,本次未发送"
                 }
-                val result = channelManager.sendText(channelId, text)
+                val result = channelManager.sendTextWithOptions(
+                    channelId,
+                    text,
+                    ChannelSendOptions(targetOverride = config.targetId, expectedReplyRouteId = config.replyRouteId),
+                )
                 if (result.ok) {
-                    ChannelRelayLedger.recordSent(channelId, text, now)
+                    ChannelRelayLedger.recordSent(config.replyScope, text, now)
                     "已转发到 ${config.name.ifBlank { config.platform.name }}"
                 } else {
                     "转发失败: ${result.detail}"

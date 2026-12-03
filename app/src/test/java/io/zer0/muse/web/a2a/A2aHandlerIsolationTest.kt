@@ -41,6 +41,26 @@ class A2aHandlerIsolationTest {
     ) = A2aHandler(chatService, sessionRepository, assistantRepository, "test")
 
     @Test
+    fun `old service generated context is explicitly expired`() = runBlocking {
+        val chatService = mockk<ChatService>(relaxed = true)
+        val sessionRepository = mockk<SessionRepository>(relaxed = true)
+
+        val task = handler(chatService, sessionRepository).sendMessage(
+            MessageSendParams(
+                message = A2aMessage(
+                    contextId = A2aHandler.SERVICE_CONTEXT_PREFIX + "old",
+                    parts = listOf(A2aPart(text = "hello")),
+                ),
+                taskId = "old-ctx",
+            ),
+        )
+
+        assertEquals(A2aTaskState.FAILED, task.state)
+        assertTrue(task.error.orEmpty().contains("context expired"))
+        coVerify(exactly = 0) { sessionRepository.createAgentSession(any()) }
+    }
+
+    @Test
     fun `a2a uses an agent-only session and never accepts arbitrary muse session ids`() = runBlocking {
         val chatService = mockk<ChatService>()
         val sessionRepository = mockk<SessionRepository>(relaxed = true)
@@ -53,6 +73,7 @@ class A2aHandlerIsolationTest {
 
         val assistantRepository = mockk<AssistantRepository>(relaxed = true)
         coEvery { assistantRepository.getById("default") } returns null
+        coEvery { sessionRepository.appendMessagePair(any(), any(), any()) } returns true
         val a2a = handler(chatService, sessionRepository, assistantRepository)
         val task = a2a.sendMessage(
             MessageSendParams(
@@ -105,11 +126,14 @@ class A2aHandlerIsolationTest {
             ChatCompletion(text = "reply")
         val assistantRepository = mockk<AssistantRepository>(relaxed = true)
         coEvery { assistantRepository.getById("default") } returns null
+        // relaxed mock 的 Boolean 默认 false：不显式返回 true 时提交阶段会判成"消息写入失败"，
+        // 任务落 FAILED、contextId 为空，看起来像上下文复用坏了。
+        coEvery { sessionRepository.appendMessagePair(any(), any(), any()) } returns true
 
         val a2a = handler(chatService, sessionRepository, assistantRepository)
-        val first = a2a.sendMessage(
-            MessageSendParams(message = A2aMessage(parts = listOf(A2aPart(text = "one"))), taskId = "t1"),
-        )
+        val initial = MessageSendParams(message = A2aMessage(parts = listOf(A2aPart(text = "one"))), taskId = "t1")
+        val first = a2a.sendMessage(initial)
+        val replay = a2a.sendMessage(initial)
         val contextId = requireNotNull(first.contextId)
         val second = a2a.sendMessage(
             MessageSendParams(message = A2aMessage(contextId = contextId, parts = listOf(A2aPart(text = "two"))), taskId = "t2"),
@@ -117,6 +141,7 @@ class A2aHandlerIsolationTest {
 
         assertTrue(contextId.startsWith("ctx-"))
         assertEquals(contextId, second.contextId)
+        assertEquals(first, replay)
         coVerify(exactly = 1) { sessionRepository.createAgentSession("default") }
         coVerify(exactly = 2) { chatService.completeText(messages = any(), temperature = null, maxTokens = null, tools = null) }
     }

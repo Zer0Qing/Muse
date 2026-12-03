@@ -11,6 +11,8 @@ import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.groupchat.GroupChatRepository
 import io.zer0.muse.data.plugin.PluginManager
 import io.zer0.muse.data.skill.SkillEntity
+import io.zer0.muse.workspace.WorkspaceSessionBindingStore
+import io.zer0.muse.workspace.WorkspaceToolScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -111,6 +113,8 @@ class SkillExecutor(
     /** 助手自写插件工具实现(可为 null,测试环境不注入)。 */
     private val pluginAuthoringTools: PluginAuthoringToolsImpl? = null,
 ) {
+    private val workspaceBindings = WorkspaceSessionBindingStore(context)
+
     /**
      * 执行 skill。
      * @param skill skill 实体(含 implementationKotlin 路由 key)
@@ -126,6 +130,9 @@ class SkillExecutor(
         turnKey: String = "default",
         sessionId: String = "default",
     ): String = withContext(Dispatchers.IO) {
+        WorkspaceToolScope.refusal(skill.implementationKotlin, sessionId, workspaceBindings)?.let {
+            return@withContext it
+        }
         val args = ToolArgsParser.parse(argumentsJson, skill.id)
         // H-SE1: 改用 resultOf{}(正确重抛 CancellationException),避免 runCatching 吞协程取消信号
         resultOf {

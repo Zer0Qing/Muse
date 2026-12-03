@@ -47,7 +47,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -175,6 +174,11 @@ internal fun InputBar(state: MuseInputState = MuseInputState(), callbacks: Input
     val quickMessages = state.quickMessages
     val pendingImages = state.pendingImages
     val pendingDocuments = state.pendingDocuments
+    var previewDocumentPath by rememberSaveable { mutableStateOf<String?>(null) }
+    pendingDocuments.firstOrNull { previewDocumentPath != null && it.workspacePath == previewDocumentPath }?.let { document ->
+        val attachment = remember(document) { document.toAttachmentRef() }
+        WorkspaceAttachmentPreview(attachment, onDismiss = { previewDocumentPath = null })
+    }
     val pendingVideo = state.pendingVideo
     val replyingTo = state.replyingTo
     val replyQuoteOverride = state.replyQuoteOverride
@@ -408,7 +412,10 @@ internal fun InputBar(state: MuseInputState = MuseInputState(), callbacks: Input
                     Surface(
                         shape = MuseShapes.medium,
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        modifier = Modifier.padding(top = MusePaddings.tightGap),
+                        modifier = Modifier.padding(top = MusePaddings.tightGap).clickable(
+                            enabled = doc.workspacePath != null,
+                            onClick = { previewDocumentPath = doc.workspacePath },
+                        ),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -927,7 +934,7 @@ internal fun InputBar(state: MuseInputState = MuseInputState(), callbacks: Input
                 var lastSendUptimeMs by remember { mutableStateOf(0L) }
                 var lastStreamActionMs by remember { mutableStateOf(0L) }
                 val canInterject = text.isNotBlank() || pendingImages.isNotEmpty() || pendingVideo != null
-                if (isStreaming && !canInterject) {
+                if (isStreaming && !canInterject && !isRecording) {
                     // 停止生成:红色实心圆形按钮,白色停止图标
                     val stopInteractionSource = remember { MutableInteractionSource() }
                     val isStopPressed by stopInteractionSource.collectIsPressedAsState()
@@ -977,7 +984,7 @@ internal fun InputBar(state: MuseInputState = MuseInputState(), callbacks: Input
                             }
                         }
                     }
-                } else if (isStreaming) {
+                } else if (isStreaming && !isRecording) {
                     // A8 + B2: 流式中输入非空时,右侧为「入队」+「插话」双按钮 —
                     // 入队不打断生成,插话打断当前生成并重定向。
                     Row(
@@ -1073,7 +1080,7 @@ internal fun InputBar(state: MuseInputState = MuseInputState(), callbacks: Input
                             }
                         }
                     }
-                } else if (text.isBlank() && pendingImages.isEmpty() && pendingVideo == null && showMic) {
+                } else if (isRecording || (text.isBlank() && pendingImages.isEmpty() && pendingVideo == null && showMic)) {
                     // v1.26: 麦克风统一为长按说话 + 上滑取消(不再区分 API/Vosk 路径,
                     //   由 ChatScreen 在 onStartRecording/onStopRecording/onCancelRecording 回调里
                     //   决定使用哪个识别器;InputBar 只负责手势交互)
@@ -1216,7 +1223,7 @@ internal fun InputBar(state: MuseInputState = MuseInputState(), callbacks: Input
                         animationSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
                         label = "sendScale",
                     )
-                    val canSend = text.isNotBlank() || pendingImages.isNotEmpty() || pendingVideo != null
+                    val canSend = text.isNotBlank() || pendingImages.isNotEmpty() || pendingDocuments.isNotEmpty() || pendingVideo != null
                     Box(
                         modifier = Modifier
                             .size(MuseIconSizes.touchTarget)

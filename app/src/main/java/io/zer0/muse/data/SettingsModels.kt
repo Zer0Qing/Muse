@@ -288,6 +288,7 @@ data class ChatPreferences(
     val profileSnapshotEnabled: Boolean = true,
     /** Agent 界面是否显示思考过程（默认关闭，保持对话前台简洁，可在 Agent 设置中开启）。 */
     val agentShowThinking: Boolean = false,
+    val agentShowModelName: Boolean = false,
     /** Agent 界面是否显示助手心情卡片（默认关闭，可在 Agent 设置中开启）。 */
     val agentShowMood: Boolean = false,
     /** Agent 界面是否在对话流内展示计划/任务卡（默认关闭，仅在顶栏电脑图标显示角标，可在 Agent 设置中开启）。 */

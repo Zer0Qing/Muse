@@ -9,6 +9,7 @@ import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatCompletion
 import io.zer0.ai.core.ToolCall
 import io.zer0.ai.core.ToolDefinition
+import io.zer0.ai.core.UIMessage
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -483,6 +484,88 @@ class SubagentRunnerTest {
         assertFalse(result.progressEntries.single().success)
         coVerify(exactly = 0) { registry.executeFromJson(any(), any(), any<ToolExecutionContext>()) }
         coVerify(exactly = 0) { registry.executeFromJson(any(), any()) }
+    }
+
+    @Test
+    fun `paused device workflow stops the tool batch and resumes before asking the model`() = runTest {
+        val chat = mockk<ChatService>(relaxed = true)
+        val registry = mockk<ToolRegistry>(relaxed = true)
+        val config = mockk<ToolConfigStore>(relaxed = true)
+        val threadStore = mockThreadStore()
+        val messages = mutableListOf<UIMessage>()
+        val checkpoint = "workflow-resume"
+        val resumeArgs = """{"run_id":"$checkpoint"}"""
+        val newArgs = """{"steps":[{"action":"home"}]}"""
+        val actions = mutableListOf<String>()
+        every { registry.listTools() } returns listOf(
+            ToolRegistry.ToolDef("echo", "Echo", emptyMap(), riskLevel = ToolRiskLevel.SAFE),
+            ToolRegistry.ToolDef(DEVICE_WORKFLOW_TOOL, "Workflow", emptyMap(), riskLevel = ToolRiskLevel.HIGH),
+        )
+        every { registry.listToolsAsToolDefinitions() } returns listOf(
+            ToolDefinition("echo", "Echo", "{}"),
+            ToolDefinition(DEVICE_WORKFLOW_TOOL, "Workflow", "{}"),
+        )
+        every { registry.getToolRiskLevel("echo") } returns ToolRiskLevel.SAFE
+        every { registry.getToolRiskLevel(DEVICE_WORKFLOW_TOOL) } returns ToolRiskLevel.HIGH
+        coEvery { config.getConfiguredPolicy(any()) } returns null
+        coEvery { threadStore.appendMessages("test-thread", any(), any()) } coAnswers {
+            messages.addAll(secondArg<List<UIMessage>>())
+            io.zer0.common.Result.Success(Unit)
+        }
+        coEvery { threadStore.loadMessages("test-thread", any()) } coAnswers { messages.toList() }
+        coEvery { registry.executeFromJson("echo", "{}", any<ToolExecutionContext>()) } returns "echoed"
+        coEvery { registry.executeFromJson(DEVICE_WORKFLOW_TOOL, newArgs, any<ToolExecutionContext>()) } coAnswers {
+            requireNotNull(thirdArg<ToolExecutionContext>().onDeviceWorkflowStarted).invoke(checkpoint)
+            actions += "paused"
+            "Error: waiting for the device decision"
+        }
+        coEvery { registry.executeFromJson(DEVICE_WORKFLOW_TOOL, resumeArgs, any<ToolExecutionContext>()) } coAnswers {
+            val context = thirdArg<ToolExecutionContext>()
+            requireNotNull(context.onDeviceWorkflowStarted).invoke(checkpoint)
+            requireNotNull(context.onDeviceWorkflowCompleted).invoke(checkpoint)
+            actions += "resumed"
+            "Workflow complete"
+        }
+        coEvery { chat.completeText(any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+            if (actions.isEmpty()) {
+                ChatCompletion(text = "", toolCalls = listOf(
+                    ToolCall("first-echo", "echo", "{}"),
+                    ToolCall("workflow-start", DEVICE_WORKFLOW_TOOL, newArgs),
+                    ToolCall("blocked-echo", "echo", "{}"),
+                ))
+            } else {
+                assertEquals(listOf("paused", "resumed", "cleared"), actions)
+                val recoveredCalls = firstArg<List<UIMessage>>().flatMap { it.toolCalls.orEmpty() }
+                assertTrue(recoveredCalls.any { it.id == "first-echo" })
+                assertFalse(recoveredCalls.any { it.id == "blocked-echo" })
+                ChatCompletion(text = "done")
+            }
+        }
+        val runner = SubagentRunner(chat, registry, threadStore, mockLimiter(), config, ToolApprovalRouter())
+        val params = SubagentRunner.Params(
+            task = "Run the device workflow",
+            access = "full",
+            unrestrictedAgentMode = true,
+            persistSession = true,
+            onApprovalRequired = { _, _, _, _ -> SubagentRunner.ApprovalRequestResult.Approved("approval") },
+            toolExecutionContext = ToolExecutionContext(
+                scope = "main", spaceId = "space", assistantId = "assistant", sessionId = "session",
+                onDeviceWorkflowStarted = { assertEquals(checkpoint, it) },
+                onDeviceWorkflowCompleted = { id ->
+                    assertEquals(checkpoint, id)
+                    assertTrue(messages.any { it.content == "Workflow complete" })
+                    actions += "cleared"
+                },
+            ),
+        )
+        assertFalse(runner.run(params).success)
+        assertEquals(listOf("paused"), actions)
+        coVerify(exactly = 1) { chat.completeText(any(), any(), any(), any(), any(), any(), any(), any()) }
+        coEvery { threadStore.getOrCreate(any(), any(), any(), any(), any()) } returns ("test-thread" to false)
+        val resumed = runner.run(params.copy(threadId = "test-thread", resumeDeviceWorkflowId = checkpoint))
+        assertTrue(resumed.success)
+        assertEquals(1, resumed.rounds)
+        coVerify(exactly = 1) { registry.executeFromJson("echo", "{}", any<ToolExecutionContext>()) }
     }
 
     @Test

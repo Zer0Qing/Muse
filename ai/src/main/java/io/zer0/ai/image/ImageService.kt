@@ -32,6 +32,9 @@ class ImageService(
     private val configStore: ProviderConfigStore,
     private val registry: ImageProviderRegistry,
 ) {
+    fun defaultModelFor(config: ProviderConfig): String? = registry.selectFor(config)?.let { provider ->
+        resolveModelId(ImageGenParams(model = ""), config, provider)
+    }
 
     /**
      * 生成图片。返回图片 URL / data URI 列表(通常 1 张,n=1)。

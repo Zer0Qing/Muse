@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.runtime
 
+import io.zer0.muse.ui.common.form.MuseRadioIndicator
 import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -69,7 +69,7 @@ fun RuntimeVersionPicker(
                             .padding(vertical = MusePaddings.tightGap),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RadioButton(selected = selected, onClick = { selectedRevision = version.revision })
+                        MuseRadioIndicator(selected = selected)
                         Column(modifier = Modifier.weight(1f).padding(start = MusePaddings.tightGap)) {
                             Text(
                                 text = version.label.ifBlank { version.revision },

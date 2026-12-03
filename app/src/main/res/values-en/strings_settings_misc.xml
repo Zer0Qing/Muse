@@ -263,7 +263,7 @@
     <string name="settings_crash_done_uploaded">Sent %1$d crash record(s)</string>
     <string name="settings_crash_done_mail">Server unreachable — an email draft is ready, tap send there</string>
     <string name="settings_crash_done_failed">Report failed; records were kept so you can retry later</string>
-    <string name="diagnostic_export_title">Export Diagnostics</string>
+    <string name="diagnostic_export_title">Share diagnostics ZIP</string>
     <string name="diagnostic_export_subject">Muse Diagnostics</string>
     <string name="settings_crash_pending_section">Pending crash reports</string>
     <string name="settings_crash_pending_count">Pending crash reports: %1$d</string>

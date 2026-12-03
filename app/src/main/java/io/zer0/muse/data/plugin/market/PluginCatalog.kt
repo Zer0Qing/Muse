@@ -35,7 +35,10 @@ data class PluginCatalog(
     val generatedAtEpochMs: Long,
     val expiresAtEpochMs: Long,
     val entries: List<PluginCatalogEntry> = emptyList(),
-)
+) {
+    val installableEntries: List<PluginCatalogEntry>
+        get() = entries.filter(PluginCatalogVerifier::entryValid).distinctBy(PluginCatalogEntry::id)
+}
 
 @Serializable
 data class SignedPluginCatalog(
@@ -82,7 +85,6 @@ object PluginCatalogVerifier {
         if (lastAcceptedSequence != null && signed.payload.sequence < lastAcceptedSequence) {
             return invalid("catalog sequence rollback")
         }
-        if (signed.payload.entries.any { !entryValid(it) }) return invalid("invalid catalog entry")
         val signature = runCatching {
             val key = parsePublicKey(keyEncoded)
             Signature.getInstance(SIGNATURE_ALGORITHM).apply {
@@ -93,7 +95,7 @@ object PluginCatalogVerifier {
         return if (signature) CatalogVerification(valid = true) else invalid("catalog signature mismatch")
     }
 
-    private fun entryValid(entry: PluginCatalogEntry): Boolean = ID_REGEX.matches(entry.id) &&
+    internal fun entryValid(entry: PluginCatalogEntry): Boolean = ID_REGEX.matches(entry.id) &&
         VERSION_REGEX.matches(entry.version) &&
         PluginSecurityGate.isValidPublisherId(entry.publisherId) &&
         SHA256_REGEX.matches(entry.publisherKeyFingerprint.lowercase()) &&

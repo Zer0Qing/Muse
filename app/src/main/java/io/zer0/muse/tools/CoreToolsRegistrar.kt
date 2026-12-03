@@ -25,6 +25,29 @@ class CoreToolsRegistrar(
     }
 
     fun registerAll() {
+        toolRegistry.registerWithContext(
+            ToolRegistry.ToolDef(
+                name = NativeChatDestination.TOOL_NAME,
+                description = "为手机客户端当前对话提供原生页面链接。仅在用户希望打开对应页面时调用。" +
+                    "把回传的 Markdown 链接放进最终回复并按用户语言改写链接文字。由用户点按打开。" +
+                    "task 与 artifact 只接受本会话已有的任务或产物 ID。链接只打开页面。",
+                parameters = mapOf(
+                    "target" to "要打开的原生页面",
+                    "id" to "仅 task 或 artifact 需要，填写当前会话已有的任务或产物 ID",
+                ),
+                parameterEnums = mapOf("target" to NativeChatDestination.targets),
+                required = setOf("target"),
+                riskLevel = ToolRiskLevel.SAFE,
+            ),
+        ) { args, execution ->
+            if (!execution.allowsNativeNavigation || execution.isSubagentContext || execution.sessionId.isNullOrBlank()) {
+                return@registerWithContext "Error: native page links require an interactive chat on the phone."
+            }
+            val destination = NativeChatDestination.fromTarget(args["target"].orEmpty(), args["id"])
+                ?: return@registerWithContext "Error: unsupported page or invalid target ID."
+            "[${destination.markdownLabel}](${destination.url})"
+        }
+
         toolRegistry.register(
             ToolRegistry.ToolDef(
                 name = "get_current_time",

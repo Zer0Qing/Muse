@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_history_title">実行履歴</string>
+    <string name="agent_history_search">履歴を検索</string>
+    <string name="agent_history_no_matches">一致する記録はありません</string>
+    <string name="agent_history_show_earlier">以前の履歴を表示</string>
+    <string name="agent_history_outputs">ワークスペースの成果物</string>
+    <string name="agent_history_file_current">ワークスペースの現在のファイル</string>
+    <string name="agent_history_read_failed">実行履歴を読み込めませんでした。タスクを開き直してください。</string>
+    <string name="agent_history_output_unavailable">成果物をプレビューできませんでした。ファイルが移動されたか、フォルダーへのアクセスが取り消された可能性があります。</string>
+    <string name="agent_history_planned">タスクを計画に追加しました</string>
+    <string name="agent_history_instructions_updated">タスクの指示を更新しました</string>
+    <string name="agent_history_run_started">実行 %1$d を開始</string>
+    <string name="agent_history_run_finished">実行 %1$d：%2$s</string>
+    <string name="agent_history_run_execution_ended">実行終了</string>
+    <string name="agent_history_step">実行 %1$d · ステップ %2$d</string>
+    <string name="agent_history_review">結果の確認：%1$s</string>
+    <string name="agent_history_usage">入力 %1$d トークン、出力 %2$d トークン</string>
+    <string name="agent_history_usage_coverage">モデルの応答 %2$d 件中 %1$d 件に使用量あり</string>
+    <string name="agent_history_approval_requested">承認をリクエスト</string>
+    <string name="agent_history_approved">承認済み</string>
+    <string name="agent_history_denied">拒否済み</string>
+    <string name="agent_history_approval_expired">承認期限切れ</string>
+    <string name="agent_history_approval_invalidated">承認は無効</string>
+    <string name="agent_history_approval_cancelled">承認をキャンセル</string>
+    <string name="agent_history_source_workspace">ワークスペース</string>
+    <string name="agent_history_source_knowledge">ナレッジベース</string>
+    <string name="agent_history_source_memory">記憶</string>
+    <string name="agent_history_source_web">ウェブの情報源</string>
+    <string name="agent_history_source_phone">スマートフォンの画面</string>
+    <string name="agent_history_source_mcp">MCP サービス</string>
+    <string name="agent_history_source_tool">ツール</string>
+</resources>

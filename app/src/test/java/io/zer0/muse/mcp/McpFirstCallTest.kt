@@ -10,6 +10,8 @@ import io.zer0.common.AppJson
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.tools.ToolApprovalPolicy
+import io.zer0.muse.tools.ToolConfigStore
 import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.tools.ToolSchemaRules
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -106,11 +108,17 @@ class McpFirstCallTest {
             coEvery { saveMcpToken("fixture", any()) } answers { token = secondArg() }
             coEvery { getMcpToken("fixture") } answers { token }
         }
+        // ToolRegistry 的会话目录绑定表会读 filesDir；relaxed mock 的 filesDir 是 null，
+        // 会让 executeFromJson 在构造 File 时抛 NPE，看起来像"首次调用失败"。
+        val filesDir = java.nio.file.Files.createTempDirectory("mcp-first-call").toFile()
         val context = mockk<Context>(relaxed = true)
+        every { context.applicationContext } returns context
+        every { context.filesDir } returns filesDir
         val default = AssistantEntity(id = "default", name = "Default")
-        var selected = AssistantEntity(id = "selected", name = "Selected")
+        var selected = AssistantEntity(id = "selected", name = "Selected", toolIdsJson = """["builtin_probe"]""")
         val assistants = mockk<AssistantRepository> {
             coEvery { getAll() } answers { listOf(default, selected) }
+            coEvery { getById("selected") } answers { selected }
             every { parseMcpServerIds(any()) } answers {
                 AppJson.decodeFromString<List<String>>(firstArg<AssistantEntity>().mcpServerIdsJson)
             }
@@ -120,9 +128,18 @@ class McpFirstCallTest {
             coEvery { updateMcpServerIds("selected", any()) } answers {
                 selected = selected.copy(mcpServerIdsJson = secondArg())
             }
+            coEvery { updateMcpTrialAccess(any(), any(), any()) } answers {
+                selected = selected.copy(
+                    mcpServerIdsJson = AppJson.encodeToString(secondArg<Set<String>>().toList()),
+                    toolIdsJson = AppJson.encodeToString(thirdArg<Set<String>>().toList()),
+                )
+                true
+            }
         }
+        val policies = MutableStateFlow<Map<String, ToolApprovalPolicy>>(emptyMap())
+        val toolConfig = mockk<ToolConfigStore> { every { policiesFlow } returns policies }
         val tools = ToolRegistry(context, mockk(relaxed = true))
-        val registry = McpRegistry(tools, settings, context, assistants)
+        val registry = McpRegistry(tools, settings, context, assistants, toolConfig)
         val config = McpServerConfig(
             id = "fixture",
             name = "Fixture",
@@ -152,6 +169,16 @@ class McpFirstCallTest {
             val toolName = "mcp_fixture__echo"
             val definitions = tools.listToolsAsToolDefinitions()
             assertFalse(ToolSchemaRules.selectLocalTools(definitions, ToolSchemaRules.criteriaFor(default)).any { it.name == toolName })
+            assertFalse(ToolSchemaRules.selectLocalTools(definitions, ToolSchemaRules.criteriaFor(selected)).any { it.name == toolName })
+            val access = registry.trialAccess(config.id, selected, emptySet())
+            assertEquals(McpRegistry.TrialAccess.NeedsTools(setOf(toolName)), access)
+            policies.value = mapOf(toolName to ToolApprovalPolicy.ALWAYS_DENY)
+            assertEquals(McpRegistry.TrialAccess.Unavailable, registry.trialAccess(config.id, selected, policies.value.keys))
+            assertTrue(runCatching { registry.prepareAssistantTrial(config.id, selected.id, access) }.isFailure)
+            assertEquals(setOf("builtin_probe"), ToolSchemaRules.criteriaFor(selected).configuredToolIds)
+            policies.value = emptyMap()
+            registry.prepareAssistantTrial(config.id, selected.id, access)
+            assertEquals(setOf("builtin_probe", toolName), ToolSchemaRules.criteriaFor(selected).configuredToolIds)
             assertTrue(ToolSchemaRules.selectLocalTools(definitions, ToolSchemaRules.criteriaFor(selected)).any { it.name == toolName })
             assertEquals("hello", tools.executeFromJson(toolName, """{"message":"hello"}"""))
             assertEquals(

@@ -68,7 +68,7 @@
 
     <!-- I18N-01 batch2: ToolCallVisuals 摘要/标签 -->
     <string name="tool_summary_add_calendar_event">달력 일정을 추가했습니다</string>
-    <string name="tool_summary_add_contact">연락처를 추가했습니다</string>
+    <string name="tool_summary_add_contact">새 연락처 입력 화면을 열었습니다</string>
     <string name="tool_summary_calculator">계산했습니다</string>
     <string name="tool_summary_calendar_today">달력을 확인했습니다</string>
     <string name="tool_summary_cancel_reminder">알림을 취소했습니다</string>

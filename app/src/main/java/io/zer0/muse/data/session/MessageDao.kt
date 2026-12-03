@@ -6,6 +6,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
+private const val EFFECTIVE_MESSAGE_SEQUENCE = "(CASE WHEN commitSeq > 0 THEN commitSeq ELSE seq END)"
+
 /** 角色消息计数(统计面板用)。 */
 data class RoleCount(
     val role: String,
@@ -88,6 +90,20 @@ interface MessageDao {
             "LIMIT :limit",
     )
     suspend fun getOlderBySession(sessionId: String, beforeSeq: Long, limit: Int): List<MessageEntity>
+
+    @Query(
+        "SELECT * FROM messages WHERE sessionId = :sessionId AND deletedAt IS NULL AND (" +
+            EFFECTIVE_MESSAGE_SEQUENCE + " < :sequence OR (" + EFFECTIVE_MESSAGE_SEQUENCE + " = :sequence " +
+            "AND (createdAt < :createdAt OR (createdAt = :createdAt AND id < :messageId)))) " +
+            "ORDER BY " + EFFECTIVE_MESSAGE_SEQUENCE + " DESC, createdAt DESC, id DESC LIMIT :limit",
+    )
+    suspend fun getOlderAgentHistory(
+        sessionId: String,
+        sequence: Long,
+        createdAt: Long,
+        messageId: String,
+        limit: Int,
+    ): List<MessageEntity>
 
     /** v1.53-A1: 会话消息总数(分页判断 hasMoreHistory 用)。 */
     @Query("SELECT COUNT(*) FROM messages WHERE sessionId = :sessionId")
@@ -239,7 +255,7 @@ interface MessageDao {
             s.title as sessionTitle
         FROM messages m
         JOIN sessions s ON m.sessionId = s.id
-        WHERE m.content LIKE :pattern ESCAPE '\'
+        WHERE s.external_a2a_session = 0 AND m.content LIKE :pattern ESCAPE '\'
         ORDER BY m.createdAt DESC
         LIMIT :limit
     """,

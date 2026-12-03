@@ -23,6 +23,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,7 +51,8 @@ import io.zer0.common.Result
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.auth.OAuthManager
-import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.provider.ProviderConnectionProbe
+import io.zer0.muse.data.provider.ProviderProbeResult
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.findActivity
@@ -69,7 +71,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.koin.compose.koinInject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
@@ -239,36 +240,8 @@ internal fun ProviderEditPage(
     // 删除确认
     var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
 
-    // 连接测试状态(v2.4: 独立测试,只测不改,不写入 modelsState)
-    // - isTestingConnection: 测试进行中(显示 CircularProgressIndicator)
-    // - testConnectionResult: 测试成功结果(含模型数量,显示绿色 ✓)
-    // - testConnectionError: 测试失败错误信息(分级显示,红色 ✗)
-    var isTestingConnection by rememberSaveable { mutableStateOf(false) }
-    var testConnectionResult by rememberSaveable { mutableStateOf<String?>(null) }
-    var testConnectionError by rememberSaveable { mutableStateOf<String?>(null) }
-
-    // v1.0.8 (7.6): 单个模型健康检查状态(按 model.id 索引)
-    //  - 进入页面时为空(Idle),点击测试按钮后变为 InProgress,完成后变 Success/Failed
-    //  - 不持久化(remember 而非 rememberSaveable),退出页面后丢失,符合"即时反馈"语义
-    var modelTestStatuses by remember { mutableStateOf<Map<String, ModelTestStatus>>(emptyMap()) }
-
-    // 从 Google Service Account JSON 文件导入 Vertex AI 凭证
     val context = LocalContext.current
     val ioScope = rememberCoroutineScope()
-    val settingsRepo: SettingsRepository = koinInject()
-    // v2.4: 先检查缓存(5分钟TTL,仅对当前配置有效),命中后按成功/失败分发到对应状态
-    LaunchedEffect(Unit) {
-        val cached = settingsRepo.getCachedConnectionTest(config.id)
-        if (cached != null) {
-            if (cached.isSuccess) {
-                testConnectionResult = cached.result
-                testConnectionError = null
-            } else {
-                testConnectionError = cached.result
-                testConnectionResult = null
-            }
-        }
-    }
     val serviceAccountJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -323,11 +296,77 @@ internal fun ProviderEditPage(
         baseUrl.contains("127.0.0.1") ||
         baseUrl.contains("10.0.2.2") ||
         baseUrl.contains("::1")
-    // 免费档（allowMissingApiKey=true 的派发供应商）没有 key 也能拉模型：
-    // 它的模型清单不来自上游 /models，而是本地按服务端派发配置投影。
-    // 旧逻辑不看这个标志，一律要求填 key，导致免费档点「刷新」只会报「请先填 Key」，
-    // 用户永远看不到服务端换了模型。
+    /** 检查和保存使用同一份表单配置，保留表单未公开的协议字段。 */
+    fun buildCurrentConfig(): ProviderConfig {
+        val parsedModels = if (modelsState.isEmpty() && fetchedModels.isNotEmpty()) {
+            fetchedModels.toList()
+        } else {
+            modelsState.toList()
+        }
+        val originalSpecific = config.resolvedSpecific()
+        val newSpecific = when (type) {
+            ProviderType.GEMINI -> (originalSpecific as? ProviderSpecificConfig.Gemini ?: ProviderSpecificConfig.Gemini()).copy(
+                useVertexAI = useVertexAi,
+                useServiceAccount = useServiceAccount,
+                serviceAccountEmail = serviceAccountEmail.trim(),
+                privateKey = privateKey.trim(),
+                location = vertexLocation.trim().ifBlank { "us-central1" },
+                projectId = vertexProjectId.trim(),
+            )
+            ProviderType.OPENAI, ProviderType.OPENAI_RESPONSES -> if (originalSpecific is ProviderSpecificConfig.Custom) {
+                originalSpecific.copy(
+                    chatCompletionsPath = customChatCompletionsPath.trim(),
+                    customHeaders = parseCustomHeaders(customHeadersText),
+                    customBody = parseCustomBody(customBodyText),
+                )
+            } else {
+                (originalSpecific as? ProviderSpecificConfig.OpenAI ?: ProviderSpecificConfig.OpenAI()).copy(
+                    chatCompletionsPath = openAIChatCompletionsPath.trim(),
+                    useResponseApi = openAIUseResponseApi,
+                    includeHistoryReasoning = openAIIncludeHistoryReasoning,
+                    embeddingsPath = openAIEmbeddingsPath.trim(),
+                    imagesPath = openAIImagesPath.trim(),
+                    stripModelPrefix = openAIStripModelPrefix.trim(),
+                    // v2.6.2: OpenAI 型供应商也支持自定义请求头/请求体（中转站强制头场景）。
+                    customHeaders = parseCustomHeaders(openAICustomHeadersText),
+                    customBody = parseCustomBody(openAICustomBodyText),
+                )
+            }
+            ProviderType.ANTHROPIC -> (originalSpecific as? ProviderSpecificConfig.Anthropic ?: ProviderSpecificConfig.Anthropic()).copy(
+                promptCaching = anthropicPromptCaching,
+                promptCacheTtl = anthropicPromptCacheTtl.trim().ifBlank { "5m" },
+                messagesPath = anthropicMessagesPath.trim(),
+                modelsPath = anthropicModelsPath.trim(),
+            )
+        }
+        val savedCategory = if (isNew && !isFromPreset) {
+            io.zer0.ai.core.ProviderCategory.CUSTOM
+        } else {
+            config.category
+        }
+        return config.copy(
+            // 不再把空名字静默兜成类型名（会存出一张叫 OPENAI 的卡片，用户不知道它是哪次操作）。
+            // 名字为空的情况已在保存入口拦住，这里只做 trim。
+            displayName = displayName.trim(),
+            type = type,
+            baseUrl = baseUrl.trim(),
+            apiKey = apiKey.trim(),
+            models = parsedModels,
+            specific = newSpecific.takeUnless { config.specific == null && it == originalSpecific },
+            enabled = enabled,
+            balanceApiPath = balanceApiPath.trim(),
+            balanceResultPath = balanceResultPath.trim(),
+            category = savedCategory,
+            // P1-3: 限流参数(0 表示不限,RateLimitDecorator 在 ProviderRegistry.create 时按需叠加)
+            requestLimitPerMinute = requestLimitPerMinuteText.trim().toIntOrNull() ?: 0,
+            maxConcurrentRequests = maxConcurrentRequestsText.trim().toIntOrNull() ?: 0,
+        )
+    }
+
+
     val isFreeDispatchSlot = config.allowMissingApiKey
+    val canFetchWithoutKey = isLocalEndpoint || isFreeDispatchSlot ||
+        (type == ProviderType.GEMINI && useVertexAi && useServiceAccount)
     val fetchModels: (Boolean) -> Unit = { forceFresh ->
         if (isFreeDispatchSlot) {
             // 免费档刷新 = 重新拉一次服务端派发配置（force 绕过进程内 10 分钟节流），
@@ -368,29 +407,10 @@ internal fun ProviderEditPage(
                     }
                 }
             }
-        } else if (apiKey.isBlank() && !isLocalEndpoint) {
+        } else if (apiKey.isBlank() && !canFetchWithoutKey) {
             fetchError = context.getString(R.string.settings_provider_fill_api_key_first)
         } else {
-            val tempSpecific = if (type == ProviderType.GEMINI) {
-                io.zer0.ai.core.ProviderSpecificConfig.Gemini(
-                    useVertexAI = useVertexAi,
-                    useServiceAccount = useServiceAccount,
-                    serviceAccountEmail = serviceAccountEmail.trim(),
-                    privateKey = privateKey.trim(),
-                    location = vertexLocation.trim().ifBlank { "us-central1" },
-                    projectId = vertexProjectId.trim(),
-                )
-            } else {
-                null
-            }
-            val tempConfig = ProviderConfig(
-                id = config.id,
-                displayName = displayName,
-                type = type,
-                baseUrl = baseUrl.trim(),
-                apiKey = apiKey.trim(),
-                specific = tempSpecific,
-            )
+            val tempConfig = buildCurrentConfig()
             isFetchingModels = true
             fetchError = null
             ioScope.launch {
@@ -433,7 +453,7 @@ internal fun ProviderEditPage(
                 for (url in urlsToTry) {
                     val result = resultOf {
                         withContext(Dispatchers.IO) {
-                            ProviderRegistry.create(tempConfig.copy(baseUrl = url))
+                            ProviderRegistry.createForDiagnostics(tempConfig.copy(baseUrl = url))
                                 .listModels(tempConfig.copy(baseUrl = url))
                         }
                     }
@@ -490,300 +510,34 @@ internal fun ProviderEditPage(
         }
     }
 
-    // v2.x（用户反馈 #3-2）: 测试失败的错误分级 + **完整原因**。
-    // 不再 take(80) 截断 —— 用户反馈"只显示一半看不到真实原因"，
-    // 现保留原始异常类名与完整消息，便于自排。
-    fun classifyTestFailure(ctx: android.content.Context, throwable: Throwable?): Pair<String, Boolean> {
-        val msg = throwable?.message.orEmpty()
-        val rawDetail = (throwable?.javaClass?.simpleName ?: "") +
-            (if (msg.isNotBlank()) ": $msg" else "")
-        val classified = when {
-            msg.contains("HTML page instead of OpenAI-compatible JSON", ignoreCase = true) ->
-                ctx.getString(R.string.settings_provider_test_error_html)
-            msg.contains("401") || msg.contains("403") ->
-                ctx.getString(R.string.settings_provider_test_error_auth)
-            msg.contains("404") ->
-                ctx.getString(R.string.settings_provider_test_error_404)
-            msg.contains("Unable to resolve", ignoreCase = true) ||
-                msg.contains("UnknownHost", ignoreCase = true) ->
-                ctx.getString(R.string.settings_provider_test_error_unknown_host)
-            msg.contains("timeout", ignoreCase = true) ->
-                ctx.getString(R.string.settings_provider_test_error_timeout)
-            else -> ctx.getString(R.string.settings_provider_test_error_failed, rawDetail.ifBlank { "unknown" })
-        }
-        return classified to false
-    }
-
-    // 构造当前表单对应的临时 ProviderConfig
-    fun buildTempConfig(): ProviderConfig {
-        val isCustom = config.resolvedSpecific() is ProviderSpecificConfig.Custom
-        val tempSpecific = when (type) {
-            ProviderType.GEMINI -> ProviderSpecificConfig.Gemini(
-                useVertexAI = useVertexAi,
-                useServiceAccount = useServiceAccount,
-                serviceAccountEmail = serviceAccountEmail.trim(),
-                privateKey = privateKey.trim(),
-                location = vertexLocation.trim().ifBlank { "us-central1" },
-                projectId = vertexProjectId.trim(),
-            )
-            ProviderType.OPENAI, ProviderType.OPENAI_RESPONSES -> if (isCustom) {
-                ProviderSpecificConfig.Custom(
-                    chatCompletionsPath = customChatCompletionsPath.trim(),
-                    customHeaders = parseCustomHeaders(customHeadersText),
-                    customBody = parseCustomBody(customBodyText),
-                )
-            } else {
-                ProviderSpecificConfig.OpenAI(
-                    chatCompletionsPath = openAIChatCompletionsPath.trim(),
-                    useResponseApi = openAIUseResponseApi,
-                    includeHistoryReasoning = openAIIncludeHistoryReasoning,
-                    embeddingsPath = openAIEmbeddingsPath.trim(),
-                    imagesPath = openAIImagesPath.trim(),
-                    stripModelPrefix = openAIStripModelPrefix.trim(),
-                    // v2.6.2: OpenAI 型供应商也支持自定义请求头/请求体（中转站强制头场景）。
-                    customHeaders = parseCustomHeaders(openAICustomHeadersText),
-                    customBody = parseCustomBody(openAICustomBodyText),
-                )
-            }
-            ProviderType.ANTHROPIC -> ProviderSpecificConfig.Anthropic(
-                promptCaching = anthropicPromptCaching,
-                promptCacheTtl = anthropicPromptCacheTtl.trim().ifBlank { "5m" },
-                messagesPath = anthropicMessagesPath.trim(),
-                modelsPath = anthropicModelsPath.trim(),
-            )
-        }
-        return ProviderConfig(
-            id = config.id,
-            displayName = displayName,
-            type = type,
-            baseUrl = baseUrl.trim(),
-            apiKey = apiKey.trim(),
-            specific = tempSpecific,
-            balanceApiPath = balanceApiPath.trim(),
-            balanceResultPath = balanceResultPath.trim(),
-            // P1-3: 限流参数(健康检查/拉取模型时也带上,保持配置一致)
-            requestLimitPerMinute = requestLimitPerMinuteText.trim().toIntOrNull() ?: 0,
-            maxConcurrentRequests = maxConcurrentRequestsText.trim().toIntOrNull() ?: 0,
-        )
-    }
-
-    // v2.4: 独立测试连接业务逻辑
-    //  - 与 fetchModels 区分:只调用 ProviderRegistry.create().listModels() 做一次轻量测试,
-    //    不写入 modelsState,不写 ModelListCache,只显示结果
-    //  - 错误分级:401/403 → API Key 无效,404 → URL 不支持,timeout → 连接超时,
-    //    UnknownHost → 无法连接服务器(短消息,与 fetchModels 的详细错误区分)
-    //  - 成功显示模型数量(连接正常 · N 个模型)
-    //  - 用 ioScope.launch 协程执行,避免阻塞 UI
-    /**
-     * 端点自动探测：把「读文档自查」换成「程序替你试一遍」。
-     *
-     * 只在失败像端点缺失（404/405/501/HTML 页/Invalid content-type）时才跑，
-     * 401/402/429 这类账号问题不浪费一次请求。候选顺序：原地址两种协议 → /v1 变体两种协议，
-     * 命中即返回，最多 4 次探测。
-     */
-    /**
-     * 探测该供应商可用的 embedding 路径。
-     *
-     * 只对 OpenAI 兼容协议有意义；失败不算供应商不可用 —— 很多聊天中转站确实没有 embeddings，
-     * 这时把路径留空，RAG 会按既有逻辑降级到本地关键词检索。
-     */
-    suspend fun probeEmbeddingPath(base: io.zer0.ai.core.ProviderConfig): io.zer0.ai.core.ProviderConfig {
-        if (base.type != ProviderType.OPENAI && base.type != ProviderType.OPENAI_RESPONSES) return base
-        val specific = base.specific as? io.zer0.ai.core.ProviderSpecificConfig.OpenAI ?: return base
-        val probeClient = io.zer0.ai.core.ProxyProvider.applyTo(OkHttpClient.Builder())
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
-            .build()
-        val candidates = listOf("/embeddings", "/v1/embeddings")
-        for (path in candidates) {
-            val attempt = base.copy(specific = specific.copy(embeddingsPath = path))
-            val ok = runCatching {
-                val provider = io.zer0.muse.rag.OpenAIEmbeddingProvider(
-                    config = attempt,
-                    model = "",
-                    client = probeClient,
-                )
-                provider.embed(listOf("ping"))
-                true
-            }.getOrDefault(false)
-            if (ok) return attempt
-        }
-        return base
-    }
-    suspend fun autoProbeEndpoint(failed: io.zer0.ai.core.ProviderConfig): AutoFix? {
-        val probeModelId = failed.models.firstOrNull { it.id.isNotBlank() }?.id
-            ?: modelsState.firstOrNull { it.id.isNotBlank() }?.id
-            ?: return null
-        // 用户只填了一个地址：真正未知的是「这站实现哪套协议」，
-        // 所以按协议族逐个试，命中即停；已确认可用的那套直接写回表单与库。
-        val probes = io.zer0.ai.openai.OpenAiEndpointCandidates.protocolProbes(failed.baseUrl)
-        for (probe in probes) {
-            if (probe.baseUrl == failed.baseUrl &&
-                probe.protocol == io.zer0.ai.openai.OpenAiEndpointCandidates.ProtocolKind.OPENAI_CHAT &&
-                failed.type == io.zer0.ai.core.ProviderType.OPENAI
-            ) {
-                continue
-            }
-            val attempt = failed.copy(
-                type = probe.protocol.toProviderType(),
-                baseUrl = probe.baseUrl,
-                specific = probe.protocol.toSpecific(),
-            )
-            val ok = runCatching {
-                val provider = io.zer0.ai.ProviderRegistry.create(attempt)
-                val probeModel = io.zer0.ai.core.Model(id = probeModelId, providerId = attempt.id)
-                provider.healthCheck(probeModel).success
-            }.getOrDefault(false)
-            if (ok) {
-                val message = context.getString(
-                    R.string.settings_provider_test_autofixed,
-                    probe.baseUrl,
-                    probe.protocol.label,
-                )
-                // 供应商通了不代表 embedding 通：顺手探一次，把可用路径写进配置，
-                // 免得用户之后在 RAG 里反复遇到 404 再回来改。
-                val withEmbedding = probeEmbeddingPath(attempt)
-                return AutoFix(
-                    baseUrl = probe.baseUrl,
-                    protocol = probe.protocol,
-                    message = message,
-                    config = withEmbedding,
-                )
-            }
-        }
-        return null
-    }
-
+    val probe = remember { ProviderConnectionProbe() }
+    val probeConfig = buildCurrentConfig()
+    val probeScope = key(probeConfig) { rememberCoroutineScope() }
+    var isTestingConnection by remember(probeConfig) { mutableStateOf(false) }
+    var connectionResult by remember(probeConfig) { mutableStateOf<ProviderProbeResult?>(null) }
+    var modelTestStatuses by remember(probeConfig) { mutableStateOf<Map<String, ModelTestStatus>>(emptyMap()) }
     val testConnection: () -> Unit = {
-        // 复用 buildTempConfig() 构造临时配置 —— 手搓 ProviderConfig 会丢
-        // useResponseApi / customHeaders 这类协议细节，测试结果就不可信。
-        val tempConfig = buildTempConfig()
-        isTestingConnection = true
-        testConnectionResult = null
-        testConnectionError = null
-        ioScope.launch {
-            val (result, isSuccess) = withContext(Dispatchers.IO) {
-                // 测试连接以「真实模型请求」为主，/models 只用来补充模型数量。
-                //
-                // 旧实现的顺序是反的：先打 /models，失败才降级到 chat 探测。
-                // 但 /models 恰好是最不可靠的一个端点 —— 大量兼容接口和中转站
-                // 要么不实现它、要么返回非标准结构、要么对它单独做鉴权限制，
-                // 于是一个完全能正常聊天的供应商在这里被判失败。用户看到的就是
-                // “几乎所有供应商测试都是失败”，而实际去聊天又是好的。
-                //
-                // 改成：先发一条真实消息（这才是用户真正要用的路径），
-                // 通了就成功；只有在拿不到可测模型名时，才退回 /models 探测。
-                val provider = ProviderRegistry.create(tempConfig)
-                val probeModelId =
-                    config.models.firstOrNull { it.id.isNotBlank() }?.id
-                        ?: modelsState.firstOrNull { it.id.isNotBlank() }?.id
-
-                if (probeModelId == null) {
-                    // 没有已知模型名：只能测 /models（新供应商没拉过列表的情形）。
-                    val listResult = resultOf { provider.listModels(tempConfig) }
-                    if (listResult.isSuccess) {
-                        context.getString(
-                            R.string.settings_provider_test_success_count,
-                            listResult.getOrThrow().size,
-                        ) to true
-                    } else {
-                        classifyTestFailure(context, (listResult as Result.Error).throwable)
-                    }
-                } else {
-                    val probeModel = io.zer0.ai.core.Model(
-                        id = probeModelId,
-                        providerId = tempConfig.id,
-                    )
-                    val health = resultOf { provider.healthCheck(probeModel) }
-                    val healthOk = health.getOrNull()?.success == true
-                    if (healthOk) {
-                        // 聊得通就是真的通。顺手尝试拿模型数量让文案更具体，
-                        // 拿不到也不影响结论，所以用静默的 runCatching。
-                        val modelCount = runCatching { provider.listModels(tempConfig).size }.getOrDefault(0)
-                        if (modelCount > 0) {
-                            context.getString(R.string.settings_provider_test_success_count, modelCount) to true
-                        } else {
-                            context.getString(R.string.settings_provider_test_success_chat_ok, probeModelId) to true
-                        }
-                    } else {
-                        // 聊天失败：优先报聊天链路的原因（它比 /models 的报错更接近真实使用），
-                        // healthCheck 已经把异常翻译成可操作的话了。
-                        val healthMessage = health.getOrNull()?.message
-                        if (!healthMessage.isNullOrBlank()) {
-                            context.getString(R.string.settings_provider_test_error_failed, healthMessage) to false
-                        } else {
-                            classifyTestFailure(context, (health as? Result.Error)?.throwable)
-                        }
-                    }
+        if (!isTestingConnection && buildCurrentConfig() == probeConfig) {
+            isTestingConnection = true
+            connectionResult = null
+            probeScope.launch {
+                try {
+                    connectionResult = withContext(Dispatchers.IO) { probe.check(probeConfig) }
+                } finally {
+                    isTestingConnection = false
                 }
-            }
-            if (isSuccess) {
-                testConnectionResult = result
-                testConnectionError = null
-            } else {
-                // 失败后不把「读文档自查」推给用户：若失败像端点缺失（404/405/HTML 页），
-                // 自动把 Base URL 的 /v1 变体与两种协议组合各试一次，能通就直接改正表单。
-                val autoFix = autoProbeEndpoint(tempConfig)
-                if (autoFix != null) {
-                    // 先写回表单让界面与落库内容一致，再直接保存 —— 用户点一次测试就完成修正，
-                    // 不必再去找「保存」按钮，也不会出现「表单显示已改、库里还是旧的」。
-                    baseUrl = autoFix.baseUrl
-                    type = autoFix.config.type
-                    if (autoFix.config.type == ProviderType.OPENAI || autoFix.config.type == ProviderType.OPENAI_RESPONSES) {
-                        openAIUseResponseApi =
-                            (autoFix.config.specific as? io.zer0.ai.core.ProviderSpecificConfig.OpenAI)?.useResponseApi ?: false
-                    }
-                    onSave(autoFix.config)
-                    testConnectionResult = autoFix.message
-                    testConnectionError = null
-                } else {
-                    testConnectionError = result
-                    testConnectionResult = null
-                }
-            }
-            isTestingConnection = false
-            // v2.4: 缓存测试结果(5 分钟 TTL,下次进入页面直接显示)
-            ioScope.launch {
-                settingsRepo.saveConnectionTestCache(tempConfig.id, result, isSuccess)
             }
         }
     }
 
-    // v1.0.8 (7.6): 单个模型健康检查 — 用真实 LLM 调用验证 model + apiKey + baseUrl 是否可用
-    //  - 复用 buildTempConfig() 构造当前表单对应的临时配置(用户未保存的 apiKey/baseUrl 也能测)
-    //  - 调用 Provider.healthCheck(model) 发送 "Reply exactly OK." 测试消息,15s 超时
-    //  - 状态写入 modelTestStatuses(按 model.id 索引),ProviderModelRow 据此显示状态 chip
-    //  - 与 testConnection 区别:testConnection 只测 /models 端点(轻量),testModel 验证完整 chat 链路
-    fun testModel(model: io.zer0.ai.core.Model) {
-        if (apiKey.isBlank()) {
-            modelTestStatuses = modelTestStatuses + (
-                model.id to ModelTestStatus.Failed(
-                    context.getString(R.string.provider_test_no_api_key),
-                )
-                )
-            return
-        }
-        // 置为 InProgress,禁用测试按钮
+    fun testModel(model: Model) {
+        if (modelTestStatuses[model.id] == ModelTestStatus.InProgress || buildCurrentConfig() != probeConfig) return
         modelTestStatuses = modelTestStatuses + (model.id to ModelTestStatus.InProgress)
-        val tempConfig = buildTempConfig()
-        ioScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                val r = resultOf {
-                    io.zer0.ai.ProviderRegistry.create(tempConfig).healthCheck(model)
-                }
-                if (r.isSuccess) {
-                    r.getOrThrow()
-                } else {
-                    io.zer0.ai.core.HealthCheckResult(
-                        success = false,
-                        message = (r as Result.Error).throwable?.message?.take(120),
-                    )
-                }
-            }
-            val status: ModelTestStatus = if (result.success) {
-                ModelTestStatus.Success(result.message)
-            } else {
-                ModelTestStatus.Failed(result.message)
+        probeScope.launch {
+            val result = withContext(Dispatchers.IO) { probe.checkModel(probeConfig, model) }
+            val status = when (result) {
+                is ProviderProbeResult.Replied -> ModelTestStatus.Success()
+                is ProviderProbeResult.Failed -> ModelTestStatus.Failed(context.getString(result.reason.messageRes()))
             }
             modelTestStatuses = modelTestStatuses + (model.id to status)
         }
@@ -853,78 +607,8 @@ internal fun ProviderEditPage(
         }
     }
 
-    /**
-     * v1.97: 从当前编辑状态构建 ProviderConfig(供保存与二维码分享复用)。
-     */
-    fun buildCurrentConfig(): ProviderConfig {
-        val parsedModels = if (modelsState.isEmpty() && fetchedModels.isNotEmpty()) {
-            fetchedModels.toList()
-        } else {
-            modelsState.toList()
-        }
-        val isCustom = config.resolvedSpecific() is ProviderSpecificConfig.Custom
-        val newSpecific = when (type) {
-            ProviderType.GEMINI -> ProviderSpecificConfig.Gemini(
-                useVertexAI = useVertexAi,
-                useServiceAccount = useServiceAccount,
-                serviceAccountEmail = serviceAccountEmail.trim(),
-                privateKey = privateKey.trim(),
-                location = vertexLocation.trim().ifBlank { "us-central1" },
-                projectId = vertexProjectId.trim(),
-            )
-            ProviderType.OPENAI, ProviderType.OPENAI_RESPONSES -> if (isCustom) {
-                ProviderSpecificConfig.Custom(
-                    chatCompletionsPath = customChatCompletionsPath.trim(),
-                    customHeaders = parseCustomHeaders(customHeadersText),
-                    customBody = parseCustomBody(customBodyText),
-                )
-            } else {
-                ProviderSpecificConfig.OpenAI(
-                    chatCompletionsPath = openAIChatCompletionsPath.trim(),
-                    useResponseApi = openAIUseResponseApi,
-                    includeHistoryReasoning = openAIIncludeHistoryReasoning,
-                    embeddingsPath = openAIEmbeddingsPath.trim(),
-                    imagesPath = openAIImagesPath.trim(),
-                    stripModelPrefix = openAIStripModelPrefix.trim(),
-                    // v2.6.2: OpenAI 型供应商也支持自定义请求头/请求体（中转站强制头场景）。
-                    customHeaders = parseCustomHeaders(openAICustomHeadersText),
-                    customBody = parseCustomBody(openAICustomBodyText),
-                )
-            }
-            ProviderType.ANTHROPIC -> ProviderSpecificConfig.Anthropic(
-                promptCaching = anthropicPromptCaching,
-                promptCacheTtl = anthropicPromptCacheTtl.trim().ifBlank { "5m" },
-                messagesPath = anthropicMessagesPath.trim(),
-                modelsPath = anthropicModelsPath.trim(),
-            )
-        }
-        val savedCategory = if (isNew && !isFromPreset) {
-            io.zer0.ai.core.ProviderCategory.CUSTOM
-        } else {
-            config.category
-        }
-        return config.copy(
-            // 不再把空名字静默兜成类型名（会存出一张叫 OPENAI 的卡片，用户不知道它是哪次操作）。
-            // 名字为空的情况已在保存入口拦住，这里只做 trim。
-            displayName = displayName.trim(),
-            type = type,
-            baseUrl = baseUrl.trim(),
-            apiKey = apiKey.trim(),
-            models = parsedModels,
-            specific = newSpecific,
-            enabled = enabled,
-            balanceApiPath = balanceApiPath.trim(),
-            balanceResultPath = balanceResultPath.trim(),
-            category = savedCategory,
-            // P1-3: 限流参数(0 表示不限,RateLimitDecorator 在 ProviderRegistry.create 时按需叠加)
-            requestLimitPerMinute = requestLimitPerMinuteText.trim().toIntOrNull() ?: 0,
-            maxConcurrentRequests = maxConcurrentRequestsText.trim().toIntOrNull() ?: 0,
-        )
-    }
-
     // 保存业务逻辑
-    val save: () -> Unit = {
-        val built = buildCurrentConfig()
+    fun saveConfig(built: ProviderConfig) {
         // 空白表单直接保存会在列表里长出一张没有名字、没有地址的 OPENAI 卡片，
         // 用户既看不懂也删不掉它跟哪次操作有关。新增时必须至少给出名称与地址；
         // 编辑已有供应商时 displayName 早已有值，不会误挡。
@@ -938,6 +622,8 @@ internal fun ProviderEditPage(
             onSave(built)
         }
     }
+
+    val save: () -> Unit = { saveConfig(buildCurrentConfig()) }
 
     // ── P1-6: OAuth 登录 ──────────────────────────────────────────────
     // P2-11: OAuthManager 已在 MuseApp.onCreate 中注入 SecureCredentialStore,
@@ -1169,7 +855,12 @@ internal fun ProviderEditPage(
                         displayName = displayName,
                         onDisplayNameChange = { displayName = it },
                         type = type,
-                        onTypeChange = { type = it },
+                        onTypeChange = { selected ->
+                            if (selected == ProviderType.OPENAI_RESPONSES || type == ProviderType.OPENAI_RESPONSES) {
+                                openAIUseResponseApi = selected == ProviderType.OPENAI_RESPONSES
+                            }
+                            type = selected
+                        },
                         isCustomSpecific = config.resolvedSpecific() is ProviderSpecificConfig.Custom,
                         baseUrl = baseUrl,
                         onBaseUrlChange = { baseUrl = it },
@@ -1233,17 +924,19 @@ internal fun ProviderEditPage(
                         onFetchErrorDismiss = { fetchError = null },
                         onFetchRetry = { fetchModels(true) },
                         isTestingConnection = isTestingConnection,
-                        testConnectionResult = testConnectionResult,
-                        testConnectionError = testConnectionError,
-                        canTestConnection = !isTestingConnection && baseUrl.isNotBlank(),
-                        onTestConnection = testConnection,
-                        onTestResultDismiss = {
-                            testConnectionResult = null
-                            testConnectionError = null
+                        connectionResult = connectionResult,
+                        onSaveSuggestedConnection = { suggestion ->
+                            if (connectionResult == suggestion && buildCurrentConfig() == probeConfig) {
+                                connectionResult = null
+                                saveConfig(suggestion.config)
+                            }
                         },
+                        canTestConnection = !isTestingConnection && (!isNew || baseUrl.isNotBlank()),
+                        onTestConnection = testConnection,
+                        onTestResultDismiss = { connectionResult = null },
                         isQueryingBalance = isQueryingBalance,
                         balanceResult = balanceResult,
-                        onQueryBalance = { queryBalance(buildTempConfig()) },
+                        onQueryBalance = { queryBalance(buildCurrentConfig()) },
                         oauthConfig = config.oauthConfig,
                         onOAuthLogin = onOAuthLogin,
                         isOAuthLoading = isOAuthLoading,
@@ -1273,7 +966,7 @@ internal fun ProviderEditPage(
                         config = config,
                         modelsState = modelsState,
                         isFetching = isFetchingModels,
-                        canFetch = !isFetchingModels && (apiKey.isNotBlank() || isLocalEndpoint),
+                        canFetch = !isFetchingModels && (apiKey.isNotBlank() || canFetchWithoutKey),
                         onFetch = fetchModels,
                         onAddModel = { showAddModelDialog = true },
                         onTestModel = { testModel(it) },
@@ -1487,33 +1180,4 @@ internal fun ProviderEditPage(
             destructive = true,
         )
     }
-}
-
-/** 端点自动探测命中的可用配置。 */
-private data class AutoFix(
-    val baseUrl: String,
-    val protocol: io.zer0.ai.openai.OpenAiEndpointCandidates.ProtocolKind,
-    val message: String,
-    /** 探测成功的那份完整配置，用于直接落库。 */
-    val config: io.zer0.ai.core.ProviderConfig,
-)
-
-/** 协议 → ProviderType。Gemini/Anthropic 各走自己的 Provider。 */
-private fun io.zer0.ai.openai.OpenAiEndpointCandidates.ProtocolKind.toProviderType(): io.zer0.ai.core.ProviderType = when (this) {
-    io.zer0.ai.openai.OpenAiEndpointCandidates.ProtocolKind.OPENAI_CHAT -> io.zer0.ai.core.ProviderType.OPENAI
-    io.zer0.ai.openai.OpenAiEndpointCandidates.ProtocolKind.OPENAI_RESPONSES -> io.zer0.ai.core.ProviderType.OPENAI_RESPONSES
-    io.zer0.ai.openai.OpenAiEndpointCandidates.ProtocolKind.ANTHROPIC -> io.zer0.ai.core.ProviderType.ANTHROPIC
-    io.zer0.ai.openai.OpenAiEndpointCandidates.ProtocolKind.GEMINI -> io.zer0.ai.core.ProviderType.GEMINI
-}
-
-/** 协议 → specific 配置。只给出该协议必需的默认值，其余交给用户后续调整。 */
-private fun io.zer0.ai.openai.OpenAiEndpointCandidates.ProtocolKind.toSpecific(): io.zer0.ai.core.ProviderSpecificConfig = when (this) {
-    io.zer0.ai.openai.OpenAiEndpointCandidates.ProtocolKind.OPENAI_CHAT ->
-        io.zer0.ai.core.ProviderSpecificConfig.OpenAI(useResponseApi = false)
-    io.zer0.ai.openai.OpenAiEndpointCandidates.ProtocolKind.OPENAI_RESPONSES ->
-        io.zer0.ai.core.ProviderSpecificConfig.OpenAI(useResponseApi = true)
-    io.zer0.ai.openai.OpenAiEndpointCandidates.ProtocolKind.ANTHROPIC ->
-        io.zer0.ai.core.ProviderSpecificConfig.Anthropic()
-    io.zer0.ai.openai.OpenAiEndpointCandidates.ProtocolKind.GEMINI ->
-        io.zer0.ai.core.ProviderSpecificConfig.Gemini()
 }

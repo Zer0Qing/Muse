@@ -12,18 +12,15 @@ interface PluginMarketToolGateway {
     /** 检索插件目录；返回给模型阅读的文本清单。 */
     suspend fun search(query: String): String
 
-    /**
-     * 下载并安装指定插件。
-     *
-     * @param entryId 目录条目 id
-     * @param trustPublisher 用户是否已明确确认信任该插件发行者（首次安装未受信任
-     *   发行者的插件时为 false，工具会返回待确认信息而不落盘）
-     */
-    suspend fun install(entryId: String, trustPublisher: Boolean): String
+    suspend fun prepareInstall(entryId: String): Result<PluginInstallPlan>
+
+    suspend fun installApproved(plan: PluginInstallPlan): Result<String>
+
+    fun discardInstall(plan: PluginInstallPlan)
 
     /** 卸载已安装插件（注册表、目录、归属技能与保留版本一并清理）。返回给模型阅读的结果。 */
-    suspend fun uninstall(pluginId: String): String
+    suspend fun uninstall(pluginId: String): Result<String>
 
     /** 启用/停用已安装插件（停用保留安装，可随时恢复）。返回给模型阅读的结果。 */
-    suspend fun setEnabled(pluginId: String, enabled: Boolean): String
+    suspend fun setEnabled(pluginId: String, enabled: Boolean): Result<String>
 }

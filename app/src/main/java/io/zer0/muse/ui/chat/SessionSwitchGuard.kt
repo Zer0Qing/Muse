@@ -25,6 +25,8 @@ internal class SessionSwitchGuard {
     /** 发起一次切换,返回本次切换的序号。 */
     fun begin(): Int = seq.incrementAndGet()
 
+    internal fun currentToken(): Int = seq.get()
+
     /** 该序号是否已被更新的切换取代。 */
     fun isStale(token: Int): Boolean = token != seq.get()
 

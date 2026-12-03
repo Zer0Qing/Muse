@@ -7,6 +7,13 @@ import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+// Dedicated remote workflow sessions use their run ID as the session ID, including restored legacy rows.
+private const val LOCAL_AGENT_HISTORY = "sessions.assistantId = :assistantId AND sessions.isAgentSession = 1 " +
+    "AND sessions.deletedAt IS NULL AND sessions.external_a2a_session = 0 " +
+    "AND NOT EXISTS (SELECT 1 FROM bot_routine_workflow_runs AS workflow " +
+    "WHERE workflow.runId = sessions.id AND workflow.originSessionId = sessions.id) " +
+    "AND EXISTS (SELECT 1 FROM messages WHERE messages.sessionId = sessions.id AND messages.deletedAt IS NULL)"
+
 /**
  * 会话数据访问对象。
  */
@@ -18,7 +25,10 @@ interface SessionDao {
     fun observeAll(): Flow<List<SessionEntity>>
 
     /** v0.45: 观察未归档会话(置顶优先,再按 updatedAt 降序)。主列表用。 */
-    @Query("SELECT * FROM sessions WHERE archived = 0 AND deletedAt IS NULL ORDER BY pinned DESC, sortOrder ASC, updatedAt DESC")
+    @Query(
+        "SELECT * FROM sessions WHERE archived = 0 AND deletedAt IS NULL AND external_a2a_session = 0 " +
+            "ORDER BY pinned DESC, sortOrder ASC, updatedAt DESC",
+    )
     fun observeActive(): Flow<List<SessionEntity>>
 
     /**
@@ -44,17 +54,29 @@ interface SessionDao {
     suspend fun findReusableEmptySession(assistantId: String): SessionEntity?
 
     /** v1.28: 观察 Agent Tab 会话(Agent 日常聊天)。 */
-    @Query("SELECT * FROM sessions WHERE isAgentSession = 1 AND deletedAt IS NULL ORDER BY updatedAt DESC")
+    @Query("SELECT * FROM sessions WHERE isAgentSession = 1 AND deletedAt IS NULL AND external_a2a_session = 0 ORDER BY updatedAt DESC")
     fun observeAgentSessions(): Flow<List<SessionEntity>>
 
+    @Query(
+        "SELECT id, title, updatedAt, lastMessagePreview FROM sessions WHERE " + LOCAL_AGENT_HISTORY +
+            " ORDER BY updatedAt DESC, id DESC",
+    )
+    fun observeAgentChatHistory(assistantId: String): Flow<List<AgentChatHistoryEntry>>
+
+    @Query("SELECT EXISTS (SELECT 1 FROM sessions WHERE id = :sessionId AND " + LOCAL_AGENT_HISTORY + ")")
+    suspend fun canReadAgentChatHistory(assistantId: String, sessionId: String): Boolean
+
     /** v1.28: 获取最近的 Agent 会话(一次性,用于自动恢复 Agent 对话)。 */
-    @Query("SELECT * FROM sessions WHERE isAgentSession = 1 AND deletedAt IS NULL ORDER BY updatedAt DESC LIMIT 1")
+    @Query(
+        "SELECT * FROM sessions WHERE isAgentSession = 1 AND deletedAt IS NULL AND external_a2a_session = 0 " +
+            "ORDER BY updatedAt DESC LIMIT 1",
+    )
     suspend fun getLatestAgentSession(): SessionEntity?
 
     /** v1.0.54: 按助手查最近 Agent 会话(切换助手时恢复该助手的对话房间)。 */
     @Query(
         "SELECT * FROM sessions WHERE assistantId = :assistantId AND deletedAt IS NULL " +
-            "AND isAgentSession = 1 ORDER BY updatedAt DESC LIMIT :limit",
+            "AND isAgentSession = 1 AND external_a2a_session = 0 ORDER BY updatedAt DESC LIMIT :limit",
     )
     suspend fun getRecentAgentByAssistant(assistantId: String, limit: Int): List<SessionEntity>
 
@@ -303,7 +325,7 @@ interface SessionDao {
      */
     @Query(
         "SELECT * FROM sessions s WHERE s.assistantId = :assistantId " +
-            "AND s.deletedAt IS NULL AND s.archived = 0 " +
+            "AND s.deletedAt IS NULL AND s.archived = 0 AND s.external_a2a_session = 0 " +
             "AND EXISTS (SELECT 1 FROM messages m WHERE m.sessionId = s.id " +
             "AND m.role = 'USER' AND m.deletedAt IS NULL) " +
             "ORDER BY s.updatedAt DESC LIMIT 1",

@@ -222,7 +222,8 @@ class SubagentThreadStore(
 
     // ============ 子会话历史读写(委托 SessionStore)============
 
-    suspend fun appendMessages(threadId: String, messages: List<UIMessage>) = sessionStore.append(threadId, messages)
+    suspend fun appendMessages(threadId: String, messages: List<UIMessage>, sync: Boolean = false) =
+        sessionStore.append(threadId, messages, sync)
 
     suspend fun loadMessages(threadId: String, maxContextTokens: Int = 6000): List<UIMessage> =
         sessionStore.load(threadId, maxContextTokens)

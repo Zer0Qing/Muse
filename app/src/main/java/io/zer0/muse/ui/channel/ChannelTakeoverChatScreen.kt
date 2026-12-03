@@ -54,7 +54,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
+import io.zer0.muse.channel.ChannelAttachmentSelection
 import io.zer0.muse.channel.ChannelConfig
 import io.zer0.muse.channel.ChannelContactMetaStore
 import io.zer0.muse.channel.ChannelConversationStore
@@ -62,11 +64,17 @@ import io.zer0.muse.channel.ChannelInbox
 import io.zer0.muse.channel.ChannelManager
 import io.zer0.muse.channel.ChannelPlatform
 import io.zer0.muse.channel.ChannelPolicy
+import io.zer0.muse.channel.attachmentReferences
 import io.zer0.muse.channel.capabilities
+import io.zer0.muse.channel.channelAttachmentDisplayName
+import io.zer0.muse.channel.replyScope
+import io.zer0.muse.channel.requiresDeliveryReview
+import io.zer0.muse.channel.supportsWorkflowCommands
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.MuseActionSheetRow
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseDropdown
@@ -141,39 +149,51 @@ fun ChannelTakeoverChatScreen(channelId: String, from: String, onBack: () -> Uni
     val assistants by assistantRepository.observeAll.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val config = channels.firstOrNull { it.id == channelId }
+    val replyScope = config?.replyScope.orEmpty()
+    val replyRouteId = config?.replyRouteId
     val platform = config?.platform ?: ChannelPlatform.FEISHU
-    val key = ChannelContactMetaStore.key(channelId, from)
+    val key = ChannelContactMetaStore.key(replyScope, from)
     val conversation = conversations[key]
     val turns = conversation?.turns.orEmpty()
+    val attachments = remember(conversation) { conversation?.attachmentReferences().orEmpty() }
     val meta = metas[key]
     val groupLabel = stringResource(R.string.channel_contact_group_label)
-    val contactName = remember(metas, channelId, from, groupLabel) {
-        ChannelContactMetaStore.resolvedName(channelId, from, groupLabel)
+    val contactName = remember(metas, replyScope, from, groupLabel) {
+        ChannelContactMetaStore.resolvedName(replyScope, from, groupLabel)
     }
     val isGroup = meta?.isGroup == true || from.startsWith("group:")
     val aiPaused = meta?.aiPaused == true
-    val blockedItems = remember(inbox, channelId, from) {
+    val blockedItems = remember(inbox, channelId, replyRouteId, from) {
         inbox.filter {
             it.sourceChannelId == channelId &&
+                it.replyRouteId == replyRouteId &&
                 it.from == from &&
                 it.dispatchState == ChannelInbox.DispatchState.BLOCKED
         }
     }
-    val hasRecentInbound = remember(inbox, channelId, from) {
-        inbox.any { it.sourceChannelId == channelId && it.from == from }
+    val hasRecentInbound = remember(inbox, channelId, replyRouteId, from) {
+        inbox.any { it.sourceChannelId == channelId && it.replyRouteId == replyRouteId && it.from == from }
     }
 
-    var draftText by remember { mutableStateOf("") }
-    var pendingImagePath by remember { mutableStateOf("") }
-    var sending by remember { mutableStateOf(false) }
-    var showContactSheet by remember { mutableStateOf(false) }
-    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var draftText by remember(replyScope, from) { mutableStateOf("") }
+    var pendingImagePath by remember(replyScope, from) { mutableStateOf("") }
+    var sending by remember(replyScope, from) { mutableStateOf(false) }
+    var showContactSheet by remember(replyScope, from) { mutableStateOf(false) }
+    var showAttachments by remember(replyScope, from) { mutableStateOf(false) }
+    var previewBitmap by remember(replyScope, from) { mutableStateOf<Bitmap?>(null) }
+    var selectedAttachment by remember(replyScope, from) { mutableStateOf<ChannelAttachmentSelection?>(null) }
+    val openAttachment: (String) -> Unit = { path ->
+        selectedAttachment = ChannelAttachmentSelection(channelId, replyScope, from, path, ProcessWriteGate.generation)
+    }
+    var imagePickerRoute by remember { mutableStateOf<String?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        val expectedRoute = imagePickerRoute?.takeIf { it == replyScope }
+        imagePickerRoute = null
+        if (uri == null || expectedRoute == null) return@rememberLauncherForActivityResult
         scope.launch {
             val copied = copyPickedImageToCache(context, uri)
-            if (!copied.isNullOrBlank()) {
+            if (!copied.isNullOrBlank() && manager.channels.value.any { it.id == channelId && it.replyScope == expectedRoute }) {
                 pendingImagePath = copied
             }
         }
@@ -195,7 +215,7 @@ fun ChannelTakeoverChatScreen(channelId: String, from: String, onBack: () -> Uni
                 isGroup = isGroup,
                 aiPaused = aiPaused,
                 onBack = onBack,
-                onToggleAiPaused = { ChannelContactMetaStore.setAiPaused(channelId, from, !aiPaused) },
+                onToggleAiPaused = { ChannelContactMetaStore.setAiPaused(replyScope, from, !aiPaused) },
                 onOpenSettings = { showContactSheet = true },
             )
         },
@@ -207,6 +227,11 @@ fun ChannelTakeoverChatScreen(channelId: String, from: String, onBack: () -> Uni
                 .padding(innerPadding)
                 .imePadding(),
         ) {
+            if (config != null && config.enabled && config.autoReply && config.platform.supportsWorkflowCommands() &&
+                ChannelPolicy.allows(config, from)
+            ) {
+                ChannelWorkflowRequests(config, from, contactName)
+            }
             TakeoverMessageList(
                 context = context,
                 state = TakeoverMessageListState(
@@ -215,6 +240,7 @@ fun ChannelTakeoverChatScreen(channelId: String, from: String, onBack: () -> Uni
                     blockedItems = blockedItems,
                 ),
                 onPreviewImage = { bmp -> previewBitmap = bmp },
+                onOpenAttachment = openAttachment,
             )
 
             TakeoverInputIsland(
@@ -224,9 +250,15 @@ fun ChannelTakeoverChatScreen(channelId: String, from: String, onBack: () -> Uni
                 onDraftChange = { draftText = it },
                 pendingImagePath = pendingImagePath,
                 onClearPendingImage = { pendingImagePath = "" },
-                onPickImage = { imagePicker.launch("image/*") },
+                onPickImage = {
+                    if (replyScope.isNotBlank()) {
+                        imagePickerRoute = replyScope
+                        imagePicker.launch("image/*")
+                    }
+                },
                 sending = sending,
                 onSend = {
+                    val expectedRoute = replyRouteId ?: return@TakeoverInputIsland
                     if (sending) return@TakeoverInputIsland
                     val textToSend = draftText
                     val imageToSend = pendingImagePath
@@ -238,6 +270,7 @@ fun ChannelTakeoverChatScreen(channelId: String, from: String, onBack: () -> Uni
                             targetId = from,
                             text = textToSend,
                             localImagePath = imageToSend,
+                            expectedReplyRouteId = expectedRoute,
                         )
                         sending = false
                         if (result.ok) {
@@ -269,6 +302,23 @@ fun ChannelTakeoverChatScreen(channelId: String, from: String, onBack: () -> Uni
                 assistants = assistants.map { it.id to it.name },
             ),
             onDismiss = { showContactSheet = false },
+            onOpenAttachments = if (attachments.isEmpty()) null else {
+                {
+                    showContactSheet = false
+                    showAttachments = true
+                }
+            },
+        )
+    }
+
+    if (showAttachments) {
+        ChannelConversationAttachments(
+            attachments = attachments,
+            onDismiss = { showAttachments = false },
+            onOpen = {
+                showAttachments = false
+                openAttachment(it)
+            },
         )
     }
 
@@ -292,6 +342,13 @@ fun ChannelTakeoverChatScreen(channelId: String, from: String, onBack: () -> Uni
             onDismiss = { previewBitmap = null },
         )
     }
+    ChannelAttachmentActions(
+        selection = selectedAttachment,
+        manager = manager,
+        channelId = channelId,
+        from = from,
+        onDismiss = { selectedAttachment = null },
+    )
 }
 
 @Composable
@@ -299,6 +356,7 @@ private fun TakeoverMessageList(
     context: Context,
     state: TakeoverMessageListState,
     onPreviewImage: (Bitmap) -> Unit,
+    onOpenAttachment: (String) -> Unit,
 ) {
     LazyColumn(
         state = state.listState,
@@ -347,6 +405,7 @@ private fun TakeoverMessageList(
             TakeoverChatBubble(
                 turn = turn,
                 onPreviewImage = onPreviewImage,
+                onOpenAttachment = onOpenAttachment,
                 onCopy = { text ->
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     cm?.setPrimaryClip(ClipData.newPlainText(text, text))
@@ -358,6 +417,7 @@ private fun TakeoverMessageList(
             item(key = "blocked_${blocked.dispatchId}") {
                 BlockedDispatchNotice(
                     errorCode = blocked.dispatchErrorCode,
+                    requiresDeliveryReview = blocked.requiresDeliveryReview,
                     onRetry = {
                         if (ChannelInbox.retryBlocked(blocked.dispatchId)) {
                             MuseToast.show(context.getString(R.string.channel_retry_enqueued))
@@ -381,6 +441,7 @@ private fun TakeoverContactSheet(
     manager: ChannelManager,
     state: TakeoverContactSheetState,
     onDismiss: () -> Unit,
+    onOpenAttachments: (() -> Unit)?,
 ) {
     ContactSettingsSheet(
         channelId = state.channelId,
@@ -391,12 +452,15 @@ private fun TakeoverContactSheet(
         summary = state.summary,
         assistants = state.assistants,
         onDismiss = onDismiss,
+        onOpenAttachments = onOpenAttachments,
         onSaveAlias = { alias ->
-            ChannelContactMetaStore.setAlias(state.channelId, state.from, alias)
+            val replyScope = state.config?.replyScope ?: return@ContactSettingsSheet
+            ChannelContactMetaStore.setAlias(replyScope, state.from, alias)
             MuseToast.show(context.getString(R.string.channel_chat_alias_saved))
         },
         onSetAssistantOverride = { assistantId ->
-            ChannelContactMetaStore.setAssistantOverride(state.channelId, state.from, assistantId)
+            val replyScope = state.config?.replyScope ?: return@ContactSettingsSheet
+            ChannelContactMetaStore.setAssistantOverride(replyScope, state.from, assistantId)
         },
         onAllowContact = {
             val config = state.config ?: return@ContactSettingsSheet
@@ -412,8 +476,8 @@ private fun TakeoverContactSheet(
                 } else {
                     nextTargets
                 }
-                manager.upsert(config.copy(policyMode = nextMode, policyTargets = cleanedTargets))
-                MuseToast.show(context.getString(R.string.channel_chat_policy_updated))
+                val saved = manager.upsertIfRouteCurrent(config.copy(policyMode = nextMode, policyTargets = cleanedTargets))
+                MuseToast.show(context.getString(if (saved) R.string.channel_chat_policy_updated else R.string.channel_reply_route_changed))
             }
         },
         onMuteContact = {
@@ -427,12 +491,13 @@ private fun TakeoverContactSheet(
                         policyTargets = (config.policyTargets + state.from).distinct(),
                     )
                 }
-                manager.upsert(updated)
-                MuseToast.show(context.getString(R.string.channel_chat_policy_updated))
+                val saved = manager.upsertIfRouteCurrent(updated)
+                MuseToast.show(context.getString(if (saved) R.string.channel_chat_policy_updated else R.string.channel_reply_route_changed))
             }
         },
         onResetContext = {
-            ChannelConversationStore.clear(state.channelId, state.from)
+            val replyScope = state.config?.replyScope ?: return@ContactSettingsSheet
+            ChannelConversationStore.clear(replyScope, state.from)
             onDismiss()
         },
     )
@@ -536,7 +601,12 @@ private fun TakeoverChatTopBar(
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun TakeoverChatBubble(turn: ChannelConversationStore.Turn, onPreviewImage: (Bitmap) -> Unit, onCopy: (String) -> Unit) {
+private fun TakeoverChatBubble(
+    turn: ChannelConversationStore.Turn,
+    onPreviewImage: (Bitmap) -> Unit,
+    onOpenAttachment: (String) -> Unit,
+    onCopy: (String) -> Unit,
+) {
     val isUser = turn.role == "user"
     val body = remember(turn) {
         when {
@@ -611,11 +681,24 @@ private fun TakeoverChatBubble(turn: ChannelConversationStore.Turn, onPreviewIma
                         )
                     }
                     if (decodedBitmap == null && turn.mediaPath.isNotBlank()) {
-                        ChannelTagPill(
-                            text = File(turn.mediaPath).name,
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        )
+                        if (isUser) {
+                            val name = channelAttachmentDisplayName(turn.mediaPath)
+                                .ifBlank { stringResource(R.string.channel_attachment_title) }
+                            MuseCapsuleButton(
+                                text = name,
+                                onClick = { onOpenAttachment(turn.mediaPath) },
+                                variant = IosCapsuleButtonVariant.Text,
+                                size = MuseButtonSize.Compact,
+                                fillWidth = false,
+                                leadingIcon = MuseIcons.paperclip,
+                            )
+                        } else {
+                            ChannelTagPill(
+                                text = File(turn.mediaPath).name,
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                     }
                     val textColor = if (isUser) {
                         MaterialTheme.colorScheme.onSurface
@@ -651,7 +734,12 @@ private fun TakeoverChatBubble(turn: ChannelConversationStore.Turn, onPreviewIma
 }
 
 @Composable
-private fun BlockedDispatchNotice(errorCode: String, onRetry: () -> Unit, onDismiss: () -> Unit) {
+private fun BlockedDispatchNotice(
+    errorCode: String,
+    requiresDeliveryReview: Boolean,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     val colors = MaterialTheme.statusColors
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -670,20 +758,26 @@ private fun BlockedDispatchNotice(errorCode: String, onRetry: () -> Unit, onDism
                 modifier = Modifier.size(MuseIconSizes.iconSmall),
             )
             Text(
-                text = errorCode.ifBlank { stringResource(R.string.channel_badge_blocked) },
+                text = if (requiresDeliveryReview) {
+                    stringResource(R.string.channel_reply_delivery_unknown)
+                } else {
+                    errorCode.ifBlank { stringResource(R.string.channel_badge_blocked) }
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.error,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            MuseCapsuleButton(
-                text = stringResource(R.string.channel_card_retry_now),
-                onClick = onRetry,
-                variant = IosCapsuleButtonVariant.Text,
-                fillWidth = false,
-                size = MuseButtonSize.Compact,
-            )
+            if (!requiresDeliveryReview) {
+                MuseCapsuleButton(
+                    text = stringResource(R.string.channel_card_retry_now),
+                    onClick = onRetry,
+                    variant = IosCapsuleButtonVariant.Text,
+                    fillWidth = false,
+                    size = MuseButtonSize.Compact,
+                )
+            }
             MuseCapsuleButton(
                 text = stringResource(R.string.channel_card_ignore),
                 onClick = onDismiss,
@@ -842,6 +936,7 @@ private fun ContactSettingsSheet(
     onAllowContact: () -> Unit,
     onMuteContact: () -> Unit,
     onResetContext: () -> Unit,
+    onOpenAttachments: (() -> Unit)?,
 ) {
     var aliasInput by remember(initialAlias) { mutableStateOf(initialAlias) }
     var assistantOverride by remember(initialAssistantOverride) { mutableStateOf(initialAssistantOverride) }
@@ -877,6 +972,14 @@ private fun ContactSettingsSheet(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
         ) {
+            if (onOpenAttachments != null) {
+                MuseActionSheetRow(
+                    text = stringResource(R.string.channel_attachment_browse),
+                    icon = MuseIcons.paperclip,
+                    onClick = onOpenAttachments,
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

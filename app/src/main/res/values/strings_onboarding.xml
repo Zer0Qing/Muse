@@ -64,4 +64,7 @@
     <string name="onboarding_button_open_home">进入首页</string>
     <string name="onboarding_button_finish">开始聊天</string>
     <string name="onboarding_step_progress">第 %1$d 步 / 共 %2$d 步</string>
+    <string name="onboarding_progress_load_failed">读取设置进度失败，请重试。</string>
+    <string name="onboarding_progress_save_failed">这一步没能保存，请重试。</string>
+    <string name="onboarding_provider_keep_model">使用已验证模型</string>
 </resources>

@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -19,11 +20,13 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.zer0.common.Logger
@@ -33,6 +36,9 @@ import io.zer0.muse.data.quicknote.QuickNoteEntity
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.notification.MuseNotificationTarget
+import io.zer0.muse.ui.assist.AssistInbox
+import io.zer0.muse.ui.assist.OverlayScreenCapture
+import io.zer0.muse.ui.assist.openAssistPreview
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +81,9 @@ class QuickCaptureOverlayService : Service() {
     private var expandedClose: ImageButton? = null
     private var expandedInput: EditText? = null
     private var expandedSave: TextView? = null
+    private var expandedScreenAction: Button? = null
+    private var screenCaptureJob: Job? = null
+    private var noteBeforeScreenQuestion = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -148,7 +157,7 @@ class QuickCaptureOverlayService : Service() {
         }
         collapsedButton = view
         val bounds = screenBounds()
-        positionX = bounds.right - handleWidth - dp(2)
+        positionX = (bounds.width() - handleWidth - dp(2)).coerceAtLeast(0)
         positionY = collapsedPositionY(bounds, handleHeight)
         val params = baseParams(handleWidth, handleHeight).apply {
             x = positionX
@@ -164,7 +173,8 @@ class QuickCaptureOverlayService : Service() {
         expanded = true
         removeOverlay()
         val colors = currentThemeColors()
-        val panelWidth = dp(264)
+        val bounds = screenBounds()
+        val panelWidth = expandedWidth(bounds)
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -210,6 +220,8 @@ class QuickCaptureOverlayService : Service() {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setText(noteBeforeScreenQuestion)
+            setSelection(length())
         }
         panel.addView(
             input,
@@ -229,22 +241,37 @@ class QuickCaptureOverlayService : Service() {
             setPadding(dp(12), 0, dp(12), 0)
             setOnClickListener { saveText(input.text?.toString().orEmpty()) }
         }
+        val askScreen = Button(this).apply {
+            text = getString(R.string.quick_capture_ask_current_screen)
+            isAllCaps = false
+            minHeight = dp(48)
+            textSize = 14f
+            setTextColor(colors.primary)
+            background = roundedBackground(colors.surfaceVariant, dp(18))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setOnClickListener { askAboutCurrentScreen() }
+        }
+        val actions = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(askScreen, LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f))
+            addView(save, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(8) })
+        }
         panel.addView(
-            save,
+            actions,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(40),
+                WindowManager.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(8) },
         )
 
-        val bounds = screenBounds()
         val panelHeight = dp(220)
-        positionX = (bounds.right - panelWidth - dp(16)).coerceAtLeast(dp(8))
-        positionY = (bounds.centerY() - panelHeight / 2).coerceAtLeast(dp(8))
+        positionX = (bounds.width() - panelWidth - dp(16)).coerceAtLeast(dp(8))
+        positionY = (bounds.height() / 2 - panelHeight / 2).coerceAtLeast(dp(8))
         val params = baseParams(panelWidth, WindowManager.LayoutParams.WRAP_CONTENT).apply {
             x = positionX
             y = positionY
             flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
         addOverlay(panel, params)
         expandedPanel = panel
@@ -252,15 +279,59 @@ class QuickCaptureOverlayService : Service() {
         expandedClose = close
         expandedInput = input
         expandedSave = save
+        expandedScreenAction = askScreen
+        if (overlayView === panel) noteBeforeScreenQuestion = ""
         makeDraggable(header, null)
         input.requestFocus()
         val inputMethod = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
         inputMethod.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
     }
 
+    private fun askAboutCurrentScreen() {
+        val panel = overlayView ?: return
+        if (screenCaptureJob?.isActive == true) return
+        expandedScreenAction?.apply {
+            isEnabled = false
+            text = getString(R.string.quick_capture_ask_screen_capturing)
+        }
+        val captureId = AssistInbox.beginCapture()
+        screenCaptureJob = serviceScope.launch {
+            try {
+                val result = OverlayScreenCapture.capture(this@QuickCaptureOverlayService)
+                if (overlayView !== panel || !Settings.canDrawOverlays(this@QuickCaptureOverlayService)) return@launch
+                when (result) {
+                    is OverlayScreenCapture.Result.Captured -> {
+                        if (openAssistPreview(this@QuickCaptureOverlayService, captureId, result.snapshot)) {
+                            noteBeforeScreenQuestion = expandedInput?.text?.toString().orEmpty()
+                            showCollapsed()
+                        }
+                    }
+                    is OverlayScreenCapture.Result.Failure -> showScreenQuestionFailure(result)
+                }
+            } finally {
+                if (overlayView === panel) expandedScreenAction?.apply {
+                    isEnabled = true
+                    text = getString(R.string.quick_capture_ask_current_screen)
+                }
+            }
+        }
+    }
+
+    private fun showScreenQuestionFailure(failure: OverlayScreenCapture.Result.Failure) {
+        val message = when (failure) {
+            OverlayScreenCapture.Result.Failure.UNSUPPORTED -> R.string.quick_capture_ask_screen_unsupported
+            OverlayScreenCapture.Result.Failure.ACCESSIBILITY_OFF -> R.string.quick_capture_ask_screen_accessibility_off
+            OverlayScreenCapture.Result.Failure.PROTECTED -> R.string.quick_capture_ask_screen_unshareable
+            OverlayScreenCapture.Result.Failure.WINDOW_CHANGED -> R.string.quick_capture_ask_screen_window_changed
+            OverlayScreenCapture.Result.Failure.UNAVAILABLE -> R.string.quick_capture_ask_screen_unavailable
+        }
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
     private fun saveText(rawText: String) {
         val text = rawText.trim()
         if (text.isBlank()) return
+        screenCaptureJob?.cancel()
         val tags = Regex("#([\\p{L}\\p{N}_-]+)")
             .findAll(text)
             .map { it.groupValues[1].lowercase() }
@@ -295,6 +366,7 @@ class QuickCaptureOverlayService : Service() {
         var startX = 0
         var startY = 0
         var moved = false
+        if (onClick != null) view.setOnClickListener { onClick() }
         view.setOnTouchListener { touchView, event ->
             val params = windowParams ?: return@setOnTouchListener false
             when (event.actionMasked) {
@@ -320,9 +392,8 @@ class QuickCaptureOverlayService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
-                        // 保留无障碍点击语义,同时复用拖动区域的点击回调。
+                        // 触摸和无障碍点击走同一个监听器，避免同一次手势打开两次。
                         touchView.performClick()
-                        onClick?.invoke()
                     } else {
                         onDragEnd?.invoke()
                     }
@@ -349,6 +420,8 @@ class QuickCaptureOverlayService : Service() {
     }
 
     private fun removeOverlay() {
+        screenCaptureJob?.cancel()
+        screenCaptureJob = null
         overlayView?.let { view ->
             runCatching { windowManager.removeView(view) }
         }
@@ -360,6 +433,7 @@ class QuickCaptureOverlayService : Service() {
         expandedClose = null
         expandedInput = null
         expandedSave = null
+        expandedScreenAction = null
     }
 
     private fun baseParams(width: Int, height: Int): WindowManager.LayoutParams = WindowManager.LayoutParams(
@@ -385,6 +459,28 @@ class QuickCaptureOverlayService : Service() {
         val height = if (params.height > 0) params.height else dp(260)
         params.x = params.x.coerceIn(dp(8), (bounds.width() - width - dp(8)).coerceAtLeast(dp(8)))
         params.y = params.y.coerceIn(dp(8), (bounds.height() - height - dp(8)).coerceAtLeast(dp(8)))
+    }
+
+    private fun expandedWidth(bounds: Rect): Int = minOf(dp(264), (bounds.width() - dp(16)).coerceAtLeast(1))
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val view = overlayView ?: return
+        val params = windowParams ?: return
+        val bounds = screenBounds()
+        if (expanded) {
+            params.width = expandedWidth(bounds)
+            clampPosition(params)
+        } else {
+            params.width = dp(20)
+            params.height = dp(64)
+            params.x = (bounds.width() - params.width - dp(2)).coerceAtLeast(0)
+            params.y = collapsedPositionY(bounds, params.height)
+        }
+        positionX = params.x
+        positionY = params.y
+        runCatching { windowManager.updateViewLayout(view, params) }
+            .onFailure { Logger.w(TAG, "无法更新悬浮窗位置：${it.javaClass.simpleName}") }
     }
 
     /** 根据归一化位置计算侧边条的 Y 坐标,适配不同屏幕尺寸。 */
@@ -466,6 +562,10 @@ class QuickCaptureOverlayService : Service() {
         expandedSave?.apply {
             setTextColor(colors.onPrimary)
             background = roundedBackground(colors.primary, dp(18))
+        }
+        expandedScreenAction?.apply {
+            setTextColor(colors.primary)
+            background = roundedBackground(colors.surfaceVariant, dp(18))
         }
     }
 

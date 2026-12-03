@@ -12,6 +12,8 @@ internal class A2aContextRegistry(private val maxEntries: Int = DEFAULT_MAX_ENTR
     }
 
     private val contexts = LinkedHashMap<String, String>(16, 0.75f, true)
+    private val expired = LinkedHashSet<String>()
+    private val serviceOwned = HashSet<String>()
 
     val size: Int
         get() = synchronized(contexts) { contexts.size }
@@ -25,9 +27,19 @@ internal class A2aContextRegistry(private val maxEntries: Int = DEFAULT_MAX_ENTR
             null
         } else {
             val eldestKey = contexts.keys.first()
-            contexts.remove(eldestKey)
+            val evictedSession = contexts.remove(eldestKey)
+            expired.add(eldestKey)
+            evictedSession
         }
     }
+
+    /** 被容量淘汰的上下文必须给客户端明确过期反馈，不能再静默建空会话。 */
+    fun isExpired(contextId: String): Boolean = synchronized(contexts) { contextId in expired }
+
+    /** 服务生成的 context 可辨识其生命周期；调用方自选 id 不进入该集合。 */
+    fun markServiceOwned(contextId: String) = synchronized(contexts) { serviceOwned.add(contextId) }
+
+    fun isServiceOwned(contextId: String): Boolean = synchronized(contexts) { contextId in serviceOwned }
 
     fun remove(contextId: String, expectedSessionId: String): Boolean = synchronized(contexts) {
         if (contexts[contextId] != expectedSessionId) return@synchronized false

@@ -1414,27 +1414,87 @@ internal fun MessageAttachmentChips(attachments: List<AttachmentRef>, onOpen: (A
  * 不做「交给外部应用打开」：工作区可能是 SAF 挂载，拿不到可共享的 File 路径。
  */
 @Composable
-internal fun AttachmentPreviewDialog(attachment: AttachmentRef, loadBytes: suspend () -> ByteArray?, onDismiss: () -> Unit) {
-    if (isPdfAttachment(attachment)) {
+internal fun WorkspaceAttachmentPreview(attachment: AttachmentRef, onDismiss: () -> Unit, sessionId: String? = null) {
+    val manager = org.koin.compose.koinInject<io.zer0.muse.workspace.WorkspaceManager>()
+    val path = attachment.workspacePath
+    val export = io.zer0.muse.ui.workspace.rememberWorkspaceFileExport(manager, sessionId)
+    val saveCopy: (() -> Unit)? = path?.let { source -> { export?.invoke(source, attachment.name) } }
+    val office = io.zer0.muse.doc.OfficePreviewFormat.from(attachment.name, attachment.mimeType)
+    if (path != null && office != null) {
+        io.zer0.muse.ui.workspace.WorkspaceOfficePreview(
+            fileName = attachment.name,
+            path = path,
+            format = office,
+            openSource = { manager.resolveMedia(path, manager.sessionMountIds(sessionId)) },
+            onDismiss = onDismiss,
+            onSaveCopy = saveCopy,
+        )
+        return
+    }
+    val media = produceState<io.zer0.muse.workspace.WorkspaceManager.MediaTarget?>(null, path, attachment.mimeType, sessionId) {
+        value = if (path != null && !isPdfAttachment(attachment) && !isTextAttachment(attachment)) {
+            manager.resolveMedia(path, manager.sessionMountIds(sessionId))
+        } else null
+    }.value
+    val uri = media?.uri?.toString()
+    when {
+        media?.kind == io.zer0.muse.workspace.WorkspaceFileKind.AUDIO && media.uri != null -> {
+            io.zer0.muse.ui.workspace.WorkspaceAudioPreview(attachment.name, media.uri, onDismiss, saveCopy)
+            return
+        }
+        uri != null && media?.kind == io.zer0.muse.workspace.WorkspaceFileKind.IMAGE -> {
+            io.zer0.muse.ui.common.media.FullScreenMediaViewer(
+                images = listOf(uri),
+                initialIndex = 0,
+                onDismiss = onDismiss,
+                onSaveImage = saveCopy?.let { save -> { _ -> save() } },
+            )
+            return
+        }
+        uri != null && media?.kind == io.zer0.muse.workspace.WorkspaceFileKind.VIDEO -> {
+            io.zer0.muse.ui.media.MuseVideoPlayerDialog(
+                videoUri = uri,
+                promptSummary = attachment.name,
+                onDismiss = onDismiss,
+                onSaveCopy = saveCopy,
+            )
+            return
+        }
+    }
+    val maxBytes = if (isPdfAttachment(attachment)) io.zer0.muse.ui.artifact.MAX_DOC_BYTES else MAX_INLINE_PREVIEW_BYTES
+    AttachmentPreviewDialog(
+        attachment = attachment,
+        loadBytes = { path?.let { manager.readPreviewBytes(it, maxBytes, manager.sessionMountIds(sessionId)) } },
+        onDismiss = onDismiss,
+        onSaveCopy = saveCopy,
+        exceedsLimit = attachment.size > maxBytes,
+    )
+}
+
+@Composable
+private fun AttachmentPreviewDialog(
+    attachment: AttachmentRef,
+    loadBytes: suspend () -> ByteArray?,
+    onDismiss: () -> Unit,
+    onSaveCopy: (() -> Unit)?,
+    exceedsLimit: Boolean,
+) {
+    if (isPdfAttachment(attachment) && !exceedsLimit) {
         io.zer0.muse.ui.artifact.DocPreviewDialog(
             fileName = attachment.name,
             loadBytes = loadBytes,
             onDismiss = onDismiss,
+            onSaveCopy = onSaveCopy,
         )
         return
     }
 
     val context = LocalContext.current
     var text by remember(attachment.id) { mutableStateOf<String?>(null) }
-    var tooLarge by remember(attachment.id) { mutableStateOf(false) }
     var loaded by remember(attachment.id) { mutableStateOf(false) }
-    LaunchedEffect(attachment.id) {
-        if (isTextAttachment(attachment)) {
-            val bytes = runCatching { withContext(Dispatchers.IO) { loadBytes() } }.getOrNull()
-            when {
-                bytes != null && bytes.size > MAX_INLINE_PREVIEW_BYTES -> tooLarge = true
-                bytes != null -> text = String(bytes, Charsets.UTF_8)
-            }
+    LaunchedEffect(attachment.id, exceedsLimit) {
+        if (!exceedsLimit && isTextAttachment(attachment)) {
+            text = loadBytes()?.decodeToString()
         }
         loaded = true
     }
@@ -1458,6 +1518,7 @@ internal fun AttachmentPreviewDialog(attachment: AttachmentRef, loadBytes: suspe
                     language = lang ?: "html",
                     title = attachment.name,
                     onBack = onDismiss,
+                    onSaveCopy = onSaveCopy,
                 )
             }
         } else {
@@ -1468,6 +1529,13 @@ internal fun AttachmentPreviewDialog(attachment: AttachmentRef, loadBytes: suspe
                 mode = mode,
                 language = lang,
                 onDismiss = onDismiss,
+                extraActions = if (onSaveCopy == null) emptyList() else listOf(
+                    io.zer0.muse.ui.artifact.ReaderExtraAction(
+                        icon = MuseIcons.download,
+                        label = stringResource(R.string.workspace_export),
+                        onClick = onSaveCopy,
+                    ),
+                ),
                 onCopy = { copied ->
                     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                         as android.content.ClipboardManager
@@ -1491,13 +1559,10 @@ internal fun AttachmentPreviewDialog(attachment: AttachmentRef, loadBytes: suspe
         return
     }
 
-    val unavailableText = if (tooLarge) {
+    val unavailableText = if (exceedsLimit) {
         stringResource(R.string.artifact_preview_too_large_text)
     } else {
-        stringResource(
-            R.string.chat_attachment_preview_unavailable,
-            attachment.workspacePath.orEmpty(),
-        )
+        stringResource(R.string.chat_attachment_preview_failed)
     }
     MuseDialog(
         onDismissRequest = onDismiss,
@@ -1512,6 +1577,8 @@ internal fun AttachmentPreviewDialog(attachment: AttachmentRef, loadBytes: suspe
                 )
             }
         },
+        confirmText = stringResource(R.string.workspace_export),
+        onConfirm = onSaveCopy,
         dismissText = stringResource(R.string.common_close),
         onDismiss = onDismiss,
     )
@@ -1543,7 +1610,7 @@ private fun isTextAttachment(attachment: AttachmentRef): Boolean {
 
 /** 可内联预览的扩展名。 */
 private val TEXT_ATTACHMENT_EXTENSIONS =
-    setOf("txt", "md", "json", "xml", "csv", "log", "yaml", "yml", "html", "htm")
+    setOf("txt", "md", "json", "xml", "csv", "log", "yaml", "yml", "html", "htm", "svg")
 
 /** 内联预览的字节上限：超过就不往 Compose 里塞，避免一段日志把界面卡住。 */
 private const val MAX_INLINE_PREVIEW_BYTES = 512 * 1024

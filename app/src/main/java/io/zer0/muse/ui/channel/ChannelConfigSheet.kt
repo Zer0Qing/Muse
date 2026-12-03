@@ -44,6 +44,7 @@ import io.zer0.muse.channel.ChannelPlatform
 import io.zer0.muse.channel.ChannelPolicy
 import io.zer0.muse.channel.ChannelRuntimeRegistry
 import io.zer0.muse.channel.buildCredentials
+import io.zer0.muse.channel.replyScope
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
@@ -170,12 +171,12 @@ internal fun ChannelConfigSheet(
         if (hasChanges) showDiscardDialog = true else onDismiss()
     }
 
-    val recentContacts = remember(conversations, inbox, metas, initial.id) {
+    val recentContacts = remember(conversations, inbox, metas, initial.replyScope) {
         val fromConv = conversations.keys
-            .filter { it.startsWith("${initial.id}|") }
+            .filter { it.startsWith("${initial.replyScope}|") }
             .map { it.substringAfter("|") }
         val fromInbox = inbox
-            .filter { it.sourceChannelId == initial.id && it.from.isNotBlank() }
+            .filter { it.sourceChannelId == initial.id && it.replyRouteId == initial.replyRouteId && it.from.isNotBlank() }
             .map { it.from }
         (fromConv + fromInbox).distinct().take(12)
     }
@@ -337,7 +338,7 @@ internal fun ChannelConfigSheet(
                                 recentContacts.forEach { contactId ->
                                     val selected = contactId in selectedSet
                                     val displayName = ChannelContactMetaStore.resolvedName(
-                                        channelId = initial.id,
+                                        channelId = initial.replyScope,
                                         contactId = contactId,
                                         groupPrefix = groupLabel,
                                     )

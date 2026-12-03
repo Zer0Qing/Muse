@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
  * 端点（默认 https://api.fish.audio）：
  * - POST   /model             multipart 上传样本 + 元信息，返回 _id（voice id）
  * - GET    /model/{id}        轮询克隆状态（state=trained 表示可用）
- * - GET    /model?page_size=100 列出已克隆音色
+ * - GET    /model?self=true&page_size=100 列出已克隆音色
  * - DELETE /model/{id}        删除音色
  *
  * v2.6.1 (#3): 修正为官方实际端点与字段 ——

@@ -174,8 +174,8 @@ object AutomationInitializer {
                     },
                 )
             }
-            val nodeScriptExecutor: suspend (String, Long) -> io.zer0.muse.tools.script.SkillEngineResult = { code, timeoutMs ->
-                io.zer0.muse.tools.NodeScriptTool.evaluate(appContext, code, timeoutMs)
+            val nodeScriptExecutor: suspend (String, Long, String?) -> io.zer0.muse.tools.script.SkillEngineResult = { code, timeoutMs, sessionId ->
+                io.zer0.muse.tools.NodeScriptTool.evaluate(appContext, code, timeoutMs, sessionId)
             }
             // 自动化总闸：从设置里读，工具执行前判断（设置缺失时按开处理）。
             val settingsRepository = runCatching {
@@ -192,6 +192,12 @@ object AutomationInitializer {
                 automationEnabled = {
                     settingsRepository?.automationEnabled() ?: true
                 },
+                recognizeScreenText = org.koin.core.context.GlobalContext.getOrNull()
+                    ?.getOrNull<io.zer0.muse.doc.OcrManager>()
+                    ?.let { ocr -> ocr::recognizePng },
+                workflowRecovery = org.koin.core.context.GlobalContext.getOrNull()
+                    ?.getOrNull<io.zer0.muse.automation.tools.DeviceWorkflowRecovery>()
+                    ?: workflowJournal?.let { io.zer0.muse.automation.tools.DeviceWorkflowRecovery(it) },
             )
             tools.register(toolRegistry)
             if (LocalWirelessDebugging.supported) {

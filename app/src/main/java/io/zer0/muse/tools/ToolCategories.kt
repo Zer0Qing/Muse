@@ -155,6 +155,7 @@ object ToolCategories {
             "show_card",
             "update_card_data",
             "render_data",
+            NativeChatDestination.TOOL_NAME,
             // 记忆 / 经验
             "recall_experience",
             "record_experience",
@@ -196,6 +197,7 @@ object ToolCategories {
             "execute_python_script",
             "execute_shell",
             "workspace_write",
+            WorkspaceDocumentTool.NAME,
             "workspace_edit",
             "workspace_list",
             "workspace_read",

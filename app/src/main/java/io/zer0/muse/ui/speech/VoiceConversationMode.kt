@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -54,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -61,24 +63,29 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.zer0.ai.core.MessageRole
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
 import io.zer0.muse.asr.ASRState
-import io.zer0.muse.asr.ASRStatus
 import io.zer0.muse.asr.AsrConfig
+import io.zer0.muse.asr.AsrProviderType
 import io.zer0.muse.asr.StreamingAsrCoordinator
 import io.zer0.muse.data.MediaConfig
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.SpeechProviderResolver
 import io.zer0.muse.data.withResolvedEndpoint
+import io.zer0.muse.ui.chat.ChatUiState
 import io.zer0.muse.ui.chat.ChatViewModel
-import io.zer0.muse.ui.chat.adaptiveSpeakingWatchdogMs
-import io.zer0.muse.ui.chat.mergeTranscript
+import io.zer0.muse.ui.chat.effectiveChatSessionId
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseSelectionSheet
 import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.safeFraction
 import io.zer0.muse.ui.common.state.MuseSpinner
@@ -95,366 +102,45 @@ import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.util.launchSafely
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
-/**
- * 语音对话模式状态机(ASR 按钮 + TTS 自动播放的循环模型)。
- *
- * 状态流转:
- *  - IDLE → LISTENING:用户点击主按钮,开始 ASR 录音
- *  - LISTENING → THINKING:用户再次点击主按钮(「这句话说完了」),取出整段识别文本一次性发送
- *  - THINKING → SPEAKING:AI 流式回复完成,自动调 TtsManager 朗读
- *  - SPEAKING → LISTENING:TTS 朗读完成,自动恢复录音(连续对话)
- *  - 任意状态 → IDLE:用户点击关闭按钮,或主按钮中断
- *
- * 设计要点:
- *  - 本段输入何时结束完全由用户决定:主按钮是 toggle(非按住),ASR 自行结束不提交
- *  - TTS 播放时必须暂停 ASR(避免扬声器声音被麦克风拾入形成回声)
- *  - 退出时立即释放 ASR/TTS 资源,避免后台继续录音或朗读
- *  - THINKING / SPEAKING 下点击主按钮中断当前状态,符合"一键可控"交互
- */
-enum class VoiceConversationState {
-    /** 空闲,等待用户点击主按钮开始对话。 */
-    IDLE,
-
-    /** ASR 录音中,实时显示转写文本与波形。 */
-    LISTENING,
-
-    /** 等待 AI 回复,显示加载动画。 */
-    THINKING,
-
-    /** TTS 朗读中,显示 AI 回复文本与播放进度。 */
-    SPEAKING,
-}
-
-/**
- * 语音对话的 ASR 端口。把 Android 录音服务挡在协议外，控制器的状态机可在 JVM 单测中验证。
- */
-internal interface VoiceConversationAsr {
-    val state: StateFlow<ASRState>
-    fun shouldUseApiRecording(): Boolean
-    fun startListening(onTranscript: (String) -> Unit)
-    fun stopListening()
-    fun cancelListening()
-}
-
-/** 语音对话的 TTS 端口，允许测试注入不启动系统引擎的假实现。 */
-internal interface VoiceConversationTts {
-    val playbackState: StateFlow<PlaybackState>
-    fun speak(text: String, utteranceId: String): Boolean
-    fun stop()
-}
-
-/**
- * 语音对话循环控制器。
- *
- * 它只依赖 [VoiceConversationBridge] 暴露的生成状态与最新回复，因此普通聊天与 Agent
- * 主舞台可以共用同一套录音、提交、朗读、续听逻辑。
- */
-internal class VoiceConversationController(
-    private val bridge: VoiceConversationBridge,
-    private val asr: VoiceConversationAsr?,
-    private val tts: VoiceConversationTts?,
-    private val unavailableMessage: String,
-    private val retryHint: String,
-    private val scope: CoroutineScope,
-) {
-    private companion object {
-        const val TAG = "VoiceConversation"
-    }
-
-    private val _state = MutableStateFlow(VoiceConversationState.IDLE)
-    val state: StateFlow<VoiceConversationState> = _state.asStateFlow()
-
-    private val _transcript = MutableStateFlow("")
-    val transcript: StateFlow<String> = _transcript.asStateFlow()
-
-    private val _aiReply = MutableStateFlow("")
-    val aiReply: StateFlow<String> = _aiReply.asStateFlow()
-
-    private val _hint = MutableStateFlow<String?>(null)
-    val hint: StateFlow<String?> = _hint.asStateFlow()
-
-    private val fallbackAsrState = MutableStateFlow(ASRState())
-    val asrState: StateFlow<ASRState> = asr?.state ?: fallbackAsrState
-
-    private val fallbackPlaybackState = MutableStateFlow(PlaybackState())
-    val playbackState: StateFlow<PlaybackState> = tts?.playbackState ?: fallbackPlaybackState
-
-    private var observeJob: Job? = null
-    private var speakingWatchdog: Job? = null
-
-    private var pendingCommit = false
-    private var wasRecording = false
-    private var wasGenerating = false
-    private var wasSpeaking = false
-    private var replyBeforeTurn = ""
-
-    /** 进入语音对话模式:开始首轮 LISTENING 并启动状态机循环观察。 */
-    fun startConversation(): Boolean {
-        if (_state.value != VoiceConversationState.IDLE) return false
-        val asrSource = asr
-        if (asrSource == null || !asrSource.shouldUseApiRecording()) {
-            _hint.value = unavailableMessage
-            return false
-        }
-        observeJob?.cancel()
-        speakingWatchdog?.cancel()
-        pendingCommit = false
-        wasRecording = false
-        wasGenerating = false
-        wasSpeaking = false
-        _transcript.value = ""
-        _aiReply.value = ""
-        _hint.value = null
-        replyBeforeTurn = bridge.latestAssistantReply.value
-        _state.value = VoiceConversationState.LISTENING
-        startListening()
-        observeLoop()
-        return true
-    }
-
-    /** 退出语音对话模式:停止 ASR/TTS,取消循环观察协程,状态归零。 */
-    fun stopConversation() {
-        observeJob?.cancel()
-        observeJob = null
-        speakingWatchdog?.cancel()
-        speakingWatchdog = null
-        pendingCommit = false
-        asr?.cancelListening()
-        tts?.stop()
-        reset()
-    }
-
-    /** 中断当前语音对话状态(用户点击主按钮)。 */
-    fun interruptConversation() {
-        val current = _state.value
-        if (current == VoiceConversationState.IDLE) return
-        val shouldStopGeneration = current == VoiceConversationState.THINKING && bridge.isGenerating.value
-        observeJob?.cancel()
-        observeJob = null
-        speakingWatchdog?.cancel()
-        speakingWatchdog = null
-        pendingCommit = false
-        asr?.cancelListening()
-        tts?.stop()
-        if (shouldStopGeneration) bridge.stopGeneration()
-        reset()
-    }
-
-    /**
-     * 语音对话主按钮(UI 侧 toggle,非按住式):
-     *  - IDLE:开始一轮对话
-     *  - LISTENING 且正在录音:结束本段输入并提交
-     *  - LISTENING 但未在录音:重新开始录音
-     *  - THINKING / SPEAKING:中断当前回复
-     */
-    fun toggleConversation() {
-        when (_state.value) {
-            VoiceConversationState.IDLE -> startConversation()
-            VoiceConversationState.LISTENING -> {
-                if (asrState.value.isRecording) {
-                    finishListening()
-                } else {
-                    startListening()
-                }
-            }
-            VoiceConversationState.THINKING,
-            VoiceConversationState.SPEAKING,
-            -> interruptConversation()
-        }
-    }
-
-    /** 显式提交入口:用户决定「这一句说完了」。 */
-    fun finishListening() {
-        if (_state.value != VoiceConversationState.LISTENING) return
-        if (asrState.value.isRecording.not()) return
-        pendingCommit = true
-        _hint.value = null
-        asr?.stopListening()
-    }
-
-    private fun startListening() {
-        asr?.startListening { incoming ->
-            if (_state.value == VoiceConversationState.LISTENING) {
-                _transcript.value = mergeTranscript(_transcript.value, incoming)
-            }
-        }
-    }
-
-    private fun observeLoop() {
-        observeJob?.cancel()
-        observeJob = scope.launch {
-            combine(
-                asrState,
-                bridge.isGenerating,
-                bridge.latestAssistantReply,
-                playbackState,
-            ) { asrSnapshot, generating, reply, playback ->
-                VoiceConversationSnapshot(asrSnapshot, generating, reply, playback)
-            }.collect { snapshot ->
-                when (_state.value) {
-                    VoiceConversationState.IDLE -> Unit
-                    VoiceConversationState.LISTENING -> handleListening(snapshot)
-                    VoiceConversationState.THINKING -> handleThinking(snapshot)
-                    VoiceConversationState.SPEAKING -> handleSpeaking(snapshot)
-                }
-            }
-        }
-    }
-
-    private fun handleListening(snapshot: VoiceConversationSnapshot) {
-        if (snapshot.asr.isRecording) {
-            wasRecording = true
-            if (_hint.value != null) _hint.value = null
-            return
-        }
-        if (wasRecording) {
-            wasRecording = false
-            val userCommitted = pendingCommit
-            pendingCommit = false
-            val text = mergeTranscript(_transcript.value, snapshot.asr.transcript)
-            if (userCommitted && snapshot.asr.status == ASRStatus.Idle && text.isNotEmpty()) {
-                _transcript.value = ""
-                _aiReply.value = ""
-                replyBeforeTurn = bridge.latestAssistantReply.value
-                _state.value = VoiceConversationState.THINKING
-                runCatching { bridge.sendVoiceUtterance(text) }
-                    .onFailure {
-                        Logger.w(TAG, "发送语音转写失败: ${it.message}", it)
-                        resumeListeningAfterInterruptedAsr()
-                    }
-            } else {
-                resumeListeningAfterInterruptedAsr()
-            }
-            return
-        }
-        if (snapshot.asr.status == ASRStatus.Error && _transcript.value.isBlank()) {
-            _hint.value = snapshot.asr.errorMessage ?: retryHint
-        }
-    }
-
-    private fun handleThinking(snapshot: VoiceConversationSnapshot) {
-        if (snapshot.generating) {
-            wasGenerating = true
-            return
-        }
-        if (!wasGenerating) return
-        wasGenerating = false
-        val reply = snapshot.reply.trim()
-        if (reply.isBlank() || reply == replyBeforeTurn) {
-            resumeListeningAfterInterruptedAsr()
-            return
-        }
-        _aiReply.value = reply
-        _state.value = VoiceConversationState.SPEAKING
-        wasSpeaking = false
-        val ttsSource = tts
-        if (ttsSource == null || !ttsSource.speak(reply, "voice-turn-${System.currentTimeMillis()}")) {
-            resumeListeningAfterInterruptedAsr()
-            return
-        }
-        armSpeakingWatchdog(reply.length)
-    }
-
-    private fun handleSpeaking(snapshot: VoiceConversationSnapshot) {
-        if (snapshot.playback.status == PlaybackStatus.Playing) {
-            wasSpeaking = true
-            return
-        }
-        if (wasSpeaking && (snapshot.playback.status == PlaybackStatus.Ended || snapshot.playback.status == PlaybackStatus.Idle)) {
-            finishSpeaking()
-        }
-    }
-
-    private fun resumeListeningAfterInterruptedAsr() {
-        _aiReply.value = ""
-        _hint.value = if (_transcript.value.isBlank()) retryHint else null
-        _state.value = VoiceConversationState.LISTENING
-        if (asrState.value.status != ASRStatus.Error) startListening()
-    }
-
-    private fun finishSpeaking() {
-        speakingWatchdog?.cancel()
-        speakingWatchdog = null
-        wasSpeaking = false
-        _aiReply.value = ""
-        _state.value = VoiceConversationState.LISTENING
-        if (asrState.value.status != ASRStatus.Error) startListening()
-    }
-
-    private fun armSpeakingWatchdog(textLength: Int) {
-        speakingWatchdog?.cancel()
-        speakingWatchdog = scope.launch {
-            delay(adaptiveSpeakingWatchdogMs(textLength))
-            if (_state.value != VoiceConversationState.SPEAKING) return@launch
-            if (playbackState.value.status == PlaybackStatus.Playing) return@launch
-            Logger.w(TAG, "TTS 长时间未报告播放状态,回落监听")
-            tts?.stop()
-            finishSpeaking()
-        }
-    }
-
-    private fun reset() {
-        _state.value = VoiceConversationState.IDLE
-        _transcript.value = ""
-        _aiReply.value = ""
-        _hint.value = null
-        wasRecording = false
-        wasGenerating = false
-        wasSpeaking = false
-        replyBeforeTurn = ""
-    }
-
-    private data class VoiceConversationSnapshot(
-        val asr: ASRState,
-        val generating: Boolean,
-        val reply: String,
-        val playback: PlaybackState,
-    )
-}
-
-/** 普通聊天 ViewModel 到语音桥的适配器。 */
 private class ChatViewModelVoiceConversationBridge(
     private val viewModel: ChatViewModel,
+    private val origin: VoiceConversationOrigin,
     stateScope: CoroutineScope,
 ) : VoiceConversationBridge {
-
     override val assistantName: StateFlow<String> = viewModel.state
         .map { it.currentAssistant?.name.orEmpty() }
         .stateIn(stateScope, SharingStarted.Eagerly, viewModel.state.value.currentAssistant?.name.orEmpty())
+
+    override val isCurrent: StateFlow<Boolean> = viewModel.state
+        .map { voiceConversationMatches(it, origin) }
+        .stateIn(stateScope, SharingStarted.Eagerly, isCurrentSession())
 
     override val isGenerating: StateFlow<Boolean> = viewModel.state
         .map { it.isStreaming }
         .stateIn(stateScope, SharingStarted.Eagerly, viewModel.state.value.isStreaming)
 
-    override val latestAssistantReply: StateFlow<String> = viewModel.messages
-        .map { messages -> messages.lastOrNull { it.role == MessageRole.ASSISTANT }?.content.orEmpty() }
-        .stateIn(
-            stateScope,
-            SharingStarted.Eagerly,
-            viewModel.messages.value.lastOrNull { it.role == MessageRole.ASSISTANT }?.content.orEmpty(),
-        )
+    override val messages = viewModel.messages
 
-    override fun sendVoiceUtterance(text: String) {
-        viewModel.updateInput(text)
-        viewModel.send()
-    }
+    override fun isCurrentSession(): Boolean = voiceConversationMatches(viewModel.state.value, origin)
+    override fun isGeneratingReply(): Boolean = viewModel.state.value.isStreaming
 
-    override fun stopGeneration() {
-        viewModel.stop()
+    override fun sendVoiceUtterance(text: String): String? = viewModel.sendVoiceTurn(origin, text)
+
+    override fun stopGeneration(replyId: String) {
+        if (isCurrentSession()) viewModel.stopVoiceTurn(origin, replyId)
     }
 }
+
+internal fun voiceConversationMatches(state: ChatUiState, origin: VoiceConversationOrigin): Boolean =
+    !ProcessWriteGate.restoring && ProcessWriteGate.generation == origin.restoreGeneration &&
+        effectiveChatSessionId(state) == origin.sessionId && (state.currentAssistant?.id ?: "default") == origin.assistantId
 
 /** 真实录音链路到语音 ASR 端口的适配器。 */
 private class AndroidVoiceConversationAsr(
@@ -474,9 +160,8 @@ private class AndroidVoiceConversationAsr(
 
     override fun shouldUseApiRecording(): Boolean = coordinator.shouldUseApiRecording()
 
-    override fun startListening(onTranscript: (String) -> Unit) {
+    override fun startListening(onTranscript: (String) -> Unit): Boolean =
         coordinator.startVoiceConversationListening(onTranscript)
-    }
 
     override fun stopListening() {
         coordinator.stopVoiceConversationListening()
@@ -495,18 +180,16 @@ private class TtsVoiceConversationTts(
 
     override fun speak(text: String, utteranceId: String): Boolean = manager.speak(text, utteranceId)
 
-    override fun stop() {
-        manager.stop()
-    }
+    override fun stop(utteranceId: String) = manager.stopUtterance(utteranceId)
 }
 
 /**
  * 兼容旧调用的完整语音对话模式。内部转换为通用桥接，页面逻辑只保留一份。
  */
 @Composable
-fun VoiceConversationMode(onClose: () -> Unit, viewModel: ChatViewModel) {
+internal fun VoiceConversationMode(onClose: () -> Unit, viewModel: ChatViewModel, origin: VoiceConversationOrigin) {
     val scope = rememberCoroutineScope()
-    val bridge = remember(viewModel, scope) { ChatViewModelVoiceConversationBridge(viewModel, scope) }
+    val bridge = remember(viewModel, origin, scope) { ChatViewModelVoiceConversationBridge(viewModel, origin, scope) }
     VoiceConversationMode(onClose = onClose, bridge = bridge)
 }
 
@@ -517,8 +200,9 @@ fun VoiceConversationMode(onClose: () -> Unit, viewModel: ChatViewModel) {
  * @param bridge 会话桥接:负责接收识别文本、暴露生成状态与最新回复
  */
 @Composable
-fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversationBridge) {
+private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversationBridge) {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val settingsRepository: SettingsRepository = koinInject()
     val ttsManager: TtsManager = koinInject()
@@ -530,19 +214,33 @@ fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversationBridge) 
         asrConfig.withResolvedEndpoint(SpeechProviderResolver.resolveAsr(asrConfig, providers))
     }
     val configState = rememberUpdatedState(resolvedAsrConfig)
+    val recognitionMode = stringResource(
+        when (resolvedAsrConfig.provider) {
+            AsrProviderType.SYSTEM, AsrProviderType.DASHSCOPE_FILE -> R.string.voice_conversation_recognition_setup
+            AsrProviderType.LOCAL_SENSEVOICE -> R.string.voice_conversation_recognition_local
+            AsrProviderType.DASHSCOPE, AsrProviderType.STEP, AsrProviderType.OPENAI_WHISPER,
+            AsrProviderType.OPENAI_REALTIME, AsrProviderType.AGNES -> R.string.voice_conversation_recognition_cloud
+        },
+    )
     val asr = remember(context, scope) {
         AndroidVoiceConversationAsr(context, scope) { configState.value }
     }
     val tts = remember(ttsManager) { TtsVoiceConversationTts(ttsManager) }
     val unavailableMessage = stringResource(R.string.err_chat_voice_no_asr)
     val retryHint = stringResource(R.string.voice_conversation_retry_hint)
-    val controller = remember(bridge, asr, tts, unavailableMessage, retryHint) {
+    val sendFailed = stringResource(R.string.voice_conversation_send_failed)
+    val replyFailed = stringResource(R.string.voice_conversation_reply_failed)
+    val playbackFailed = stringResource(R.string.voice_conversation_playback_failed)
+    val controller = remember(bridge, asr, tts, unavailableMessage, retryHint, sendFailed, replyFailed, playbackFailed) {
         VoiceConversationController(
             bridge = bridge,
             asr = asr,
             tts = tts,
             unavailableMessage = unavailableMessage,
             retryHint = retryHint,
+            sendFailedHint = sendFailed,
+            replyFailedHint = replyFailed,
+            playbackFailedHint = playbackFailed,
             scope = scope,
         )
     }
@@ -551,6 +249,8 @@ fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversationBridge) 
     val transcript by controller.transcript.collectAsStateWithLifecycle()
     val aiReply by controller.aiReply.collectAsStateWithLifecycle()
     val hint by controller.hint.collectAsStateWithLifecycle()
+    val finishing by controller.finishing.collectAsStateWithLifecycle()
+    val isCurrent by bridge.isCurrent.collectAsStateWithLifecycle()
     val asrState by controller.asrState.collectAsStateWithLifecycle()
     val playbackState by controller.playbackState.collectAsStateWithLifecycle()
     val assistantName by bridge.assistantName.collectAsStateWithLifecycle()
@@ -565,22 +265,22 @@ fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversationBridge) 
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
-            controller.startConversation()
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) controller.startConversation()
         } else {
             MuseToast.show(context.getString(R.string.chat_err_mic_permission))
-            onClose()
         }
     }
 
-    LaunchedEffect(controller) {
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            controller.startConversation()
-        } else {
+    val handleMainButton: () -> Unit = {
+        val starting = conversationState == VoiceConversationState.IDLE || conversationState == VoiceConversationState.REVIEW
+        if (starting && asr.shouldUseApiRecording() && ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
             micPermissionLauncher.launchSafely(Manifest.permission.RECORD_AUDIO, context)
+        } else {
+            controller.toggleConversation()
         }
     }
 
@@ -590,20 +290,36 @@ fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversationBridge) 
     }
 
     BackHandler(onBack = handleClose)
-    DisposableEffect(controller) {
-        onDispose { controller.stopConversation() }
+    LaunchedEffect(isCurrent) {
+        if (!isCurrent) handleClose()
+    }
+    DisposableEffect(controller, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) controller.pauseConversation()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            controller.stopConversation()
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent()
+                }
+            }
             .background(MaterialTheme.colorScheme.scrim.copy(alpha = MuseAlpha.titleMuted)),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .imePadding(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -639,18 +355,26 @@ fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversationBridge) 
                 )
             }
 
-            VoiceConversationMainButton(
-                state = conversationState,
-                isRecording = isRecording,
-                onClick = controller::toggleConversation,
-                modifier = Modifier.padding(vertical = MusePaddings.sectionGap),
-            )
+            if (conversationState != VoiceConversationState.REVIEW) {
+                VoiceConversationMainButton(
+                    state = conversationState,
+                    isRecording = isRecording,
+                    finishing = finishing,
+                    onClick = handleMainButton,
+                    modifier = Modifier.padding(vertical = MusePaddings.sectionGap),
+                )
+            }
 
             VoiceConversationStatusPanel(
                 state = conversationState,
                 transcript = transcript,
                 aiReply = aiReply,
                 hint = hint,
+                recognitionMode = recognitionMode,
+                finishing = finishing,
+                onTranscriptChange = controller::updateTranscript,
+                onRecordMore = handleMainButton,
+                onSend = controller::sendDraft,
                 amplitudes = asrState.amplitudes,
                 playback = playbackState,
                 modifier = Modifier
@@ -722,6 +446,7 @@ fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversationBridge) 
 private fun VoiceConversationMainButton(
     state: VoiceConversationState,
     isRecording: Boolean,
+    finishing: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -760,7 +485,7 @@ private fun VoiceConversationMainButton(
         else -> primary
     }
 
-    val stateCd = stateAccessibilityLabel(state, isRecording)
+    val stateCd = if (finishing) stringResource(R.string.voice_conversation_finishing) else stateAccessibilityLabel(state, isRecording)
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -772,6 +497,7 @@ private fun VoiceConversationMainButton(
                 .clip(CircleShape)
                 .background(buttonColor)
                 .clickable(
+                    enabled = !finishing,
                     interactionSource = mainButtonInteraction,
                     indication = null,
                     onClick = onClick,
@@ -780,7 +506,7 @@ private fun VoiceConversationMainButton(
             contentAlignment = Alignment.Center,
         ) {
             when (state) {
-                VoiceConversationState.IDLE -> Icon(
+                VoiceConversationState.IDLE, VoiceConversationState.REVIEW -> Icon(
                     imageVector = MuseIcons.microphone,
                     contentDescription = null,
                     tint = onPrimary,
@@ -807,7 +533,7 @@ private fun VoiceConversationMainButton(
         }
         Spacer(Modifier.height(MusePaddings.contentGap))
         Text(
-            text = stateStatusLabel(state, isRecording),
+            text = if (finishing) stringResource(R.string.voice_conversation_finishing) else stateStatusLabel(state, isRecording),
             style = MaterialTheme.typography.titleMedium,
             color = onPrimary,
             textAlign = TextAlign.Center,
@@ -824,6 +550,11 @@ private fun VoiceConversationStatusPanel(
     transcript: String,
     aiReply: String,
     hint: String?,
+    recognitionMode: String,
+    finishing: Boolean,
+    onTranscriptChange: (String) -> Unit,
+    onRecordMore: () -> Unit,
+    onSend: () -> Unit,
     amplitudes: List<Float>,
     playback: PlaybackState,
     modifier: Modifier = Modifier,
@@ -855,6 +586,13 @@ private fun VoiceConversationStatusPanel(
                     )
                     Spacer(Modifier.height(MusePaddings.contentGap))
                     Text(
+                        text = recognitionMode,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = onPrimaryMedium,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(MusePaddings.contentGap))
+                    Text(
                         text = stringResource(R.string.voice_conversation_idle_tap_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = onPrimaryMedium,
@@ -878,13 +616,15 @@ private fun VoiceConversationStatusPanel(
                         style = MaterialTheme.typography.labelLarge,
                         color = onPrimaryMedium,
                     )
-                    Spacer(Modifier.height(MusePaddings.contentGap))
-                    Text(
-                        text = stringResource(R.string.voice_conversation_listening_finish_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = onPrimaryMedium,
-                        textAlign = TextAlign.Center,
-                    )
+                    if (!finishing) {
+                        Spacer(Modifier.height(MusePaddings.contentGap))
+                        Text(
+                            text = stringResource(R.string.voice_conversation_listening_finish_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = onPrimaryMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                     Spacer(Modifier.height(MusePaddings.contentGap))
                     if (amplitudes.isNotEmpty()) {
                         ListeningWaveform(amplitudes = amplitudes)
@@ -906,6 +646,34 @@ private fun VoiceConversationStatusPanel(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                    }
+                }
+            }
+            VoiceConversationState.REVIEW -> {
+                Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
+                    MuseTextField(
+                        value = transcript,
+                        onValueChange = onTranscriptChange,
+                        label = { Text(stringResource(R.string.voice_conversation_transcript)) },
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (hint != null) {
+                        Text(hint, style = MaterialTheme.typography.bodySmall, color = onPrimary)
+                    }
+                    Text(recognitionMode, style = MaterialTheme.typography.bodySmall, color = onPrimaryMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.voice_conversation_record_more),
+                            onClick = onRecordMore,
+                            fillWidth = false,
+                        )
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.action_send),
+                            onClick = onSend,
+                            enabled = transcript.isNotBlank(),
+                            fillWidth = false,
+                        )
                     }
                 }
             }
@@ -1075,6 +843,7 @@ private fun stateAccessibilityLabel(state: VoiceConversationState, isRecording: 
     } else {
         stringResource(R.string.voice_conversation_cd_listening_waiting)
     }
+    VoiceConversationState.REVIEW -> stringResource(R.string.voice_conversation_record_more)
     VoiceConversationState.THINKING -> stringResource(R.string.voice_conversation_cd_thinking)
     VoiceConversationState.SPEAKING -> stringResource(R.string.voice_conversation_cd_speaking)
 }
@@ -1088,6 +857,7 @@ private fun stateStatusLabel(state: VoiceConversationState, isRecording: Boolean
     } else {
         stringResource(R.string.voice_conversation_state_listening_idle)
     }
+    VoiceConversationState.REVIEW -> stringResource(R.string.voice_conversation_transcript)
     VoiceConversationState.THINKING -> stringResource(R.string.voice_conversation_state_thinking)
     VoiceConversationState.SPEAKING -> stringResource(R.string.voice_conversation_state_speaking)
 }

@@ -1,6 +1,7 @@
 package io.zer0.muse.tools
 
 import io.zer0.muse.terminal.TerminalJobRegistry
+import io.zer0.muse.workspace.WorkspaceSessionBindingStore
 import java.io.File
 
 /**
@@ -16,12 +17,12 @@ import java.io.File
 object TerminalJobTools {
 
     /** 进程级台账：job 要在多次工具调用之间存活。 */
-    private val registry = TerminalJobRegistry()
+    private val registry = TerminalJobRegistry.workspaceJobs
 
     internal fun registryForTests(): TerminalJobRegistry = registry
 
-    fun register(toolRegistry: ToolRegistry, workspaceDir: File) {
-        toolRegistry.register(
+    fun register(toolRegistry: ToolRegistry, workspaceDir: File, bindings: WorkspaceSessionBindingStore) {
+        toolRegistry.registerWithContext(
             ToolRegistry.ToolDef(
                 name = "terminal_job_start",
                 description = "提交一条后台 shell 命令（应用沙盒内，工作目录为应用工作区）。" +
@@ -35,15 +36,20 @@ object TerminalJobTools {
                 category = "built-in",
                 riskLevel = ToolRiskLevel.HIGH,
             ),
-        ) { args ->
+        ) { args, executionContext ->
+            val sessionId = executionContext.sessionId?.takeIf(String::isNotBlank)
+                ?: return@registerWithContext "错误：后台命令需要会话。"
             val command = args["command"]?.trim().orEmpty()
-            if (command.isEmpty()) return@register "错误:command 不能为空"
+            if (command.isEmpty()) return@registerWithContext "错误:command 不能为空"
             // 与 terminal_exec 同一条地板：后台不是绕过安全边界的理由
             ShellCommandBoundary.forbidReason(command, workspaceDir)?.let { reason ->
-                return@register "错误: 命令被安全边界拒绝 — $reason。"
+                return@registerWithContext "错误: 命令被安全边界拒绝 — $reason。"
             }
             val label = args["label"]?.takeIf { it.isNotBlank() } ?: command.take(40)
-            when (val result = registry.submit(label, command, ShellJobLauncher(workspaceDir))) {
+            val result = bindings.startUnrestrictedCommand(sessionId) {
+                registry.submit(label, command, ShellJobLauncher(workspaceDir), sessionId)
+            } ?: return@registerWithContext "此会话按目录授权，请使用工作区工具。"
+            when (result) {
                 is TerminalJobRegistry.SubmitResult.Accepted ->
                     "已提交：job_id=${result.job.id}\n命令：${result.job.command}\n" +
                         "用 terminal_job_status(job_id=${result.job.id}) 查看进度"
@@ -56,7 +62,7 @@ object TerminalJobTools {
             }
         }
 
-        toolRegistry.register(
+        toolRegistry.registerWithContext(
             ToolRegistry.ToolDef(
                 name = "terminal_job_status",
                 description = "查看后台任务的运行状态、退出码与输出尾部。",
@@ -65,10 +71,12 @@ object TerminalJobTools {
                 category = "built-in",
                 riskLevel = ToolRiskLevel.NORMAL,
             ),
-        ) { args ->
+        ) { args, executionContext ->
             val id = args["job_id"]?.trim().orEmpty()
-            val snapshot = registry.get(id)
-                ?: return@register "没有这个 job（job_id=$id）。可用 terminal_job_list 查看现有任务。"
+            val sessionId = executionContext.sessionId?.takeIf(String::isNotBlank)
+                ?: return@registerWithContext "错误：后台命令需要会话。"
+            val snapshot = registry.get(id, sessionId)
+                ?: return@registerWithContext "当前会话没有这个后台任务。"
             buildString {
                 appendLine("job_id=${snapshot.id}  状态=${stateLabel(snapshot.state)}")
                 appendLine("命令：${snapshot.command}")
@@ -83,7 +91,7 @@ object TerminalJobTools {
             }
         }
 
-        toolRegistry.register(
+        toolRegistry.registerWithContext(
             ToolRegistry.ToolDef(
                 name = "terminal_job_kill",
                 description = "终止一个仍在运行的后台任务。终止后退出码不可信，状态显示为已终止。",
@@ -92,16 +100,18 @@ object TerminalJobTools {
                 category = "built-in",
                 riskLevel = ToolRiskLevel.HIGH,
             ),
-        ) { args ->
+        ) { args, executionContext ->
             val id = args["job_id"]?.trim().orEmpty()
-            if (registry.kill(id)) {
+            val sessionId = executionContext.sessionId?.takeIf(String::isNotBlank)
+                ?: return@registerWithContext "错误：后台命令需要会话。"
+            if (registry.kill(id, sessionId)) {
                 "已终止 job_id=$id"
             } else {
                 "未能终止 job_id=$id：它可能已经结束，或这个 id 不存在（terminal_job_list 可查）"
             }
         }
 
-        toolRegistry.register(
+        toolRegistry.registerWithContext(
             ToolRegistry.ToolDef(
                 name = "terminal_job_list",
                 description = "列出当前台账里的后台任务（含已结束的，最多保留 16 条）。",
@@ -109,8 +119,10 @@ object TerminalJobTools {
                 category = "built-in",
                 riskLevel = ToolRiskLevel.NORMAL,
             ),
-        ) { _ ->
-            val jobs = registry.list()
+        ) { _, executionContext ->
+            val sessionId = executionContext.sessionId?.takeIf(String::isNotBlank)
+                ?: return@registerWithContext "错误：后台命令需要会话。"
+            val jobs = registry.list(sessionId)
             if (jobs.isEmpty()) {
                 "当前没有后台任务"
             } else {
@@ -162,7 +174,7 @@ internal class ShellJobLauncher(private val workspaceDir: File) : TerminalJobReg
             }
 
             override fun kill() {
-                runCatching { process.destroyForcibly() }
+                process.destroyForcibly()
             }
         }
     }

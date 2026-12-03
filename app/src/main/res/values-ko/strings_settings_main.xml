@@ -42,7 +42,12 @@
     <string name="settings_unsaved_discard">버리다</string>
     <string name="settings_provider_new">새로운 제공자</string>
     <!-- v2.4: standalone connection test result messages (short, distinct from fetchModels error grading) -->
-    <string name="settings_provider_test_success_count">연결 OK · %1$d 모델</string>
+    <string name="settings_provider_probe_alternative">연결 가능한 주소 %1$s (%2$s)</string>
+    <string name="settings_provider_probe_save_alternative">이 설정 저장</string>
+    <string name="settings_provider_probe_quota">제공업체에서 계정 잔액이나 사용 한도를 확인하세요.</string>
+    <string name="settings_provider_probe_model">이 모델이 텍스트 확인에 응답하지 않았어요. 다른 채팅 모델을 선택하세요.</string>
+    <string name="settings_provider_probe_failed">연결을 확인하지 못했어요. 설정을 확인하고 다시 시도해 주세요.</string>
+    <string name="settings_provider_test_success_count">모델 %1$d개를 가져왔어요. 채팅은 확인이 필요해요.</string>
     <string name="settings_provider_test_error_auth">API 키가 잘못되었습니다.</string>
     <string name="settings_provider_test_error_404">지원되지 않는 URL</string>
     <string name="settings_provider_test_error_timeout">연결 시간이 초과되었습니다.</string>
@@ -151,6 +156,17 @@
     <string name="settings_backup_plaintext_export_title">암호화되지 않은 백업을 내보낼까요?</string>
     <string name="settings_backup_plaintext_export_message">이 로컬 백업 파일은 암호화되지 않아 파일을 가진 누구나 내용을 읽을 수 있습니다. 계속한 뒤에만 파일이 생성됩니다.</string>
     <string name="settings_backup_plaintext_export_action">암호화 없이 내보내기</string>
+    <string name="settings_backup_preview_check">백업 확인</string>
+    <string name="settings_backup_preview_reading">백업을 읽는 중…</string>
+    <string name="settings_backup_preview_title">복원 미리보기</string>
+    <string name="settings_backup_preview_date">백업 일시 %1$s</string>
+    <string name="settings_backup_preview_has_settings">앱 설정 포함</string>
+    <string name="settings_backup_preview_snapshot_chats">대화 및 앱 데이터</string>
+    <string name="settings_backup_preview_snapshot_summaries">대화 요약</string>
+    <string name="settings_backup_preview_snapshot_facts">기억 항목</string>
+    <string name="settings_backup_preview_declared">개수는 백업에 기록된 값입니다.</string>
+    <string name="settings_backup_preview_legacy">이전 형식의 백업은 덮어쓰기로만 복원할 수 있습니다.</string>
+    <string name="settings_backup_preview_password_error">이 백업의 비밀번호를 확인하고 다시 시도하세요.</string>
     <string name="settings_backup_import">백업 가져오기</string>
     <string name="settings_backup_export_success">내보내기 성공: %1$d 세션/%2$d 메시지</string>
     <string name="settings_backup_export_failed">내보내기 실패: %1$s</string>
@@ -393,9 +409,8 @@
     <string name="settings_provider_clear_keys">모두 지우기</string>
     <string name="settings_provider_keys_count">키 %1$d개 구성됨</string>
     <string name="settings_provider_remove_key">이 키 삭제</string>
-    <string name="settings_provider_test_connection_endpoint">테스트 후 자동 감지</string>
-    <string name="settings_provider_test_connection_endpoint_sub">각 프로토콜을 시도하고 되는 것을 저장합니다</string>
-    <string name="settings_provider_test_success_chat_ok">연결 정상 · %1$s 응답 확인</string>
+    <string name="settings_provider_test_connection_endpoint">연결 확인</string>
+    <string name="settings_provider_test_success_chat_ok">%1$s 응답 확인</string>
     <string name="settings_rag_config_read_failed">설정을 읽지 못했습니다</string>
     <string name="settings_provider_clear_models">모두 지우기</string>
     <string name="settings_mcp_add_action">서버 추가</string>

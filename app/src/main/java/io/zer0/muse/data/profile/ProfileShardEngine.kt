@@ -265,9 +265,11 @@ object ProfileShardEngine {
         return matched
     }
 
+    private val QUERY_TERM = Regex("""[a-z0-9_]{2,}""")
+
     private fun extractQueryTerms(queryLower: String): Set<String> {
         val terms = linkedSetOf<String>()
-        Regex("""[a-z0-9_]{2,}""").findAll(queryLower).forEach { terms += it.value }
+        QUERY_TERM.findAll(queryLower).forEach { terms += it.value }
         val cjkRun = StringBuilder()
         for (ch in queryLower) {
             if (ch.code > 0x7F && ch.isLetterOrDigit()) {

@@ -2,6 +2,7 @@
 
 package io.zer0.muse.ui.agentbot
 
+import io.zer0.muse.ui.common.form.MuseTextAction
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -38,8 +39,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +78,10 @@ import io.github.fletchmckee.liquid.rememberLiquidState
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.common.Logger
 import io.zer0.muse.R
+import io.zer0.muse.automation.tools.DeviceWorkflowCheckpointState
+import io.zer0.muse.automation.tools.DeviceWorkflowPause
+import io.zer0.muse.automation.tools.DeviceWorkflowRecovery
+import io.zer0.muse.automation.ui.WorkflowResolutionDialog
 import io.zer0.muse.data.agentbot.AgentBotError
 import io.zer0.muse.data.agentbot.AgentBotScopeState
 import io.zer0.muse.data.agentbot.AgentBotUiState
@@ -86,6 +93,8 @@ import io.zer0.muse.data.agentbot.ReconnectActionKind
 import io.zer0.muse.data.agentbot.ReconnectCardPayload
 import io.zer0.muse.data.computenode.ComputeNodeMode
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
+import io.zer0.muse.ui.navigation.LocalNativeChatLinkSource
+import io.zer0.muse.ui.navigation.NativeChatLinkSource
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
@@ -110,6 +119,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import org.koin.core.context.GlobalContext
 
 /**
  * 沉浸式个人智能体主画布（Messaging-First + Generative UI）。
@@ -139,6 +149,8 @@ fun AgentBotScreen(
     onOpenArtifactCenter: (() -> Unit)? = null,
     onSwitchAssistant: ((String) -> Unit)? = null,
     onOpenGroupChats: (() -> Unit)? = null,
+    onOpenCollaboration: (() -> Unit)? = null,
+    onOpenAgentInbox: (() -> Unit)? = null,
     topOverlayInset: Dp = MuseSpacing.xxs,
     showFloatingHeader: Boolean = true,
     externalWorkbenchTab: AgentWorkbenchTab? = null,
@@ -163,7 +175,12 @@ fun AgentBotScreen(
     val taskDetails by viewModel.taskDetails.collectAsStateWithLifecycle()
     val candidatePreview by viewModel.candidatePreview.collectAsStateWithLifecycle()
     val sandboxLogs by viewModel.sandboxLogs.collectAsStateWithLifecycle()
-    val activeVirtualDisplay by viewModel.activeVirtualDisplay.collectAsStateWithLifecycle()
+    val activeVirtualDisplays by viewModel.activeVirtualDisplays.collectAsStateWithLifecycle()
+    val displaysByRecentActivity = remember(activeVirtualDisplays) {
+        activeVirtualDisplays.values.sortedBy { it.updatedAt }
+    }
+    val activeVirtualDisplay = displaysByRecentActivity.lastOrNull()
+    val activeVirtualDisplayByTask = remember(displaysByRecentActivity) { displaysByRecentActivity.associateBy { it.taskId } }
     val remoteBrowser by viewModel.remoteBrowser.collectAsStateWithLifecycle()
     var showRemoteBrowser by rememberSaveable { mutableStateOf(false) }
     val modelRoutes by viewModel.modelRoutes.collectAsStateWithLifecycle()
@@ -173,6 +190,12 @@ fun AgentBotScreen(
     val spaces by viewModel.spacesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val refreshingSpaceIds by viewModel.refreshingSpaceIds.collectAsStateWithLifecycle()
     val teachState by viewModel.teachState.collectAsStateWithLifecycle()
+    val teachReview by viewModel.teachReview.collectAsStateWithLifecycle()
+    val preferenceDraft by viewModel.preferenceDraft.collectAsStateWithLifecycle()
+    val replyPreference by viewModel.replyPreference.collectAsStateWithLifecycle()
+    val replyPreferenceEditor by viewModel.replyPreferenceEditor.collectAsStateWithLifecycle()
+    val chatSkillDraft by viewModel.chatSkillDraft.collectAsStateWithLifecycle()
+    val selectedChatSkill by viewModel.selectedChatSkill.collectAsStateWithLifecycle()
     val assistants by viewModel.assistantsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val channels by viewModel.channelsFlow.collectAsStateWithLifecycle()
     val squadIdentities by viewModel.squadIdentityBindings.collectAsStateWithLifecycle()
@@ -188,6 +211,8 @@ fun AgentBotScreen(
     val deepThinkingLevel by viewModel.deepThinkingLevel.collectAsStateWithLifecycle()
     val asrConfig by viewModel.asrConfig.collectAsStateWithLifecycle()
     val asrState by viewModel.asrState.collectAsStateWithLifecycle()
+    val taskVoiceDraft by viewModel.taskVoiceDraft.collectAsStateWithLifecycle()
+    val taskSteeringSelection by viewModel.taskSteeringSelection.collectAsStateWithLifecycle()
     val localModelReady by io.zer0.muse.asr.local.LocalModelStoreBridge.readyFlow.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
@@ -199,6 +224,8 @@ fun AgentBotScreen(
         systemRecognizerAvailable = systemRecognizerAvailable,
     )
     var systemRecording by remember { mutableStateOf(false) }
+    var systemSpeechTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var systemSpeechInFlight by rememberSaveable { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     val voiceUnavailableText = stringResource(R.string.agent_hub_voice_unavailable)
@@ -228,21 +255,18 @@ fun AgentBotScreen(
         }
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        uris.forEach { uri ->
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }.onFailure { Logger.w("AgentBotScreen", "图片读取授权无法持久化: ${it.message}", it) }
-            viewModel.addPendingImage(uri, context)
-        }
-    }
+    val pickVisualMedia = io.zer0.muse.ui.chat.rememberVisualAttachmentPicker(
+        maxItems = AgentBotUiState.MAX_PENDING_IMAGES,
+        currentRecipient = viewModel::composerRecipient,
+        onSelected = { request, uris -> viewModel.addPendingImages(request.recipient, uris, context) },
+    )
 
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val target = systemSpeechTarget
+        systemSpeechTarget = null
+        systemSpeechInFlight = false
         val spoken = SpeechInput.parseResult(result.resultCode, result.data?.extras)
-        if (!spoken.isNullOrBlank()) {
-            val merged = if (composer.text.isBlank()) spoken else "${composer.text.trimEnd()} $spoken"
-            viewModel.onComposerTextChange(merged)
-        }
+        if (spoken != null) viewModel.applySystemVoiceDraft(target, spoken)
     }
 
     val projection = when (val state = scopeState) {
@@ -257,6 +281,7 @@ fun AgentBotScreen(
 
     var deleteTarget by remember { mutableStateOf<AgentBotUiState.PublishedMessage?>(null) }
     var workbenchTab by rememberSaveable { mutableStateOf<AgentWorkbenchTab?>(null) }
+    var workbenchPreviewId by rememberSaveable { mutableStateOf<Int?>(null) }
     var showComputeNodeSetup by rememberSaveable { mutableStateOf(false) }
     var sshRepairTarget by remember { mutableStateOf<RemoteComputeNodeEntity?>(null) }
     var showKnowledgePicker by rememberSaveable { mutableStateOf(false) }
@@ -266,7 +291,10 @@ fun AgentBotScreen(
         val browser = remoteBrowser
         when {
             browser != null && browser.taskId == taskId -> showRemoteBrowser = true
-            activeVirtualDisplay?.taskId == taskId -> workbenchTab = AgentWorkbenchTab.FOLLOW_UP
+            taskId in activeVirtualDisplayByTask -> {
+                workbenchPreviewId = activeVirtualDisplayByTask[taskId]?.displayId
+                workbenchTab = AgentWorkbenchTab.FOLLOW_UP
+            }
             viewModel.hasOnlineComputeNode() -> {
                 showRemoteBrowser = true
                 viewModel.openRemoteBrowserForTask(taskId)
@@ -353,7 +381,6 @@ fun AgentBotScreen(
     }
     val resolvedAvatar = avatarUri?.takeIf { it.isNotBlank() }
         ?: activeAssistant?.avatarImageUrl?.takeIf { it.isNotBlank() }
-    val visibleModel = modelName.ifBlank { stringResource(R.string.agent_screen_model_missing) }
 
     val inProgressTasks = projection?.inProgress.orEmpty()
     val needsActionTasks = projection?.needsAction.orEmpty()
@@ -456,6 +483,7 @@ fun AgentBotScreen(
     val chatGradient by (settingsRepo?.chatGradientFlow ?: flowOf(null))
         .collectAsStateWithLifecycle(initialValue = null)
     val boundSessionId by viewModel.boundSessionId.collectAsStateWithLifecycle()
+    var showWorkspaceScope by remember(boundSessionId, composer.botId) { mutableStateOf(false) }
     val isDarkTheme = io.zer0.muse.ui.theme.LocalIsDarkTheme.current
     val effectiveGlobalBackground = if (isDarkTheme && !darkChatBackground.isNullOrBlank()) {
         darkChatBackground
@@ -606,36 +634,53 @@ fun AgentBotScreen(
                         // 对话气泡 + 锚定动态任务卡 + 锚定后续建议卡
                         items(transcript, key = { it.messageId }) { message ->
                             Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-                                AgentMessageBubble(
-                                    message = message,
-                                    reactions = annotationsByMsg[message.messageId].orEmpty(),
-                                    chatPreferences = chatPreferences,
-                                    modelLabel = visibleModel,
-                                    onCopy = {
-                                        val cleanCopy = io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(message.text)
-                                        clipboard?.setPrimaryClip(ClipData.newPlainText(null, cleanCopy))
-                                        MuseToast.show(copiedToastText)
-                                    },
-                                    onRetry = { viewModel.retryMessage(message.messageId) },
-                                    onDelete = { deleteTarget = message },
-                                    onReact = { emoji -> viewModel.reactToMessage(message.messageId, emoji) },
-                                    onRemoveReaction = viewModel::removeAnnotation,
-                                    onQuote = {
-                                        viewModel.setQuotedMessage(message)
-                                    },
-                                    onEdit = {
-                                        viewModel.startEditingMessage(message)
-                                    },
-                                    onSaveAsRoutine = {
-                                        val title = message.text.lineSequence().firstOrNull().orEmpty().take(24)
-                                            .ifBlank { resolvedName }
-                                        viewModel.createRoutine(title = title, goalPrompt = message.text)
-                                        MuseToast.show(savedRoutineToastText)
-                                    },
-                                    onOpenMediaViewer = { images, index ->
-                                        viewerMedia = images to index
-                                    },
-                                )
+                                val nativeLinkSource = if (message.role == AgentBotUiState.Role.BOT) {
+                                    NativeChatLinkSource(message.messageId) { taskId, sessionId ->
+                                        val sameSession = viewModel.boundSessionId.value == sessionId
+                                        if (sameSession) (onOpenTask ?: viewModel::openTaskDetails)(taskId)
+                                        sameSession
+                                    }
+                                } else {
+                                    null
+                                }
+                                CompositionLocalProvider(LocalNativeChatLinkSource provides nativeLinkSource) {
+                                    AgentMessageBubble(
+                                        message = message,
+                                        reactions = annotationsByMsg[message.messageId].orEmpty(),
+                                        chatPreferences = chatPreferences,
+                                        onCopy = {
+                                            val cleanCopy = io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(message.text)
+                                            clipboard?.setPrimaryClip(ClipData.newPlainText(null, cleanCopy))
+                                            MuseToast.show(copiedToastText)
+                                        },
+                                        onRetry = { viewModel.retryMessage(message.messageId) },
+                                        onDelete = { deleteTarget = message },
+                                        onReact = { emoji -> viewModel.reactToMessage(message.messageId, emoji) },
+                                        onRemoveReaction = viewModel::removeAnnotation,
+                                        onQuote = {
+                                            viewModel.setQuotedMessage(message)
+                                        },
+                                        onEdit = {
+                                            viewModel.startEditingMessage(message)
+                                        },
+                                        onSavePreference = { viewModel.beginExplicitPreferenceFromMessage(message.messageId) },
+                                        onSaveSkill = { viewModel.beginChatSkill(message.messageId) },
+                                        onSaveAsRoutine = {
+                                            val title = message.text.lineSequence().firstOrNull().orEmpty().take(24)
+                                                .ifBlank { resolvedName }
+                                            coroutineScope.launch {
+                                                if (viewModel.createRoutine(title = title, goalPrompt = message.text)) {
+                                                    MuseToast.show(savedRoutineToastText)
+                                                } else {
+                                                    MuseToast.show(context.getString(R.string.common_save_failed))
+                                                }
+                                            }
+                                        },
+                                        onOpenMediaViewer = { images, index ->
+                                            viewerMedia = images to index
+                                        },
+                                    )
+                                }
 
                                 if (chatPreferences.agentShowPlanCards) {
                                     tasksByAnchor[message.messageId].orEmpty().forEach { taskRow ->
@@ -644,11 +689,13 @@ fun AgentBotScreen(
                                             onOpenDetails = onOpenTask ?: viewModel::openTaskDetails,
                                             onOpenComputer = { openComputerForTask(taskRow.taskId) },
                                             onSteer = viewModel::steerTask,
+                                            onOpenSteeringQueue = viewModel::openTaskSteeringQueue,
+                                            onVoiceSteer = viewModel::openTaskVoiceDraft,
                                             onSaveAsRoutine = { taskId -> viewModel.saveTaskAsRoutine(taskId) },
                                             onContinue = viewModel::continueTask,
                                             onRetry = viewModel::retryTask,
                                             onCancel = viewModel::cancelTask,
-                                            activeVirtualDisplay = activeVirtualDisplay?.takeIf { it.taskId == taskRow.taskId },
+                                            activeVirtualDisplay = activeVirtualDisplayByTask[taskRow.taskId],
                                             onOpenVirtualDisplay = { workbenchTab = AgentWorkbenchTab.FOLLOW_UP },
                                             remoteBrowser = remoteBrowser?.takeIf { it.taskId == taskRow.taskId },
                                             onOpenRemoteBrowser = { showRemoteBrowser = true },
@@ -681,11 +728,13 @@ fun AgentBotScreen(
                                     onOpenDetails = onOpenTask ?: viewModel::openTaskDetails,
                                     onOpenComputer = { openComputerForTask(taskRow.taskId) },
                                     onSteer = viewModel::steerTask,
+                                    onOpenSteeringQueue = viewModel::openTaskSteeringQueue,
+                                    onVoiceSteer = viewModel::openTaskVoiceDraft,
                                     onSaveAsRoutine = { taskId -> viewModel.saveTaskAsRoutine(taskId) },
                                     onContinue = viewModel::continueTask,
                                     onRetry = viewModel::retryTask,
                                     onCancel = viewModel::cancelTask,
-                                    activeVirtualDisplay = activeVirtualDisplay?.takeIf { it.taskId == taskRow.taskId },
+                                    activeVirtualDisplay = activeVirtualDisplayByTask[taskRow.taskId],
                                     onOpenVirtualDisplay = { workbenchTab = AgentWorkbenchTab.FOLLOW_UP },
                                     remoteBrowser = remoteBrowser?.takeIf { it.taskId == taskRow.taskId },
                                     onOpenRemoteBrowser = { showRemoteBrowser = true },
@@ -699,11 +748,13 @@ fun AgentBotScreen(
                                     onOpenDetails = onOpenTask ?: viewModel::openTaskDetails,
                                     onOpenComputer = { openComputerForTask(taskRow.taskId) },
                                     onSteer = viewModel::steerTask,
+                                    onOpenSteeringQueue = viewModel::openTaskSteeringQueue,
+                                    onVoiceSteer = viewModel::openTaskVoiceDraft,
                                     onSaveAsRoutine = { taskId -> viewModel.saveTaskAsRoutine(taskId) },
                                     onContinue = viewModel::continueTask,
                                     onRetry = viewModel::retryTask,
                                     onCancel = viewModel::cancelTask,
-                                    activeVirtualDisplay = activeVirtualDisplay?.takeIf { it.taskId == taskRow.taskId },
+                                    activeVirtualDisplay = activeVirtualDisplayByTask[taskRow.taskId],
                                     onOpenVirtualDisplay = { workbenchTab = AgentWorkbenchTab.FOLLOW_UP },
                                     remoteBrowser = remoteBrowser?.takeIf { it.taskId == taskRow.taskId },
                                     onOpenRemoteBrowser = { showRemoteBrowser = true },
@@ -893,18 +944,23 @@ fun AgentBotScreen(
                         onToggleDeepThinking = viewModel::toggleDeepThinking,
                         onCycleDeepThinkingLevel = viewModel::cycleDeepThinkingLevel,
                         onOpenKnowledgePicker = { showKnowledgePicker = true },
+                        replyPreference = replyPreference?.value,
+                        onOpenReplyPreference = viewModel::openReplyPreferenceEditor,
+                        onClearReplyPreference = viewModel::clearReplyPreference,
+                        selectedSkillName = selectedChatSkill?.value?.name,
+                        onClearSelectedSkill = viewModel::clearSelectedChatSkill,
+                        onOpenWorkspaceScope = if (boundSessionId.isNotBlank()) ({ showWorkspaceScope = true }) else null,
                         onPreviewPendingImage = { index ->
                             val images = composer.pendingImages.map { "data:image/jpeg;base64,$it" }
                             if (images.isNotEmpty()) viewerMedia = images to index
                         },
                         onSend = viewModel::send,
                         onStopReply = viewModel::stopReply,
-                        onPickImages = {
-                            imagePicker.launchSafely(arrayOf("image/*"), context)
-                        },
+                        onPickImages = { pickVisualMedia(false, false) },
                         onPickGalleryImage = { uri -> viewModel.addPendingImage(uri, context) },
                         onRemoveImage = viewModel::removePendingImage,
-                        onStartRecording = {
+                        onStartRecording = startRecording@{
+                            if (systemSpeechInFlight) return@startRecording false
                             if (viewModel.shouldUseApiRecording()) {
                                 val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
                                     context,
@@ -915,7 +971,7 @@ fun AgentBotScreen(
                                     if (!ok) {
                                         val err = viewModel.asrState.value.errorMessage
                                             ?.takeIf { it.isNotBlank() }
-                                            ?: context.getString(R.string.asr_missing_api_key_error)
+                                            ?: voiceUnavailableText
                                         MuseToast.show(err)
                                     }
                                     ok
@@ -928,6 +984,7 @@ fun AgentBotScreen(
                                     false
                                 }
                             } else if (SpeechInput.isAvailable(context)) {
+                                systemSpeechTarget = viewModel.composerRecipient() ?: return@startRecording false
                                 systemRecording = true
                                 true
                             } else {
@@ -936,23 +993,29 @@ fun AgentBotScreen(
                             }
                         },
                         onStopRecording = {
-                            if (viewModel.shouldUseApiRecording()) {
-                                viewModel.stopStreamingAsrAndSend()
+                            if (!systemRecording) {
+                                viewModel.stopStreamingAsr()
                             } else {
                                 systemRecording = false
-                                runCatching {
-                                    voiceLauncher.launch(SpeechInput.createIntent(voiceRecordingPrompt))
-                                }.onFailure {
-                                    Logger.w("AgentBotScreen", "拉起语音输入失败: ${it.message}")
-                                    MuseToast.show(voiceUnavailableText)
+                                val target = systemSpeechTarget
+                                if (!systemSpeechInFlight && target != null && target == viewModel.composerRecipient()) {
+                                    systemSpeechInFlight = voiceLauncher.launchSafely(
+                                        SpeechInput.createIntent(voiceRecordingPrompt),
+                                        context,
+                                        voiceUnavailableText,
+                                    )
+                                    if (!systemSpeechInFlight) systemSpeechTarget = null
+                                } else {
+                                    systemSpeechTarget = null
                                 }
                             }
                         },
                         onCancelRecording = {
-                            if (viewModel.shouldUseApiRecording()) {
+                            if (!systemRecording) {
                                 viewModel.cancelStreamingAsr()
                             } else {
                                 systemRecording = false
+                                systemSpeechTarget = null
                             }
                         },
                         onOpenWorkbench = { workbenchTab = AgentWorkbenchTab.FOLLOW_UP },
@@ -1034,7 +1097,8 @@ fun AgentBotScreen(
             currentBotId = composer.botId.ifBlank { AgentBotViewModel.DEFAULT_BOT_ID },
             projection = projection,
             sandboxLogs = sandboxLogs,
-            activeVirtualDisplay = activeVirtualDisplay,
+            activeVirtualDisplays = displaysByRecentActivity.asReversed(),
+            initialPreviewDisplayId = workbenchPreviewId,
             modelRoutes = modelRoutes,
             providers = providers,
             routines = routines,
@@ -1093,9 +1157,14 @@ fun AgentBotScreen(
                 showRemoteBrowser = true
                 viewModel.openRemoteBrowser(nodeId)
             },
-            onDismiss = { workbenchTab = null },
+            onDismiss = {
+                workbenchPreviewId = null
+                workbenchTab = null
+            },
             onOpenTask = onOpenTask ?: viewModel::openTaskDetails,
             onSteerTask = viewModel::steerTask,
+            onOpenSteeringQueue = viewModel::openTaskSteeringQueue,
+            onVoiceSteerTask = viewModel::openTaskVoiceDraft,
             onSaveTaskAsRoutine = { taskId -> viewModel.saveTaskAsRoutine(taskId) },
             onContinueTask = viewModel::continueTask,
             onRetryTask = viewModel::retryTask,
@@ -1122,6 +1191,8 @@ fun AgentBotScreen(
             onToggleChannelForBot = viewModel::toggleChannelForBot,
             onRefreshChannels = viewModel::refreshChannels,
             onOpenGroupChats = onOpenGroupChats,
+            onOpenCollaboration = onOpenCollaboration,
+            onOpenAgentInbox = onOpenAgentInbox,
             onOpenCandidate = onOpenArtifact ?: viewModel::openCandidatePreview,
             onDiscardCandidate = viewModel::discardCandidate,
             onCheckWatcherNow = viewModel::checkWatcherNow,
@@ -1135,6 +1206,35 @@ fun AgentBotScreen(
             onDismissCard = viewModel::dismissCard,
             onOpenArtifactCenter = onOpenArtifactCenter,
         )
+    }
+
+    teachReview?.let { review ->
+        TeachSkillReviewDialog(
+            review = review,
+            onDismiss = viewModel::dismissTeachReview,
+            onSave = viewModel::saveTeachReview,
+        )
+    }
+
+    preferenceDraft?.let { draft ->
+        ExplicitPreferenceDialog(
+            draft = draft,
+            onDismiss = viewModel::dismissExplicitPreference,
+            onSave = viewModel::saveExplicitPreference,
+        )
+    }
+    replyPreferenceEditor?.let { editor ->
+        ReplyPreferenceDialog(
+            editor = editor,
+            onDismiss = viewModel::dismissReplyPreferenceEditor,
+            onAttach = viewModel::attachReplyPreference,
+        )
+    }
+    chatSkillDraft?.let { draft ->
+        ChatSkillEditorDialog(draft, onDismiss = viewModel::dismissChatSkill, onSave = viewModel::saveChatSkill)
+    }
+    if (showWorkspaceScope && boundSessionId.isNotBlank()) {
+        io.zer0.muse.ui.workspace.SessionWorkspaceScopeDialog(boundSessionId, onDismiss = { showWorkspaceScope = false })
     }
 
     if (showComputeNodeSetup) {
@@ -1212,9 +1312,27 @@ fun AgentBotScreen(
         )
     }
 
+    taskVoiceDraft?.let { draft ->
+        TaskVoiceDraftDialog(draft, asrState, asrConfig.provider, viewModel)
+    }
+    taskSteeringSelection?.let { selection ->
+        TaskSteeringQueueDialog(selection, viewModel)
+    }
+
     taskDetails?.let { details ->
         val needsDecision = details.status == io.zer0.muse.data.agentbot.BotTaskStatus.NEEDS_USER
-        var decisionDraft by remember(details.taskId) { mutableStateOf("") }
+        val workflowId = details.deviceWorkflowId.takeIf { needsDecision }.orEmpty()
+        val recovery = remember(workflowId) {
+            if (workflowId.isBlank()) null else GlobalContext.getOrNull()?.getOrNull<DeviceWorkflowRecovery>()
+        }
+        val workflowState = key(workflowId) {
+            val states = remember(recovery, workflowId) {
+                recovery?.observeCheckpoint(workflowId) ?: flowOf(DeviceWorkflowCheckpointState.Unavailable)
+            }
+            states.collectAsStateWithLifecycle(initialValue = null).value
+        }
+        var selectedPause by remember(workflowId) { mutableStateOf<DeviceWorkflowPause?>(null) }
+        var decisionDraft by remember(details.taskId, details.decisionRunId, details.taskRevision) { mutableStateOf("") }
         MuseDialog(
             onDismissRequest = viewModel::closeTaskDetails,
             title = stringResource(R.string.agent_screen_task_details),
@@ -1248,7 +1366,14 @@ fun AgentBotScreen(
                     details.candidateRefs.forEach { candidate ->
                         Text(candidate, style = MaterialTheme.typography.bodySmall)
                     }
-                    if (needsDecision) {
+                    if (workflowId.isNotBlank()) {
+                        when (workflowState) {
+                            is DeviceWorkflowCheckpointState.Pending -> MuseTextAction(text = stringResource(R.string.workflow_recovery_review_step), onClick = { selectedPause = workflowState.pause })
+                            DeviceWorkflowCheckpointState.Ready -> Text(stringResource(R.string.workflow_recovery_task_ready))
+                            DeviceWorkflowCheckpointState.Unavailable -> Text(stringResource(R.string.workflow_recovery_task_unavailable))
+                            DeviceWorkflowCheckpointState.Busy, null -> Text(stringResource(R.string.workflow_recovery_task_checking))
+                        }
+                    } else if (needsDecision) {
                         io.zer0.muse.ui.common.form.MuseTextField(
                             value = decisionDraft,
                             onValueChange = { decisionDraft = it },
@@ -1259,16 +1384,18 @@ fun AgentBotScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    AgentTaskHistory(details, viewModel::openTaskOutput)
                 }
             },
-            confirmText = if (needsDecision) {
-                stringResource(R.string.agent_task_decision_continue)
-            } else {
-                stringResource(R.string.common_close)
+            confirmText = when {
+                workflowId.isNotBlank() -> stringResource(R.string.workflow_recovery_continue)
+                needsDecision -> stringResource(R.string.agent_task_decision_continue)
+                else -> stringResource(R.string.common_close)
             },
+            confirmEnabled = workflowId.isBlank() || workflowState == DeviceWorkflowCheckpointState.Ready,
             onConfirm = {
                 if (needsDecision) {
-                    viewModel.resolveNeedsDecision(details.taskId, decisionDraft)
+                    viewModel.resolveNeedsDecision(details.taskId, decisionDraft, details.decisionRunId, details.taskRevision)
                 } else {
                     viewModel.closeTaskDetails()
                 }
@@ -1276,14 +1403,23 @@ fun AgentBotScreen(
             dismissText = if (needsDecision) stringResource(R.string.common_close) else null,
             onDismiss = if (needsDecision) viewModel::closeTaskDetails else null,
         )
+        val pause = selectedPause
+        if (pause != null && recovery != null) {
+            WorkflowResolutionDialog(pause, recovery, inTaskDetails = true, onClose = { selectedPause = null })
+        }
     }
 
     candidatePreview?.let { preview ->
         val context = LocalContext.current
-        val (mode, lang) = remember(preview.targetRef) {
-            io.zer0.muse.ui.artifact.inferRenderModeFromFileName(preview.targetRef)
+        val (mode, lang) = remember(preview.targetRef, preview.workspaceOutput) {
+            val inferred = io.zer0.muse.ui.artifact.inferRenderModeFromFileName(preview.targetRef)
+            if (preview.workspaceOutput && inferred.first == io.zer0.muse.ui.artifact.ArtifactRenderMode.RichWeb) {
+                io.zer0.muse.ui.artifact.ArtifactRenderMode.PlainText to null
+            } else {
+                inferred
+            }
         }
-        val stateLine = stringResource(
+        val stateLine = if (preview.workspaceOutput) stringResource(R.string.agent_history_file_current) else stringResource(
             R.string.agent_screen_candidate_review_state,
             preview.taskRevision,
             candidateStateLabel(preview.verificationState),
@@ -1293,7 +1429,9 @@ fun AgentBotScreen(
         } else {
             stateLine
         }
-        if (mode == io.zer0.muse.ui.artifact.ArtifactRenderMode.RichWeb) {
+        if (preview.generatedFileTitle != null) {
+            AgentGeneratedFilePreview(preview, stateLine, viewModel::closeCandidatePreview)
+        } else if (mode == io.zer0.muse.ui.artifact.ArtifactRenderMode.RichWeb) {
             androidx.compose.ui.window.Dialog(
                 onDismissRequest = viewModel::closeCandidatePreview,
                 properties = androidx.compose.ui.window.DialogProperties(
@@ -1589,6 +1727,10 @@ private fun agentErrorLabel(error: AgentBotError): String = when (error) {
     AgentBotError.ATTACHMENT_LIMIT ->
         stringResource(R.string.agent_screen_attachment_limit, AgentBotUiState.MAX_PENDING_IMAGES)
     AgentBotError.HISTORY_LOAD_FAILED -> stringResource(R.string.agent_screen_history_load_failed)
+    AgentBotError.TASK_HISTORY_READ_FAILED -> stringResource(R.string.agent_history_read_failed)
+    AgentBotError.TASK_OUTPUT_UNAVAILABLE -> stringResource(R.string.agent_history_output_unavailable)
+    AgentBotError.CANDIDATE_UNAVAILABLE -> stringResource(R.string.agent_history_candidate_unavailable)
+    AgentBotError.SELECTED_SKILL_UNAVAILABLE -> stringResource(R.string.agent_chat_skill_unavailable)
 }
 
 @Composable

@@ -210,6 +210,13 @@ class GroupChatScheduler(
         }
     }
 
+    /** 删除前使用：取消并等待本群全部真实 Job 退出，不影响其他群与单聊。 */
+    suspend fun stopAndAwaitGroup(chatId: String) {
+        listOf(GC_KEY_RR, GC_KEY_WHISPER, GC_KEY_VOTE, GC_KEY_SUMMARY, GC_KEY_REGENERATE).forEach { kind ->
+            chatGenerationManager.stopAndAwait(groupGenKey(chatId, kind))
+        }
+    }
+
     /** v1.111: 是否有指定群聊的活跃生成(用于防重入)。v1.113: 改为按 chatId 精确检查。
      *  审查修复 (2.0 A-14): 检查全部功能 key(任一功能进行中都视为活跃)。 */
     fun hasActiveGeneration(chatId: String): Boolean = listOf(GC_KEY_RR, GC_KEY_WHISPER, GC_KEY_VOTE, GC_KEY_SUMMARY, GC_KEY_REGENERATE)

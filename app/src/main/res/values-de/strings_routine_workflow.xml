@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="routine_workflow_mode">Schrittweise ausführen</string>
+    <string name="routine_workflow_steps">Schritte</string>
+    <string name="routine_workflow_step_limit">Gib 2–20 Schritte ein, einen pro Zeile. Pro Schritt sind bis zu 2.000 Zeichen möglich.</string>
+    <string name="routine_workflow_input">Eingabe für diesen Lauf (optional)</string>
+    <string name="routine_workflow_paused">Pausiert</string>
+    <string name="routine_workflow_pausing">Pause nach diesem Schritt vorgemerkt</string>
+    <string name="routine_workflow_pause">Nach diesem Schritt pausieren</string>
+    <string name="routine_workflow_stop">Ablauf stoppen</string>
+    <string name="routine_workflow_stop_message">Stoppt diesen und alle weiteren Schritte. Bereits ausgeführte Aktionen bleiben wirksam.</string>
+    <string name="routine_workflow_review_message">Prüfe zuerst das Ergebnis. Beim Wiederholen können bereits ausgeführte Aktionen erneut stattfinden.</string>
+    <string name="routine_workflow_read_failed">Die Schritte für diesen Lauf konnten nicht geladen werden.</string>
+    <string name="routine_workflow_update_failed">Der Lauf wurde geändert oder konnte nicht aktualisiert werden. Öffne ihn erneut.</string>
+    <string name="routine_workflow_result">Ergebnis der Ausführung</string>
+    <string name="routine_workflow_result_entered">Ergebnis manuell eingetragen</string>
+    <string name="routine_workflow_step_skipped">Schritt übersprungen</string>
+    <string name="routine_workflow_retry_confirmed">Wiederholung bestätigt</string>
+    <string name="routine_workflow_summary_complete">„%1$s“ wurde abgeschlossen.</string>
+    <string name="routine_workflow_summary_partial">„%1$s“ wurde beendet. Übersprungene Schritte: %2$d.</string>
+    <string name="routine_workflow_notice_complete">Automatisierung abgeschlossen</string>
+    <string name="routine_workflow_notice_partial">Automatisierung mit übersprungenen Schritten beendet</string>
+    <string name="routine_workflow_result_unavailable">Dieser Ausführungseintrag ist nicht mehr verfügbar.</string>
+    <string name="routine_workflow_find_run">Nach Ausführungs-ID suchen</string>
+    <string name="routine_workflow_lookup_no_match">Keine passenden Ausführungen.</string>
+</resources>

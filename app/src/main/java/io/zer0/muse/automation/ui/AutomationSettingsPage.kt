@@ -54,6 +54,7 @@ import io.zer0.muse.automation.core.AutonomousAccessibilityGrant
 import io.zer0.muse.automation.vdisplay.VirtualDisplayHandoffRegistry
 import io.zer0.muse.data.AutomationSettingsStore
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.agentbot.AgentModelRouter
 import io.zer0.muse.permission.PermissionCoordinator
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.common.feedback.MuseToast
@@ -109,10 +110,14 @@ fun AutomationSettingsPage(
         ?: remember { mutableStateOf(false) }
     val automationEnabled by settings?.automationEnabledFlow?.collectAsStateWithLifecycle(initialValue = true)
         ?: remember { mutableStateOf(true) }
-    val visionEnabled by settings?.visionEnabledFlow?.collectAsStateWithLifecycle(initialValue = false)
-        ?: remember { mutableStateOf(false) }
-    val visionModelId by settings?.visionModelIdFlow?.collectAsStateWithLifecycle(initialValue = null)
-        ?: remember { mutableStateOf<String?>(null) }
+    val activeProviderId = settings?.activeProviderIdFlow?.collectAsStateWithLifecycle(initialValue = null)?.value
+    val selectedModelId = settings?.selectedModelIdFlow?.collectAsStateWithLifecycle(initialValue = null)?.value
+    val providers = settings?.providersFlow?.collectAsStateWithLifecycle(initialValue = emptyList())?.value.orEmpty()
+    val router = remember { KoinJavaComponent.getOrNull<AgentModelRouter>(AgentModelRouter::class.java) }
+    val routes = router?.snapshot?.collectAsStateWithLifecycle()?.value ?: AgentModelRouter.Snapshot()
+    val visionBinding = AgentModelRouter.deviceVisionBinding(routes, providers, activeProviderId, selectedModelId)
+    val visionRoute = AgentModelRouter.inspect(AgentModelRouter.Role.VISION, visionBinding, providers)
+    val visionModelId = (visionRoute as? AgentModelRouter.Route.Selected)?.model?.name
 
     var handoffExpanded by remember { mutableStateOf<Int?>(null) }
     val permissionState by manager.permissionState.collectAsStateWithLifecycle()
@@ -186,7 +191,6 @@ fun AutomationSettingsPage(
                         taskerEnabled = taskerEnabled,
                         permissionState = permissionState,
                         a11yDead = a11yDead,
-                        visionEnabled = visionEnabled,
                         visionModelId = visionModelId,
                         scope = scope,
                         onOpenPermissionWizard = onOpenPermissionWizard,
@@ -245,6 +249,7 @@ fun AutomationSettingsPage(
                 }
 
                 AutomationSubPage.ORCHESTRATION -> {
+                    item(key = "workflow-recovery") { DeviceWorkflowRecoverySection() }
                     orchestrationSubPage(
                         testing = testing,
                         testResult = testResult,
@@ -271,7 +276,6 @@ private fun LazyListScope.landingSubPage(
     taskerEnabled: Boolean,
     permissionState: AutomationManager.PermissionState,
     a11yDead: Boolean,
-    visionEnabled: Boolean,
     visionModelId: String?,
     scope: kotlinx.coroutines.CoroutineScope,
     onOpenPermissionWizard: () -> Unit,
@@ -337,7 +341,6 @@ private fun LazyListScope.landingSubPage(
         CapabilityReadinessDashboard(
             permissionState = permissionState,
             a11yDead = a11yDead,
-            visionEnabled = visionEnabled,
             visionModelId = visionModelId,
             onOpenAccessibility = {
                 manager.openSystemSettings(AutomationManager.SystemSettingsTarget.ACCESSIBILITY)
@@ -415,7 +418,6 @@ private fun LazyListScope.landingSubPage(
 private fun CapabilityReadinessDashboard(
     permissionState: AutomationManager.PermissionState,
     a11yDead: Boolean,
-    visionEnabled: Boolean,
     visionModelId: String?,
     onOpenAccessibility: () -> Unit,
     onOpenPermissionWizard: () -> Unit,
@@ -435,7 +437,7 @@ private fun CapabilityReadinessDashboard(
     } else {
         CheckState.FAIL
     }
-    val visionStatus = if (visionEnabled && !visionModelId.isNullOrBlank()) CheckState.PASS else CheckState.WARN
+    val visionStatus = if (!visionModelId.isNullOrBlank()) CheckState.PASS else CheckState.WARN
 
     CardGroup(title = { Text(stringResource(R.string.automation_readiness_title)) }) {
         item(
@@ -484,15 +486,20 @@ private fun CapabilityReadinessDashboard(
             supportingContent = {
                 Text(
                     text = when {
-                        !visionEnabled -> stringResource(R.string.automation_readiness_vision_off)
                         !visionModelId.isNullOrBlank() -> stringResource(R.string.automation_readiness_vision_on, visionModelId)
-                        else -> stringResource(R.string.automation_readiness_vision_on_unnamed)
+                        else -> stringResource(R.string.agent_route_vision_unavailable)
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             },
-            trailingContent = { ReadinessPill(visionStatus) },
+            trailingContent = {
+                if (visionStatus == CheckState.PASS) {
+                    ReadinessPill(visionStatus)
+                } else {
+                    StatusPill(stringResource(R.string.automation_vision_needs_setup), visionStatus)
+                }
+            },
         )
     }
 }

@@ -104,6 +104,9 @@ data object SettingsAsrRoute
 data object SettingsMcpRoute
 
 @Serializable
+data object McpMarketRoute
+
+@Serializable
 data class McpServerSettingsRoute(val serverId: String)
 
 @Serializable
@@ -346,9 +349,8 @@ data class GroupChatDetailRoute(val chatId: String)
 @Serializable
 data object ScheduledTasksRoute
 
-/** 通知点击后打开指定任务并自动展开执行历史。 */
 @Serializable
-data class ScheduledTaskRoute(val taskId: String)
+data class ScheduledTaskRoute(val taskId: String, val executionId: String? = null)
 
 @Serializable
 data object QuickNotesRoute

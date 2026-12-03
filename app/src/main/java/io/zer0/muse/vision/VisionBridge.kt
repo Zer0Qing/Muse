@@ -15,6 +15,7 @@ import io.zer0.ai.registry.ModelRegistry
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.agentbot.AgentModelRouter
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.util.retryOnNetworkError
 import kotlinx.coroutines.CancellationException
@@ -101,6 +102,7 @@ class VisionBridge(
     private val chatService: ChatService,
     private val settings: SettingsRepository,
     private val visionCache: VisionCache,
+    private val modelRouter: AgentModelRouter? = null,
 ) {
 
     companion object {
@@ -398,8 +400,9 @@ class VisionBridge(
         imageBase64: String,
         timeoutMs: Long = ANALYSIS_TIMEOUT_MS,
         systemPrompt: String? = null,
+        deviceControl: Boolean = false,
     ): String {
-        val (visionModel, visionProvider) = resolveVisionModelStrict()
+        val (visionModel, visionProvider) = resolveVisionModelStrict(deviceControl)
         val messages = buildVisionMessages(prompt, imageBase64, systemPrompt)
         return withTimeout(timeoutMs) {
             retryOnNetworkError(maxRetries = MAX_RETRIES, initialDelayMs = INITIAL_RETRY_DELAY_MS) {
@@ -413,48 +416,51 @@ class VisionBridge(
      *
      * [analyzeImage] 与 [askWithImage] 共用;日志前缀保持"视觉分析[..]"口径。
      */
-    private suspend fun resolveVisionModelStrict(): Pair<Model, ProviderConfig> {
+    private suspend fun resolveVisionModelStrict(deviceControl: Boolean = false): Pair<Model, ProviderConfig> {
         val enabled = settings.visionEnabledFlow.first()
-        if (!enabled) {
+        if (!deviceControl && !enabled) {
             Logger.w(TAG, "视觉分析[跳过]: 视觉辅助开关未开启")
             throw VisionAnalysisException("视觉辅助未启用(请在设置-视觉辅助中开启总开关)")
         }
 
-        val visionModelId = settings.visionModelIdFlow.first()
-        val visionProviderId = settings.visionProviderIdFlow.first()
-        if (visionModelId.isNullOrBlank() || visionProviderId.isNullOrBlank()) {
-            Logger.w(TAG, "视觉分析[跳过]: modelId=$visionModelId providerId=$visionProviderId")
-            throw VisionAnalysisException("视觉模型或供应商未配置(请在设置-视觉辅助中选择)")
-        }
-
-        val allProviders = settings.getAllProviders()
-        val visionProvider: ProviderConfig = allProviders.firstOrNull { it.id == visionProviderId }
-            ?: throw VisionAnalysisException("视觉供应商 $visionProviderId 未找到(可能已被删除)").also {
-                Logger.w(TAG, "视觉分析[跳过]: providerId=$visionProviderId 不在 ${allProviders.size} 个供应商中")
-            }
-
-        val rawVisionModel: Model = visionProvider.models.firstOrNull { it.id == visionModelId }
-            ?: throw VisionAnalysisException("视觉模型 $visionModelId 未找到(供应商 ${visionProvider.displayName} 共 ${visionProvider.models.size} 个模型)").also {
-                Logger.w(TAG, "视觉分析[跳过]: modelId=$visionModelId 不在供应商 ${visionProvider.displayName} 的模型列表中")
-            }
-
-        val visionModel = ModelRegistry.enhanceModel(rawVisionModel)
-        Logger.i(
-            TAG,
-            "视觉分析[配置]: model=${visionModel.id} supportsVision=${visionModel.supportsVisionInput()} " +
-                "inputModalities=${visionModel.inputModalities}",
-        )
-
-        if (!visionModel.supportsVisionInput()) {
-            throw VisionAnalysisException(
-                visionUnsupportedReason(
-                    providerName = visionProvider.displayName,
-                    modelId = visionModel.id,
-                    inputModalities = visionModel.inputModalities,
-                ),
+        val providers = settings.getAllProviders()
+        val binding = if (deviceControl) {
+            AgentModelRouter.deviceVisionBinding(
+                modelRouter?.snapshot?.value ?: AgentModelRouter.Snapshot(),
+                providers,
+                settings.activeProviderIdFlow.first(),
+                settings.selectedModelIdFlow.first(),
+            )
+        } else {
+            AgentModelRouter.visionBinding(
+                AgentModelRouter.Binding(), settings.visionProviderIdFlow.first(), settings.visionModelIdFlow.first(),
             )
         }
-        return visionModel to visionProvider
+        val route = AgentModelRouter.inspect(AgentModelRouter.Role.VISION, binding, providers)
+        return when (route) {
+            is AgentModelRouter.Route.Selected -> route.model to route.provider
+            AgentModelRouter.Route.Inherited -> throw VisionAnalysisException("请在视觉辅助设置中选择模型。")
+            is AgentModelRouter.Route.Unavailable -> {
+                val target = if (deviceControl) "Agent 工作台" else "视觉辅助设置"
+                val reason = when (route.issue) {
+                    AgentModelRouter.RouteIssue.PROVIDER_MISSING -> "供应商已移除"
+                    AgentModelRouter.RouteIssue.PROVIDER_DISABLED -> "供应商已停用"
+                    AgentModelRouter.RouteIssue.CREDENTIALS_MISSING -> "供应商缺少凭据"
+                    AgentModelRouter.RouteIssue.MODEL_MISSING -> "模型已移除"
+                    AgentModelRouter.RouteIssue.AMBIGUOUS_MODEL -> "多个供应商有同名模型"
+                    AgentModelRouter.RouteIssue.CAPABILITY -> {
+                        val provider = providers.firstOrNull { it.id == binding.providerId }
+                        val model = provider?.models?.firstOrNull { it.id == binding.modelId }?.let(ModelRegistry::enhanceModel)
+                        if (provider != null && model != null && !model.supportsVisionInput()) {
+                            visionUnsupportedReason(provider.displayName, model.id, model.inputModalities)
+                        } else {
+                            "模型需接收图片并返回文字"
+                        }
+                    }
+                }
+                throw VisionAnalysisException("$reason。请到${target}检查视觉模型。")
+            }
+        }
     }
 
     /** visual_primitives 的纯 JSON 数组样例与外置坐标说明（避免说明文字破坏 JSON 模板合法性）。 */

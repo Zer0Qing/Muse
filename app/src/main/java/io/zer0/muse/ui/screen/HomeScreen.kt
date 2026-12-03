@@ -36,7 +36,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -164,6 +163,8 @@ fun HomeScreen(
     onOpenArtifactCenter: (() -> Unit)? = null,
     /** v1.30: 群聊 Tab 中点击群聊卡片 → 跳转群聊详情页(参数为 chatId)。 */
     onOpenGroupChat: (String) -> Unit = {},
+    onOpenCollaboration: (() -> Unit)? = null,
+    onOpenAgentInbox: (() -> Unit)? = null,
     /** v2.0: 打开最近删除页。 */
     onOpenRecentlyDeleted: () -> Unit = {},
     /** v0.45: 打开归档聊天列表页。 */
@@ -211,6 +212,8 @@ fun HomeScreen(
             onOpenWorkspace = onOpenWorkspace,
             onOpenArtifactCenter = onOpenArtifactCenter,
             onOpenGroupChat = onOpenGroupChat,
+            onOpenCollaboration = onOpenCollaboration,
+            onOpenAgentInbox = onOpenAgentInbox,
             onOpenArchivedChats = onOpenArchivedChats,
             onOpenArchivedGroupChats = onOpenArchivedGroupChats,
             onOpenMiniPhone = onOpenMiniPhone,
@@ -238,6 +241,8 @@ fun HomeScreen(
         onOpenWorkspace = onOpenWorkspace,
         onOpenArtifactCenter = onOpenArtifactCenter,
         onOpenGroupChat = onOpenGroupChat,
+        onOpenCollaboration = onOpenCollaboration,
+        onOpenAgentInbox = onOpenAgentInbox,
         onOpenRecentlyDeleted = onOpenRecentlyDeleted,
         onOpenArchivedChats = onOpenArchivedChats,
         onOpenArchivedGroupChats = onOpenArchivedGroupChats,
@@ -268,6 +273,8 @@ private fun ClassicHomeScreen(
     onOpenWorkspace: (String?) -> Unit = {},
     onOpenArtifactCenter: (() -> Unit)? = null,
     onOpenGroupChat: (String) -> Unit = {},
+    onOpenCollaboration: (() -> Unit)? = null,
+    onOpenAgentInbox: (() -> Unit)? = null,
     onOpenRecentlyDeleted: () -> Unit = {},
     onOpenArchivedChats: () -> Unit = {},
     onOpenArchivedGroupChats: () -> Unit = {},
@@ -316,6 +323,8 @@ private fun ClassicHomeScreen(
     val reducedMotion = MuseMotion.isReducedMotion()
     // C1: 全局命令面板可见性(搜索按钮 / Ctrl+K 唤起)
     var showCommandPalette by rememberSaveable { mutableStateOf(false) }
+    val historyAssistantId = state.currentAssistant?.id ?: "default"
+    var showAgentChatHistory by remember(historyAssistantId, pagerState.currentPage) { mutableStateOf(false) }
     var showWorkspacePick by rememberSaveable { mutableStateOf(false) }
     // C4: 宽屏自适应双栏 — Expanded(≥840dp) 时任务 tab 会话列表+消息同屏,
     // 窄屏保持原单栏 + push 详情页交互
@@ -453,6 +462,7 @@ private fun ClassicHomeScreen(
             val editListLabel = stringResource(R.string.common_edit)
             val providerLabel = stringResource(R.string.chat_select_provider)
             val switchAssistantLabel = stringResource(R.string.agent_hub_switch_bot)
+            val historyLabel = stringResource(R.string.agent_chat_history_title)
             val teachLabel = stringResource(R.string.agent_hub_quick_teach)
             val topMenuItems = buildList {
                 add(
@@ -464,6 +474,14 @@ private fun ClassicHomeScreen(
                     ),
                 )
                 if (pagerState.currentPage == 1 && botViewModel != null) {
+                    if (state.isAgentMode && !state.isSwitchingSession) {
+                        add(MuseFloatingActionItem(
+                            key = "agent_chat_history",
+                            icon = MuseIcons.history,
+                            label = historyLabel,
+                            onClick = { showAgentChatHistory = true },
+                        ))
+                    }
                     add(
                         MuseFloatingActionItem(
                             key = "switch_assistant",
@@ -866,6 +884,8 @@ private fun ClassicHomeScreen(
                                         onSwitchAssistant = { assistantId ->
                                             viewModel.switchAgentAssistant(assistantId)
                                         },
+                                        onOpenCollaboration = onOpenCollaboration,
+                                        onOpenAgentInbox = onOpenAgentInbox,
                                         onOpenGroupChats = {
                                             scope.launch { pagerState.animateScrollToPage(2) }
                                         },
@@ -954,6 +974,9 @@ private fun ClassicHomeScreen(
                 )
             }
         } // 关闭 CompositionLocalProvider
+    }
+    if (showAgentChatHistory && state.isAgentMode && !state.isSwitchingSession) {
+        io.zer0.muse.ui.agentbot.AgentChatHistoryDialog(historyAssistantId, state.agentSessionId) { showAgentChatHistory = false }
     }
     // C1: 全局命令面板(独立 Dialog 窗口,覆盖任意 Tab)
     if (showCommandPalette) {

@@ -43,4 +43,13 @@ data class ToolExecutionContext(
     val onRuntimeMissing: (suspend () -> Unit)? = null,
     /** Called before a remote execution starts so its outbox result can return to this exact owner. */
     val onRemoteExecStarted: (suspend (nodeId: String, remoteRunId: String) -> Unit)? = null,
+    val approvedPluginInstall: io.zer0.muse.data.plugin.market.ApprovedPluginInstall? = null,
+    val taskId: String? = null,
+    val onDeviceWorkflowStarted: (suspend (String) -> Unit)? = null,
+    val onDeviceWorkflowCompleted: (suspend (String) -> Unit)? = null,
+    val mayExecute: (suspend () -> Boolean)? = null,
+    val allowsNativeNavigation: Boolean = false,
+    val allowsForegroundClipboard: Boolean = false,
+    val pollSteeringInstructions: (suspend () -> List<String>)? = null,
+    val stageWorkspaceGeneratedFile: (suspend (stepId: String, path: String, title: String, bytes: ByteArray) -> String?)? = null,
 )

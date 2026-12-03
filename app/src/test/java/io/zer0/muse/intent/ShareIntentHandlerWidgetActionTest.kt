@@ -141,4 +141,41 @@ class ShareIntentHandlerWidgetActionTest {
             handler.handle(Intent(Intent.ACTION_VIEW, invalid)),
         )
     }
+
+    @Test
+    fun `scheduled notifications identify the exact execution and keep old links working`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val handler = ShareIntentHandler(context)
+        val earlier = MuseNotificationTarget.ScheduledTask("routine:task-9", "exec-old")
+        val later = MuseNotificationTarget.ScheduledTask("routine:task-9", "exec-new")
+        assertFalse(earlier.requestKey == later.requestKey)
+        assertFalse(earlier.deepLink == later.deepLink)
+        assertEquals(
+            ShareIntentHandler.ShareResult.OpenScheduledTask("routine:task-9", "exec-old"),
+            handler.handle(Intent(Intent.ACTION_VIEW, earlier.deepLink)),
+        )
+        assertEquals(
+            ShareIntentHandler.ShareResult.OpenScheduledTask("task-9"),
+            handler.handle(Intent(Intent.ACTION_VIEW, MuseNotificationTarget.ScheduledTask("task-9").deepLink)),
+        )
+        val wrong = Uri.parse("muse://scheduled-task/task-9?executionId=other%2Fexec")
+        assertEquals(ShareIntentHandler.ShareResult.None, handler.handle(Intent(Intent.ACTION_VIEW, wrong)))
+    }
+
+    @Test
+    fun `workflow notification contains both the original session and the specific run`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val handler = ShareIntentHandler(context)
+        val target = MuseNotificationTarget.RoutineWorkflowResult("original-chat", "older-run")
+        assertFalse(target.requestKey == MuseNotificationTarget.RoutineWorkflowResult("original-chat", "newer-run").requestKey)
+        assertEquals(
+            ShareIntentHandler.ShareResult.OpenSession("original-chat", routineWorkflowRunId = "older-run"),
+            handler.handle(Intent(Intent.ACTION_VIEW, target.deepLink)),
+        )
+        val duplicate = Uri.parse("muse://session/original-chat?routineWorkflowRunId=older-run&routineWorkflowRunId=newer-run")
+        assertEquals(
+            ShareIntentHandler.ShareResult.OpenSession("original-chat"),
+            handler.handle(Intent(Intent.ACTION_VIEW, duplicate)),
+        )
+    }
 }

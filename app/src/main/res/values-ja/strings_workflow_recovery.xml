@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workflow_recovery_title">確認が必要なステップ</string>
+    <string name="workflow_recovery_load_failed">ステップを読み込めませんでした</string>
+    <string name="workflow_recovery_empty">確認が必要なステップはありません</string>
+    <string name="workflow_recovery_run_date">実行 %1$s · %2$s</string>
+    <string name="workflow_recovery_run_label">実行 ID</string>
+    <string name="workflow_recovery_unknown">まず端末で結果を確認してください。再試行すると同じ操作を繰り返す場合があります。</string>
+    <string name="workflow_recovery_incomplete">このステップは失敗しました。対処方法を選び、元の会話に戻って再開してください。</string>
+    <string name="workflow_recovery_result_label">記録する結果</string>
+    <string name="workflow_recovery_result_hint">後続のステップでこのテキストを使えます。</string>
+    <string name="workflow_recovery_copy_run">実行 ID をコピー</string>
+    <string name="workflow_recovery_save">選択を保存</string>
+    <string name="workflow_recovery_saved">保存しました。元の会話に戻って再開してください。</string>
+    <string name="workflow_recovery_stale">再開位置が変わりました。開き直して確認してください。</string>
+    <string name="workflow_recovery_save_failed">保存できませんでした。もう一度お試しください。</string>
+    <string name="workflow_recovery_step">ステップ %1$d · %2$s</string>
+    <string name="workflow_recovery_skip">ステップをスキップ</string>
+    <string name="workflow_recovery_supply">結果を記録</string>
+    <string name="workflow_recovery_retry">再試行を確認</string>
+    <string name="workflow_recovery_action_launch">アプリを開く</string>
+    <string name="workflow_recovery_action_tap">タップ</string>
+    <string name="workflow_recovery_action_input">テキストを入力</string>
+    <string name="workflow_recovery_action_read">画面を読み取る</string>
+    <string name="workflow_recovery_action_script">スクリプトを実行</string>
+    <string name="workflow_recovery_action_wait">待機</string>
+    <string name="workflow_recovery_action_swipe">スワイプ</string>
+    <string name="workflow_recovery_action_device">端末の操作</string>
+    <string name="workflow_recovery_review_step">現在のステップを確認</string>
+    <string name="workflow_recovery_task_ready">前回中断したところから再開できます。</string>
+    <string name="workflow_recovery_task_unavailable">元のステップを読み込めませんでした。端末で結果を確認してください。</string>
+    <string name="workflow_recovery_task_checking">再開記録を確認しています…</string>
+    <string name="workflow_recovery_continue">ワークフローを再開</string>
+</resources>

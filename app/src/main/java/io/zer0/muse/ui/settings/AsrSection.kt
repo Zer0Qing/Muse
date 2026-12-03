@@ -32,6 +32,8 @@ import io.zer0.muse.asr.AsrConfig
 import io.zer0.muse.asr.AsrProviderType
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.SpeechProviderResolver
+import io.zer0.muse.data.SpeechModelPurpose
+import io.zer0.muse.ui.speech.SpeechInput
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseSecretTextField
@@ -119,6 +121,10 @@ internal fun AsrSection(
     // ---- 本地模型入口 ----
     // 不挂在引擎选中状态上：用户先看见「模型下载」才可能去下模型。
     LocalModelEntryRow(onClick = onOpenLocalModel)
+    val systemRecognizerAvailable = remember(context) { SpeechInput.isAvailable(context) }
+    if (asrConfig.provider == AsrProviderType.SYSTEM && !systemRecognizerAvailable) {
+        InlineError(stringResource(R.string.asr_system_unavailable))
+    }
 
     if (asrConfig.provider != AsrProviderType.SYSTEM && asrConfig.provider != AsrProviderType.LOCAL_SENSEVOICE) {
         // ---- 连接 ----
@@ -130,13 +136,15 @@ internal fun AsrSection(
             asrConfig.provider == AsrProviderType.OPENAI_REALTIME ||
             asrConfig.provider == AsrProviderType.AGNES
         // DashScope 实时识别走内置 wss 端点，供应商地址不参与：该引擎下不提供跟随开关
-        val followAvailable = asrConfig.provider != AsrProviderType.DASHSCOPE
+        val followAvailable = SpeechProviderResolver.canFollowAsr(asrConfig.provider)
         val followActive = followAvailable && asrConfig.followProvider
         val resolvedFollow = remember(asrConfig, providers) {
             SpeechProviderResolver.resolveAsr(asrConfig, providers)
         }
-        val modelProvider = remember(providers, asrConfig.providerId) {
-            SpeechModelPicker.candidateProvider(providers, asrConfig.providerId)
+        val usesManualConnection = !followActive || resolvedFollow.isProviderFallback
+        val modelProvider = remember(providers, asrConfig.providerId, followActive) {
+            if (followActive) providers.firstOrNull { it.id == asrConfig.providerId }
+            else SpeechModelPicker.candidateProvider(providers, asrConfig.providerId)
         }
         val currentModelId = if (SpeechModelPicker.asrFollowActive(asrConfig)) {
             asrConfig.modelId
@@ -207,14 +215,14 @@ internal fun AsrSection(
                         .padding(MusePaddings.cardInner),
                     verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
                 ) {
-                    if (!followActive && asrConfig.apiKey.isBlank()) {
+                    if (usesManualConnection && asrApiKey.isBlank()) {
                         InlineError(stringResource(R.string.asr_missing_api_key_error))
                     }
                     MuseSecretTextField(
                         value = asrApiKey,
                         onValueChange = { asrApiKey = it },
                         label = stringResource(R.string.settings_asr_api_key),
-                        enabled = !followActive,
+                        enabled = usesManualConnection,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (needsBaseUrl) {
@@ -225,13 +233,13 @@ internal fun AsrSection(
                             placeholder = { Text(asrConfig.defaultBaseUrl().ifBlank { "https://api.openai.com/v1" }) },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
-                            enabled = !followActive,
+                            enabled = usesManualConnection,
                         )
                     }
                 }
             }
 
-            if (!followActive) {
+            if (usesManualConnection) {
                 actionItem(
                     key = "asr_save_connection",
                     title = stringResource(R.string.settings_asr_save_connection),
@@ -254,6 +262,7 @@ internal fun AsrSection(
                     title = stringResource(R.string.settings_asr_model),
                     currentModelId = currentModelId,
                     provider = modelProvider,
+                    purpose = SpeechModelPurpose.RECOGNITION,
                     emptyLabel = asrConfig.defaultModel(),
                     onPick = { modelId ->
                         scope.launch { settings.saveAsrConfig(SpeechModelPicker.applyToAsr(asrConfig, modelId)) }

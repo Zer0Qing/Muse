@@ -513,6 +513,22 @@ class BackupBinaryFilesTest {
         assertEquals("""{"c1":"{}"}""", File(context.filesDir, "card_data.json").readText())
     }
 
+    @Test
+    fun `full export and clean restore retain restricted session scopes`() = runBlocking {
+        museDb.sessionDao().insert(io.zer0.muse.data.session.SessionEntity(
+            id = "restricted", title = "Fixture", createdAt = 1L, updatedAt = 1L,
+        ))
+        val rules = io.zer0.muse.workspace.WorkspaceSessionBindingStore(context)
+        rules.replaceScope("restricted", emptySet())
+        val exported = exportNdJsonLines()
+        assertTrue(exported.any { "workspace_session_mounts.json" in it })
+        File(context.filesDir, "workspace_session_mounts.json").delete()
+        museDb.clearAllTables()
+        invokeNdJsonRecovery(service, exported.asSequence())
+        assertEquals(emptySet<String>(), rules.allowedMountIds("restricted"))
+        assertEquals("restricted", museDb.sessionDao().observeAll().first().single().id)
+    }
+
     // ── 反射工具 ──────────────────────────────────────────────────────────
 
     private fun newService(): BackupService {

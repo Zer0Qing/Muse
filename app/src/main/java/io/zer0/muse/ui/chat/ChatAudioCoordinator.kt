@@ -35,13 +35,22 @@ class ChatAudioCoordinator(
     private val sessionRepository: SessionRepository? = null,
     private val voiceMessageStore: VoiceMessageStore? = null,
     private val voicePlaybackController: VoicePlaybackController? = null,
+    private val onVoiceDraftChanged: (String) -> Unit = {},
 ) {
     private val asrCoordinator = StreamingAsrCoordinator(
         context = context,
         coroutineScope = accessor.coroutineScope,
         configProvider = { accessor.snapshot.asrConfig },
         inputProvider = { accessor.snapshot.input },
-        updateInput = { transform -> accessor.update { it.copy(input = transform(it.input)) } },
+        updateInput = { transform ->
+            val before = accessor.snapshot.input
+            accessor.update { state ->
+                val text = transform(state.input)
+                if (text == state.input) state else state.copy(input = text, inputHistoryIndex = null)
+            }
+            val after = accessor.snapshot.input
+            if (after != before) onVoiceDraftChanged(after)
+        },
         onStateChange = { asrState -> accessor.update { it.copy(asrState = asrState) } },
     )
 
@@ -179,7 +188,7 @@ class ChatAudioCoordinator(
         voicePlaybackController?.stop()
     }
 
-    fun startStreamingAsr(): Boolean = asrCoordinator.startStreamingAsr()
+    fun startStreamingAsr(isCurrent: () -> Boolean): Boolean = asrCoordinator.startStreamingAsr(isCurrent)
 
     fun startVoiceConversationListening(onTranscript: (String) -> Unit) {
         asrCoordinator.startVoiceConversationListening(onTranscript)
@@ -193,13 +202,7 @@ class ChatAudioCoordinator(
         asrCoordinator.cancelVoiceConversationListening()
     }
 
-    fun stopStreamingAsrAndSend(onAutoSend: () -> Unit) {
-        asrCoordinator.stopStreamingAsrAndSend(onAutoSend)
-    }
-
-    fun stopStreamingAsr() {
-        asrCoordinator.stopStreamingAsr()
-    }
+    fun stopStreamingAsr() = asrCoordinator.stopStreamingAsr()
 
     fun cancelStreamingAsr() {
         asrCoordinator.cancelStreamingAsr()

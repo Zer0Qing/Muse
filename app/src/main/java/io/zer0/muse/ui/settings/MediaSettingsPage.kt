@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -26,11 +27,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
+import io.zer0.common.resultOf
 import io.zer0.muse.data.MediaConfig
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.SpeechModelPurpose
 import io.zer0.muse.data.SpeechProviderResolver
-import io.zer0.muse.data.assistant.SpeechGuideStore
-import io.zer0.muse.data.assistant.SpeechGuideStyle
 import io.zer0.muse.data.assistant.VoiceReplyFrequency
 import io.zer0.muse.data.assistant.VoiceReplyPolicyStore
 import io.zer0.muse.ui.common.feedback.MuseDialog
@@ -204,8 +205,6 @@ fun MediaSettingsPage(
 
         globalVoiceFrequencySection()
 
-        speechGuideSection()
-
         // ── 2. 云端 TTS 引擎 ──
         item(key = "media_cloud_tts") {
             CloudTtsConfigSection(
@@ -233,7 +232,8 @@ fun MediaSettingsPage(
             CardGroup {
                 navigationItem(
                     key = "voice_cloning_entry",
-                    title = stringResource(R.string.voice_cloning_title),
+                    title = stringResource(R.string.voice_clone_picker_title),
+                    subtitle = stringResource(R.string.voice_clone_picker_hint),
                     leadingContent = {
                         Icon(
                             MuseIcons.microphone,
@@ -293,6 +293,17 @@ private fun CloudTtsConfigSection(
     var isFetching by remember(config.ttsEngine) { mutableStateOf(false) }
     var fetchError by remember(config.ttsEngine) { mutableStateOf(false) }
     var voicePickerExpanded by remember { mutableStateOf(false) }
+    val resolved = remember(config, ttsProviders) { SpeechProviderResolver.resolveMedia(config, ttsProviders) }
+    val usesManualConnection = !config.ttsFollowProvider || resolved.isProviderFallback
+    val probeConfig = config.copy(
+        ttsApiKey = if (usesManualConnection) apiKey.trim() else config.ttsApiKey,
+        ttsEndpoint = if (usesManualConnection) endpoint.trim() else config.ttsEndpoint,
+        ttsVoice = voice.trim(),
+    )
+    val probeScope = key(probeConfig, ttsProviders) { rememberCoroutineScope() }
+    var checkingSpeech by remember(probeConfig, ttsProviders) { mutableStateOf(false) }
+    var speechCheckPassed by remember(probeConfig, ttsProviders) { mutableStateOf<Boolean?>(null) }
+    val sample = stringResource(R.string.tts_preview_sample_text)
 
     LaunchedEffect(apiKey, endpoint, voice, config) {
         val isCloud = config.ttsEngine != "system"
@@ -399,7 +410,6 @@ private fun CloudTtsConfigSection(
                         }
                     }
                 }
-                val resolved = SpeechProviderResolver.resolveMedia(config, ttsProviders)
                 content(key = "tts_follow_hints") {
                     Column(
                         modifier = Modifier
@@ -437,7 +447,7 @@ private fun CloudTtsConfigSection(
                         value = apiKey,
                         onValueChange = { apiKey = it },
                         label = stringResource(R.string.settings_media_tts_api_key),
-                        enabled = !config.ttsFollowProvider,
+                        enabled = usesManualConnection,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     MuseTextField(
@@ -447,7 +457,7 @@ private fun CloudTtsConfigSection(
                         placeholder = { Text(stringResource(R.string.settings_media_tts_endpoint_placeholder)) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        enabled = !config.ttsFollowProvider,
+                        enabled = usesManualConnection,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -501,14 +511,16 @@ private fun CloudTtsConfigSection(
             }
 
             content(key = "cloud_tts_model") {
-                val modelProvider = remember(ttsProviders, config.ttsProviderId) {
-                    SpeechModelPicker.candidateProvider(ttsProviders, config.ttsProviderId)
+                val modelProvider = remember(ttsProviders, config.ttsProviderId, config.ttsFollowProvider) {
+                    if (config.ttsFollowProvider) ttsProviders.firstOrNull { it.id == config.ttsProviderId }
+                    else SpeechModelPicker.candidateProvider(ttsProviders, config.ttsProviderId)
                 }
                 val currentModelId = if (config.ttsFollowProvider) config.ttsModelId else config.ttsModel
                 SpeechModelSection(
                     title = stringResource(R.string.settings_media_tts_model),
                     currentModelId = currentModelId,
                     provider = modelProvider,
+                    purpose = SpeechModelPurpose.PLAYBACK,
                     emptyLabel = stringResource(R.string.settings_media_tts_model_placeholder),
                     onPick = { modelId ->
                         scope.launch { settings.saveMediaConfig(SpeechModelPicker.applyToTts(config, modelId)) }
@@ -518,14 +530,45 @@ private fun CloudTtsConfigSection(
             }
 
             actionItem(
+                key = "cloud_tts_check",
+                title = stringResource(R.string.media_speech_check_playback),
+                loading = checkingSpeech,
+                enabled = !checkingSpeech,
+                onClick = {
+                    if (!checkingSpeech) {
+                        checkingSpeech = true
+                        speechCheckPassed = null
+                        probeScope.launch {
+                            try {
+                                speechCheckPassed = resultOf {
+                                    ttsManager.checkCloudConnection(probeConfig, ttsProviders, sample)
+                                }.getOrNull() == true
+                            } finally {
+                                checkingSpeech = false
+                            }
+                        }
+                    }
+                },
+            )
+            speechCheckPassed?.let { passed ->
+                content(key = "cloud_tts_check_result") {
+                    Text(
+                        text = stringResource(if (passed) R.string.media_speech_check_passed else R.string.media_speech_check_failed),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(MusePaddings.cardInner),
+                        color = if (passed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            actionItem(
                 key = "cloud_tts_save_all",
                 title = stringResource(R.string.settings_media_tts_save_connection),
                 onClick = {
                     scope.launch {
                         settings.saveMediaConfig(
                             config.copy(
-                                ttsApiKey = if (config.ttsFollowProvider) config.ttsApiKey else apiKey.trim(),
-                                ttsEndpoint = if (config.ttsFollowProvider) config.ttsEndpoint else endpoint.trim(),
+                                ttsApiKey = probeConfig.ttsApiKey,
+                                ttsEndpoint = probeConfig.ttsEndpoint,
                                 ttsVoice = voice.trim(),
                             ),
                         )
@@ -622,6 +665,8 @@ internal fun advancedTtsDraftDirty(
 internal fun speechFollowFallbackReasonRes(reason: String?): Int = when (reason) {
     SpeechProviderResolver.REASON_PROVIDER_DISABLED -> R.string.settings_speech_follow_reason_provider_disabled
     SpeechProviderResolver.REASON_MODEL_MISSING -> R.string.settings_speech_follow_reason_model_missing
+    SpeechProviderResolver.REASON_MODEL_CAPABILITY -> R.string.media_speech_model_capability_missing
+    SpeechProviderResolver.REASON_CREDENTIALS_MISSING -> R.string.agent_route_credentials_missing
     else -> R.string.settings_speech_follow_reason_provider_missing
 }
 
@@ -736,45 +781,6 @@ private fun supportsResponseFormat(engine: String): Boolean = engine in listOf("
 
 private fun hasAdvancedParams(engine: String): Boolean = engine == "elevenlabs" || engine == "minimax" ||
     supportsSpeed(engine) || supportsResponseFormat(engine)
-
-private fun LazyListScope.speechGuideSection() {
-    item(key = "media_speech_guide") {
-        val context = LocalContext.current
-        val store = remember { SpeechGuideStore.of(context) }
-        val current by store.snapshot.collectAsStateWithLifecycle(initialValue = SpeechGuideStyle.OFF)
-        val scope = rememberCoroutineScope()
-        CardGroup(title = { Text(stringResource(R.string.speech_guide_section)) }) {
-            content(key = "speech_guide_body") {
-                Column(Modifier.padding(MusePaddings.cardInner)) {
-                    Text(
-                        text = stringResource(R.string.speech_guide_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = MuseSpacing.sm),
-                        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                    ) {
-                        SpeechGuideStyle.entries.forEach { style ->
-                            MuseChip(
-                                label = stringResource(
-                                    when (style) {
-                                        SpeechGuideStyle.OFF -> R.string.speech_guide_off
-                                        SpeechGuideStyle.CONVERSATIONAL -> R.string.speech_guide_conversational
-                                    },
-                                ),
-                                selected = style == current,
-                                onClick = { if (style != current) scope.launch { store.set(style) } },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 private fun LazyListScope.globalVoiceFrequencySection() {
     item(key = "media_voice_frequency") {

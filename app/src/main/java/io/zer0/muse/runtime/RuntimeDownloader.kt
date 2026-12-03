@@ -90,6 +90,7 @@ class RuntimeDownloader(
     private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
     private val stallTimeoutMs: Long = DEFAULT_STALL_TIMEOUT_MS,
     private val sourceDeadlineMs: Long = DEFAULT_SOURCE_DEADLINE_MS,
+    private val enforcePublicRedirects: Boolean = true,
 ) {
 
     suspend fun download(
@@ -408,17 +409,24 @@ class RuntimeDownloader(
         onProgress: (Long, Long, Long) -> Unit,
     ): FetchResult {
         val start = request.part.takeIf(File::isFile)?.length() ?: 0L
-        val connection = (URL(request.url).openConnection() as? HttpURLConnection)
-            ?: throw IOException("运行环境包下载只支持 HTTP(S) 地址")
-        connection.apply {
+        // 生产 URL 由统一防御点打开：起始地址与每一跳重定向都在发请求前校验。
+        val configureConnection: HttpURLConnection.() -> Unit = {
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
-            instanceFollowRedirects = true
+            instanceFollowRedirects = false
             setRequestProperty("Accept-Encoding", "identity")
             if (start > 0L) {
                 setRequestProperty("Range", "bytes=$start-")
                 (request.expectedEtag ?: request.expectedLastModified)?.let { setRequestProperty("If-Range", it) }
             }
+        }
+        val connection = if (RuntimeUrlPolicy.isPublicShape(request.url)) {
+            GuardedHttpConnector.openGuarded(request.url, configure = configureConnection)
+        } else {
+            // 本地受控测试替身使用 HTTP 回环地址；生产清单不会给出这种地址。
+            (URL(request.url).openConnection() as? HttpURLConnection)
+                ?.also(configureConnection)
+                ?: throw IOException("运行环境包下载只支持 HTTP(S) 地址")
         }
         activeConnection.set(connection)
         val lastProgressNanos = AtomicLong(System.nanoTime())
@@ -447,6 +455,11 @@ class RuntimeDownloader(
 
         try {
             val code = connection.responseCode
+            // 起始地址已在清单层校验。仅当起始地址本身是公开 HTTPS 时，
+            // 才要求重定向后的最终地址同样公开；本地测试夹具不进入这条规则。
+            if (enforcePublicRedirects && RuntimeUrlPolicy.isAllowed(request.url)) {
+                validateConnectionUrl(connection.url.toString())?.let { throw IOException(it) }
+            }
             val append = when (code) {
                 HttpURLConnection.HTTP_OK -> {
                     if (start > 0L) request.part.delete()
@@ -603,6 +616,9 @@ class RuntimeDownloader(
             )
         }
     }
+
+    private fun validateConnectionUrl(raw: String): String? =
+        "下载连接目标必须是公开 HTTPS 地址".takeIf { !RuntimeUrlPolicy.isAllowed(raw) }
 
     private fun validateRequest(request: RuntimeDownloadRequest): Exception? {
         return listOfNotNull(

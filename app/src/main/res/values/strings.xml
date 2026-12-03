@@ -66,7 +66,17 @@
     <!-- 前端修复 (i18n-6): 语音消息条停止按钮无障碍描述 -->
     <string name="voice_stop_recording">停止录音</string>
     <string name="voice_conversation_cd_idle">点击开始对话</string>
-    <string name="voice_conversation_cd_listening">正在录音，点一下结束并发送</string>
+    <string name="voice_conversation_open">语音对话</string>
+    <string name="voice_conversation_recognition_local">转写在本机完成</string>
+    <string name="voice_conversation_recognition_cloud">录音会发送给所选的在线识别服务</string>
+    <string name="voice_conversation_recognition_setup">请在语音设置中选择本地或在线识别</string>
+    <string name="voice_conversation_transcript">语音转写</string>
+    <string name="voice_conversation_record_more">继续录音</string>
+    <string name="voice_conversation_finishing">正在整理转写…</string>
+    <string name="voice_conversation_send_failed">发送失败，请重试。</string>
+    <string name="voice_conversation_reply_failed">本轮没有收到回复，可回到聊天查看。</string>
+    <string name="voice_conversation_playback_failed">无法朗读，请回到聊天查看回复。</string>
+    <string name="voice_conversation_cd_listening">正在录音，点一下结束</string>
     <string name="voice_conversation_cd_listening_waiting">点一下开始说话</string>
     <string name="voice_conversation_cd_thinking">AI 思考中，点击中断</string>
     <string name="voice_conversation_cd_speaking">正在朗读，点击中断</string>
@@ -117,9 +127,9 @@
     <string name="voice_conversation_close_cd">关闭语音对话</string>
     <string name="voice_conversation_change_voice">切换语音</string>
     <string name="voice_conversation_idle_hint">轻触麦克风开始对话</string>
-    <string name="voice_conversation_idle_tap_hint">说话时自动识别并发送，AI 回复会自动朗读</string>
+    <string name="voice_conversation_idle_tap_hint">确认转写后发送，回复会自动朗读</string>
     <string name="voice_conversation_listening">正在聆听…</string>
-    <string name="voice_conversation_listening_finish_hint">说完点一下按钮发送</string>
+    <string name="voice_conversation_listening_finish_hint">说完后点一下，检查转写</string>
     <string name="voice_conversation_retry_hint">没听清，再说一次</string>
     <string name="voice_conversation_thinking">思考中…</string>
     <string name="voice_conversation_speaking">正在朗读…</string>

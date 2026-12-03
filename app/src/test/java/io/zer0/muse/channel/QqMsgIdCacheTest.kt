@@ -1,10 +1,24 @@
 package io.zer0.muse.channel
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.util.UUID
 
 class QqMsgIdCacheTest {
+    @Test
+    fun `reply windows and sequences stay within an account`() {
+        val target = "group:${UUID.randomUUID()}"
+        QqMsgIdCache.put(target, "first-message", scope = "first-account")
+        assertNull(QqMsgIdCache.replyContext(target, null, scope = "second-account"))
+        QqMsgIdCache.put(target, "other-message", scope = "second-account")
+
+        assertEquals(1, QqMsgIdCache.replyContext(target, null, scope = "first-account")?.sequence)
+        QqMsgIdCache.put(target, "first-message", scope = "first-account")
+        assertEquals(2, QqMsgIdCache.replyContext(target, null, scope = "first-account")?.sequence)
+        assertEquals("other-message", QqMsgIdCache.replyContext(target, null, scope = "second-account")?.messageId)
+    }
+
     @Test
     fun `automatic reply uses its source event instead of a newer cached message`() {
         val target = "test-${UUID.randomUUID()}"

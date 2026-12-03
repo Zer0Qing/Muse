@@ -10,9 +10,12 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import java.util.concurrent.TimeUnit
 
 /**
@@ -63,17 +66,36 @@ internal interface ChannelSender {
 }
 
 /** 平台 access_token 缓存(有效期约 2 小时;提前 5 分钟视为过期)。 */
-private class TokenCache {
-    @Volatile private var token: String? = null
+internal class ChannelAccessTokenCache(private val nowMillis: () -> Long = System::currentTimeMillis) {
+    private data class Entry(
+        val scope: String,
+        val credentials: ChannelCredentials,
+        val token: String,
+        val expiresAt: Long,
+    )
 
-    @Volatile private var expiresAt: Long = 0L
+    private val entries = LinkedHashMap<String, Entry>(16, 0.75f, true)
 
-    fun get(): String? = token?.takeIf { System.currentTimeMillis() < expiresAt }
+    @Synchronized
+    fun get(config: ChannelConfig): String? {
+        val entry = entries[config.id] ?: return null
+        if (entry.expiresAt <= nowMillis()) {
+            entries.remove(config.id)
+            return null
+        }
+        return entry.takeIf { it.scope == config.replyScope && it.credentials == config.credentials }?.token
+    }
 
-    fun put(value: String, expiresInSeconds: Long) {
-        token = value
-        val safeTtl = (expiresInSeconds - 300L).coerceAtLeast(60L)
-        expiresAt = System.currentTimeMillis() + safeTtl * 1000L
+    @Synchronized
+    fun put(config: ChannelConfig, value: String, expiresInSeconds: Long) {
+        val ttl = expiresInSeconds.coerceAtLeast(0L)
+        val safeTtl = ttl - minOf(300L, ttl / 10)
+        entries[config.id] = Entry(config.replyScope, config.credentials, value, nowMillis() + safeTtl * 1000L)
+        if (entries.size > MAX_CACHED_CHANNELS) entries.remove(entries.keys.first())
+    }
+
+    private companion object {
+        const val MAX_CACHED_CHANNELS = 32
     }
 }
 
@@ -87,13 +109,29 @@ private val HTTP: OkHttpClient by lazy {
 private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
 /** 发送 JSON POST 请求;非 2xx 抛带响应片段的异常(用于 Result 链)。 */
-private fun postJson(url: String, body: String, headers: Map<String, String> = emptyMap()): Result<String> = runCatching {
-    val builder = Request.Builder().url(url).post(body.toRequestBody(JSON_MEDIA))
+private fun postJson(
+    url: String,
+    body: String,
+    headers: Map<String, String> = emptyMap(),
+    delivery: Boolean = false,
+): Result<String> = runCatching {
+    val builder = Request.Builder().url(url).post(body.toRequestBody(JSON_MEDIA).forChannelDelivery(delivery))
     headers.forEach { (k, v) -> builder.header(k, v) }
     HTTP.newCall(builder.build()).execute().use { resp ->
         val text = resp.body.string()
         if (!resp.isSuccessful) error("HTTP ${resp.code}: ${text.take(300)}")
         text
+    }
+}
+
+internal fun RequestBody.forChannelDelivery(delivery: Boolean): RequestBody {
+    if (!delivery) return this
+    val body = this
+    return object : RequestBody() {
+        override fun contentType() = body.contentType()
+        override fun contentLength() = body.contentLength()
+        override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+        override fun isOneShot() = true
     }
 }
 
@@ -105,16 +143,59 @@ private fun postJson(url: String, body: String, headers: Map<String, String> = e
  */
 internal class FeishuChannelSender : ChannelSender {
 
-    private val tokenCache = TokenCache()
+    private val tokenCache = ChannelAccessTokenCache()
+
+    suspend fun sendWorkflowFile(config: ChannelConfig, file: ChannelOutgoingFile, canSend: suspend () -> Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val token = workflowFilePreparation { tokenFor(config) }
+                if (!canSend()) throw ChannelWorkflowFileRouteChanged()
+                val fileKey = workflowFilePreparation { uploadWorkflowFile(config, file, token) }
+                if (!canSend()) throw ChannelWorkflowFileRouteChanged()
+                val body = buildJsonObject {
+                    put("receive_id", file.target)
+                    put("msg_type", "file")
+                    put("content", buildJsonObject { put("file_key", fileKey) }.toString())
+                    put("uuid", file.dispatchId)
+                }
+                val raw = postJson(
+                    "${feishuOpenBase(config)}/open-apis/im/v1/messages?receive_id_type=open_id",
+                    body.toString(), mapOf("Authorization" to "Bearer $token"), delivery = true,
+                ).getOrThrow()
+                val code = (channelDeliveryObject(raw)["code"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                    ?: throw ChannelDeliveryUnconfirmed()
+                check(code == "0") { "Feishu file message rejected" }
+            }
+        }
+
+    private fun uploadWorkflowFile(config: ChannelConfig, file: ChannelOutgoingFile, token: String): String {
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("file_type", "stream")
+            .addFormDataPart("file_name", file.name)
+            .addFormDataPart("file", file.name, file.bytes.toRequestBody("application/octet-stream".toMediaType()))
+            .build()
+        val request = Request.Builder().url("${feishuOpenBase(config)}/open-apis/im/v1/files")
+            .header("Authorization", "Bearer $token").post(body).build()
+        return HTTP.newBuilder().followRedirects(false).followSslRedirects(false).build().newCall(request).execute().use { response ->
+            check(response.isSuccessful) { "Feishu file upload rejected" }
+            val parsed = channelDeliveryObject(response.body.string())
+            check((parsed["code"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull == "0") { "Feishu file upload rejected" }
+            val data = parsed["data"] as? kotlinx.serialization.json.JsonObject
+            (data?.get("file_key") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+                ?: error("Feishu file upload receipt has no key")
+        }
+    }
+
+    private fun tokenFor(config: ChannelConfig): String = tokenCache.get(config) ?: run {
+        val (value, expires) = runCatching { fetchToken(config) }.getOrElse { throw ChannelTokenRequestFailed(it) }
+        tokenCache.put(config, value, expires)
+        value
+    }
 
     override suspend fun sendText(config: ChannelConfig, text: String, targetOverride: String?): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val token = tokenCache.get() ?: run {
-                    val (value, expires) = fetchToken(config)
-                    tokenCache.put(value, expires)
-                    value
-                }
+                val token = tokenFor(config)
                 val target = targetOverride?.takeIf { it.isNotBlank() } ?: config.targetId
                 val idType = when {
                     target.startsWith("oc_") -> "chat_id"
@@ -127,11 +208,15 @@ internal class FeishuChannelSender : ChannelSender {
                     put("msg_type", "text")
                     put("content", buildJsonObject { put("text", text) }.toString())
                 }.toString()
-                postJson(
+                val response = postJson(
                     "${feishuOpenBase(config)}/open-apis/im/v1/messages?receive_id_type=$idType",
                     body,
                     mapOf("Authorization" to "Bearer $token"),
+                    delivery = true,
                 ).getOrThrow()
+                val code = (channelDeliveryObject(response)["code"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                    ?: throw ChannelDeliveryUnconfirmed()
+                if (code != "0") error("飞书发送失败: code=$code")
             }.fold(
                 onSuccess = { Result.success(Unit) },
                 onFailure = { e ->
@@ -176,7 +261,7 @@ internal class FeishuChannelSender : ChannelSender {
  */
 internal class QqChannelSender : ChannelSender {
 
-    private val tokenCache = TokenCache()
+    private val tokenCache = ChannelAccessTokenCache()
 
     override suspend fun sendText(config: ChannelConfig, text: String, targetOverride: String?): Result<Unit> =
         sendText(config, text, targetOverride, null, null, null)
@@ -190,12 +275,12 @@ internal class QqChannelSender : ChannelSender {
         sourceEventIdOverride: String?,
         sourceEventSequenceOverride: Int?,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val token = tokenCache.get() ?: run {
+        val token = tokenCache.get(config) ?: run {
             val info = QqClient.fetchAccessToken(config.appId, config.appSecret).getOrElse { e ->
                 Logger.w(TAG, "QQ access_token 获取失败: ${e.message}")
-                return@withContext Result.failure<Unit>(e)
+                return@withContext Result.failure<Unit>(ChannelTokenRequestFailed(e))
             }
-            tokenCache.put(info.accessToken, info.expiresInSeconds)
+            tokenCache.put(config, info.accessToken, info.expiresInSeconds)
             info.accessToken
         }
         val overrideTarget = targetOverride?.takeIf { it.isNotBlank() }
@@ -217,6 +302,7 @@ internal class QqChannelSender : ChannelSender {
             target = rawTarget,
             sourceEventId = sourceEventIdOverride,
             sequenceOverride = sourceEventSequenceOverride,
+            scope = config.replyScope,
         )
         // 群聊没有主动消息权限：没有 msg_id 就必然 40034102。与其发一个注定失败的请求，
         // 不如当场把原因说清楚（旧实现不带 msg_id 硬发，错误被掩成“它不回我”）。
@@ -225,7 +311,7 @@ internal class QqChannelSender : ChannelSender {
                 TAG,
                 "QQ 群聊无被动回复上下文 | target=$rawTarget " +
                     "eventId=${sourceEventIdOverride?.let { if (it.isBlank()) "<空串>" else it } ?: "<null>"} " +
-                    "cached=${QqMsgIdCache.get(rawTarget) ?: "<无>"}",
+                    "cached=${QqMsgIdCache.get(rawTarget, scope = config.replyScope) ?: "<无>"}",
             )
             return@withContext Result.failure(
                 IllegalStateException(
@@ -250,6 +336,7 @@ internal class QqChannelSender : ChannelSender {
                     "Authorization" to "QQBot $token",
                     "X-Union-Appid" to config.appId,
                 ),
+                delivery = true,
             ).getOrThrow()
         }.fold(
             onSuccess = { Result.success(Unit) },
@@ -294,7 +381,7 @@ internal class WeClawChannelSender : ChannelSender {
                 botToken = botToken,
                 toUserId = target,
                 text = text,
-                contextToken = contextTokenOverride ?: WeClawContextCache.get(target),
+                contextToken = contextTokenOverride ?: WeClawContextCache.get(config.replyScope, target),
             )
         }
         return result
@@ -330,7 +417,7 @@ internal class TelegramChannelSender : ChannelSender {
  */
 internal class DingtalkChannelSender : ChannelSender {
 
-    private val tokenCache = TokenCache()
+    private val tokenCache = ChannelAccessTokenCache()
 
     override suspend fun sendText(config: ChannelConfig, text: String, targetOverride: String?): Result<Unit> =
         sendText(config, text, targetOverride, null)
@@ -346,7 +433,7 @@ internal class DingtalkChannelSender : ChannelSender {
             return Result.failure(IllegalStateException("缺少发送目标(会话或用户 id)"))
         }
         // 1. sessionWebhook 优先(临时地址自带会话凭据)
-        (contextTokenOverride?.takeIf { it.isNotBlank() } ?: DingtalkSessionCache.get(target))?.let { webhook ->
+        (contextTokenOverride?.takeIf { it.isNotBlank() } ?: DingtalkSessionCache.get(config.replyScope, target))?.let { webhook ->
             return DingtalkClient.sendViaSessionWebhook(webhook, text)
         }
         // 2. OpenAPI 主动发送
@@ -357,11 +444,11 @@ internal class DingtalkChannelSender : ChannelSender {
                 IllegalStateException("钉钉凭据未配置(ClientID/ClientSecret),且会话窗口已过期"),
             )
         }
-        val token = tokenCache.get() ?: run {
+        val token = tokenCache.get(config) ?: run {
             val info = DingtalkClient.fetchAccessToken(appKey, appSecret, config.dingtalkApiBase).getOrElse { e ->
-                return Result.failure(e)
+                return Result.failure(ChannelTokenRequestFailed(e))
             }
-            tokenCache.put(info.accessToken, info.expireInSeconds)
+            tokenCache.put(config, info.accessToken, info.expireInSeconds)
             info.accessToken
         }
         // v2.0.1: Robot Code 显式配置优先,留空回退 AppKey(企业内部机器人两者通常相同)。

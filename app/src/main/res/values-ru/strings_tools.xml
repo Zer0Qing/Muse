@@ -68,7 +68,7 @@
 
     <!-- I18N-01 batch2: ToolCallVisuals 摘要/标签 -->
     <string name="tool_summary_add_calendar_event">Добавил событие в календарь</string>
-    <string name="tool_summary_add_contact">Добавил контакт</string>
+    <string name="tool_summary_add_contact">Открыта форма добавления контакта</string>
     <string name="tool_summary_calculator">Вычислил</string>
     <string name="tool_summary_calendar_today">Проверил календарь</string>
     <string name="tool_summary_cancel_reminder">Отменил напоминание</string>

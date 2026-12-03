@@ -155,6 +155,49 @@ class SpeechProviderResolverTest {
     }
 
     @Test
+    fun builtInAsrEnginesIgnoreAStaleProviderBinding() {
+        val engines = listOf(io.zer0.muse.asr.AsrProviderType.SYSTEM, io.zer0.muse.asr.AsrProviderType.LOCAL_SENSEVOICE)
+        for (engine in engines) {
+            val resolved = SpeechProviderResolver.resolveAsr(asr(follow = true).copy(provider = engine), listOf(provider))
+            assertEquals(SpeechEndpointSource.MANUAL, resolved.source)
+            assertNull(resolved.fallbackReason)
+        }
+    }
+
+    @Test
+    fun missingRequiredCloudCredentialsFallBackToTheManualConnection() {
+        val keyless = provider.copy(apiKey = "", allowMissingApiKey = true)
+        val resolved = SpeechProviderResolver.resolveMedia(media(follow = true), listOf(keyless))
+
+        assertEquals(SpeechEndpointSource.MANUAL, resolved.source)
+        assertEquals(SpeechProviderResolver.REASON_CREDENTIALS_MISSING, resolved.fallbackReason)
+        assertEquals("sk-manual", resolved.apiKey)
+        val edge = SpeechProviderResolver.resolveMedia(media(follow = true).copy(ttsEngine = "edge"), listOf(keyless))
+        assertEquals(SpeechEndpointSource.PROVIDER, edge.source)
+    }
+
+    @Test
+    fun explicitlyDeclaredAudioDirectionsAreNotInterchangeable() {
+        val transcription = Model(id = "asr", providerId = provider.id, inputModalities = setOf("audio"))
+        val synthesis = Model(id = "tts", providerId = provider.id, outputModalities = setOf("audio"))
+        val withSpeech = provider.copy(models = listOf(transcription, synthesis))
+
+        val incorrectPlayback = SpeechProviderResolver.resolveMedia(media(follow = true, modelId = "asr"), listOf(withSpeech))
+        assertEquals(SpeechProviderResolver.REASON_MODEL_CAPABILITY, incorrectPlayback.fallbackReason)
+        val incorrectAsr = SpeechProviderResolver.resolveAsr(asr(follow = true, modelId = "tts"), listOf(withSpeech))
+        assertEquals(SpeechProviderResolver.REASON_MODEL_CAPABILITY, incorrectAsr.fallbackReason)
+        assertEquals(SpeechEndpointSource.PROVIDER, SpeechProviderResolver.resolveAsr(asr(true, modelId = "asr"), listOf(withSpeech)).source)
+        assertEquals(SpeechEndpointSource.PROVIDER, SpeechProviderResolver.resolveMedia(media(true, modelId = "tts"), listOf(withSpeech)).source)
+    }
+
+    @Test
+    fun unlistedManualModelNamesStillUseTheSelectedProvider() {
+        val resolved = SpeechProviderResolver.resolveMedia(media(follow = true, modelId = "relay-voice"), listOf(provider))
+        assertEquals(SpeechEndpointSource.PROVIDER, resolved.source)
+        assertEquals("relay-voice", resolved.model)
+    }
+
+    @Test
     fun legacyMediaConfigJsonWithoutNewFieldsDeserializesWithDefaults() {
         val legacyJson = """
             {

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_chat_install_identity">Версия %1$s · Издатель %2$s · %3$s</string>
+    <string name="plugin_chat_install_trust_effect">После одобрения издатель будет добавлен в список доверенных на этом устройстве. Отпечаток: %1$s</string>
+    <string name="plugin_chat_install_review_more">Сведения об установке</string>
+    <string name="plugin_market_skipped_entries">Пропущено несовместимых записей: %1$d.</string>
+    <string name="plugin_market_runtime_hint">Для плагинов со скриптами нужна среда выполнения. Темам и конфигурациям она не требуется.</string>
+    <string name="plugin_market_skills_hint">Импортируйте пакеты навыков SKILL.md.</string>
+    <string name="plugin_market_mcp_hint">Импортируйте конфигурацию MCP или подключите сервер.</string>
+</resources>

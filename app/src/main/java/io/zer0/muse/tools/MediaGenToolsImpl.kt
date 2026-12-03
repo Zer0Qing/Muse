@@ -6,8 +6,19 @@ import io.zer0.ai.image.ImageService
 import io.zer0.ai.video.VideoGenRequest
 import io.zer0.ai.video.VideoGenerationService
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.agentbot.StagedArtifactStore
+import io.zer0.muse.data.media.MediaGenerationRoute
+import io.zer0.muse.data.media.MediaGenerationRouting
+import io.zer0.muse.data.media.MediaTaskWithAssets
+import io.zer0.muse.data.media.MediaGenTaskEntity
+import io.zer0.muse.data.media.MediaTaskRecovery
+import io.zer0.muse.data.media.StudioImageRequest
+import io.zer0.muse.data.media.WorkflowMediaOwner
+import io.zer0.muse.data.media.mediaTaskRecovery
+import io.zer0.muse.workspace.WorkspaceManager
 import io.zer0.muse.ui.qrcode.QrCodeGenerator
 import io.zer0.muse.ui.speech.TtsSynthResult
 import io.zer0.muse.ui.speech.VoiceMessageArchiver
@@ -134,6 +145,7 @@ class MediaGenToolsImpl(
     private val voiceMessageStore: VoiceMessageArchiver,
     /** M4: 媒体生成持久化管理器（负责下载缓存与作品库入库，单测可为 null）。 */
     private val mediaGenerationManager: io.zer0.muse.data.media.MediaGenerationManager? = null,
+    private val workspace: WorkspaceManager? = null,
 ) {
 
     /** UI 投递宿主;无 UI 进程保持 null(结果以文件路径/URL 返回)。 */
@@ -163,9 +175,11 @@ class MediaGenToolsImpl(
      * 模型选择优先级:args.model → 持久化的 imageGenConfig.modelId →
      * provider 模型列表中 outputModalities 含 image 的模型(留空由 ImageService 兜底)。
      */
-    suspend fun execGenerateImage(args: Map<String, String>): String {
+    suspend fun execGenerateImage(args: Map<String, String>): String = execGenerateImageOutcome(args, null).content
+
+    internal suspend fun execGenerateImageOutcome(args: Map<String, String>, execution: ToolExecutionContext?): ToolOutcome {
         val prompt = args["prompt"]?.takeIf { it.isNotBlank() }
-            ?: return "缺少必填参数: prompt"
+            ?: return ToolOutcome.error("缺少必填参数: prompt")
         // P2-23: 原实现在缺失参数时回退 ChatViewModel._state.imageGenParams(会话内临时覆盖),
         // 现改为回退「设置→图片生成」的持久化默认值,后台进程同样可读。
         val genConfig = settings.imageGenConfigFlow.first()
@@ -176,22 +190,27 @@ class MediaGenToolsImpl(
         // v1.0.18: 参考图(图生图),支持 URL / base64 / data URI。仅取工具参数 —
         // 用户在相册里选的临时参考图不持久化,无 UI 进程也无从注入。
         val referenceImage = args["reference_image"]?.takeIf { it.isNotBlank() }
+        val (providerConfig, model) = when (val route = MediaGenerationRouting.resolveImage(
+            settings.getAllProviders(),
+            settings.activeProviderIdFlow.first(),
+            genConfig.providerId,
+            args["model"]?.takeIf { it.isNotBlank() } ?: genConfig.modelId,
+        )) {
+            is MediaGenerationRoute.Ready -> route
+            is MediaGenerationRoute.Unavailable -> return ToolOutcome.error(context.getString(route.issue.messageRes))
+        }
+        if (execution?.stageWorkspaceGeneratedFile != null) {
+            val request = StudioImageRequest(prompt, providerConfig.id, model, size, quality, style, n, referenceImage, genConfig.responseFormat)
+            return generateForWorkflow(args, execution, MediaGenTaskEntity.KIND_IMAGE) { owner, canRun ->
+                mediaGenerationManager?.generateWorkflowImage(owner, request, canRun)
+            }
+        }
         val slot = currentHost()?.begin(MediaGenKind.IMAGE)
 
         return try {
-            val providerConfig = genConfig.providerId.takeIf { it.isNotBlank() }
-                ?.let { settings.getProviderById(it) }
-                ?: settings.get()
-                ?: return "未配置图片生成供应商,请先添加支持绘图的 Provider(如 OpenAI / Agnes)"
-            if (providerConfig.apiKey.isBlank() && !providerConfig.allowMissingApiKey) {
-                return "图片生成供应商的 API Key 为空"
-            }
-            val model = args["model"]?.takeIf { it.isNotBlank() }
-                ?: genConfig.modelId.takeIf { it.isNotBlank() }
-                ?: providerConfig.models.firstOrNull { it.supportsImageOutput() }?.id
-                ?: ""
+            val effectiveModel = model.ifBlank { imageService.defaultModelFor(providerConfig).orEmpty() }
             val params = ImageGenParams(
-                model = model,
+                model = effectiveModel,
                 size = size,
                 quality = quality,
                 style = style,
@@ -202,17 +221,17 @@ class MediaGenToolsImpl(
             val urls = imageService.generate(prompt, params, providerConfig)
             if (urls.isEmpty()) {
                 slot.safeReport(MediaGenResult.Failure("未返回结果"))
-                return "图片生成失败: 未返回结果"
+                return ToolOutcome.error("图片生成失败: 未返回结果")
             }
             // A-13: 图片生成可达数十秒,期间可能已发新消息 — 代际令牌失效时媒体不得写入任何消息
             if (slot != null && !slot.isActive()) {
                 Logger.w(TAG, "A-13: 图片生成完成但生成已失效(新一轮生成),跳过媒体写入")
-                return "图片已生成,但当前生成已失效,结果未展示(如需可重新请求)"
+                return ToolOutcome.error("图片已生成,但当前生成已失效,结果未展示(如需可重新请求)")
             }
             val persistedUrls = mediaGenerationManager?.recordExternalImageResult(
                 prompt = prompt,
                 providerId = providerConfig.id,
-                modelId = model,
+                modelId = effectiveModel,
                 rawSources = urls,
                 source = io.zer0.muse.data.media.MediaGenTaskEntity.SOURCE_TOOL,
             )?.takeIf { it.isNotEmpty() } ?: urls
@@ -220,11 +239,10 @@ class MediaGenToolsImpl(
                 slot.safeReport(MediaGenResult.Success(imageUrls = persistedUrls))
                 // v1.0.75 fix (用户反馈): 返回给模型的字符串不再包含 URL —
                 //   图片已渲染进对话,模型复述 URL 只会造成"聊天页里塞链接"的体验。
-                "图片已生成并展示在对话中"
+                ToolOutcome.ok("图片已生成并展示在对话中")
             } else {
                 // P2-23: 无 UI 会话(定时任务/群聊/子代理)——媒体不进对话,把可访问位置给模型转述
-                "图片已生成(当前无对话界面,未展示),结果位置:\n" +
-                    externalizeMedia(persistedUrls, "img").joinToString("\n")
+                ToolOutcome.ok("图片已生成(当前无对话界面,未展示),结果位置:\n" + externalizeMedia(persistedUrls, "img").joinToString("\n"))
             }
         } catch (e: CancellationException) {
             slot.safeReport(MediaGenResult.Cancelled)
@@ -232,7 +250,7 @@ class MediaGenToolsImpl(
         } catch (e: Exception) {
             val msg = e.message ?: context.getString(R.string.err_chat_unknown)
             slot.safeReport(MediaGenResult.Failure(msg))
-            "图片生成失败: $msg"
+            ToolOutcome.error("图片生成失败: $msg")
         } finally {
             safeFinish(MediaGenKind.IMAGE)
         }
@@ -248,9 +266,9 @@ class MediaGenToolsImpl(
      *  - 再否则自动选择第一个支持视频输出的模型。
      */
     @Suppress("ReturnCount", "LongMethod", "CyclomaticComplexMethod")
-    suspend fun execGenerateVideo(args: Map<String, String>): String {
+    suspend fun execGenerateVideo(args: Map<String, String>, execution: ToolExecutionContext? = null): ToolOutcome {
         val prompt = args["prompt"]?.takeIf { it.isNotBlank() }
-            ?: return "缺少必填参数: prompt"
+            ?: return ToolOutcome.error("缺少必填参数: prompt")
         val duration = args["duration"]?.toIntOrNull()?.let { if (it == 5 || it == 10) it else 5 } ?: 5
         val resolution = args["resolution"]?.takeIf { it.isNotBlank() } ?: "720p"
         val aspectRatio = args["aspect_ratio"]?.takeIf { it.isNotBlank() }.orEmpty()
@@ -259,41 +277,23 @@ class MediaGenToolsImpl(
         val singleRef = args["reference_image"]?.takeIf { it.isNotBlank() }
         val referenceImages = (listOfNotNull(singleRef) + parseReferenceImages(args["reference_images"])).distinct()
 
-        val providers = settings.getAllProviders().filter { it.enabled && it.apiKey.isNotBlank() }
-        // 读取用户在"设置→视频生成"配置的默认供应商/模型(LLM 未显式指定时优先使用)
-        val videoGenConfig = settings.videoGenConfigFlow.first()
-        val (providerConfig, videoModel) = when {
-            requestedProviderId != null -> {
-                val config = providers.firstOrNull { it.id == requestedProviderId }
-                    ?: return "未找到供应商: $requestedProviderId"
-                val model = requestedModelId?.let { id ->
-                    config.models.firstOrNull { it.id == id && it.supportsVideoOutput() }
-                } ?: config.models.firstOrNull { it.supportsVideoOutput() }
-                    ?: return "供应商 ${config.displayName} 没有支持视频输出的模型"
-                config to model
-            }
-            requestedModelId != null -> {
-                val config = providers.firstOrNull { p ->
-                    p.models.any { it.id == requestedModelId && it.supportsVideoOutput() }
-                } ?: return "未找到支持模型 $requestedModelId 的供应商"
-                val model = config.models.first { it.id == requestedModelId && it.supportsVideoOutput() }
-                config to model
-            }
-            // 优先使用用户配置的视频供应商(VideoGenConfig.providerId)
-            videoGenConfig.providerId.isNotBlank() -> {
-                val config = providers.firstOrNull { it.id == videoGenConfig.providerId }
-                    ?: return "未找到视频生成供应商: ${videoGenConfig.providerId}"
-                val model = videoGenConfig.modelId.takeIf { it.isNotBlank() }?.let { id ->
-                    config.models.firstOrNull { it.id == id && it.supportsVideoOutput() }
-                } ?: config.models.firstOrNull { it.supportsVideoOutput() }
-                    ?: return "供应商 ${config.displayName} 没有支持视频输出的模型"
-                config to model
-            }
-            else -> {
-                val config = providers.firstOrNull { p -> p.models.any { it.supportsVideoOutput() } }
-                    ?: return "未配置支持视频生成的供应商。请在「设置→模型与服务」中为某个模型开启「视频输出」能力。"
-                val model = config.models.first { it.supportsVideoOutput() }
-                config to model
+        val config = settings.videoGenConfigFlow.first()
+        val (providerConfig, videoModelId) = when (val route = MediaGenerationRouting.resolveVideo(
+            providers = settings.getAllProviders(),
+            providerId = requestedProviderId ?: if (requestedModelId == null) config.providerId else "",
+            modelId = requestedModelId ?: if (requestedProviderId == null) config.modelId else "",
+            requireRequestedModel = requestedModelId != null,
+        )) {
+            is MediaGenerationRoute.Ready -> route
+            is MediaGenerationRoute.Unavailable -> return ToolOutcome.error(context.getString(route.issue.messageRes))
+        }
+        val request = VideoGenRequest(
+            prompt = prompt, model = videoModelId, duration = duration, resolution = resolution,
+            aspectRatio = aspectRatio, referenceImages = referenceImages,
+        )
+        if (execution?.stageWorkspaceGeneratedFile != null) {
+            return generateForWorkflow(args, execution, MediaGenTaskEntity.KIND_VIDEO) { owner, canRun ->
+                mediaGenerationManager?.generateWorkflowVideo(owner, providerConfig, request, canRun)
             }
         }
 
@@ -313,46 +313,112 @@ class MediaGenToolsImpl(
             }
         }
         return try {
-            val request = VideoGenRequest(
-                prompt = prompt,
-                model = videoModel.id,
-                duration = duration,
-                resolution = resolution,
-                aspectRatio = aspectRatio,
-                referenceImages = referenceImages,
-            )
-            // v1.137: 通过 VideoProviderRegistry 按 specId/host 路由,
-            // 不再按 providerId 硬匹配(修复 preset_kling ≠ kling 的路由 bug)
-            val videoUrl = videoGenerationService.generateVideo(providerConfig, request).getOrThrow()
-            // A-13: 视频生成耗时可观,校验本轮生成仍活跃,避免跨会话污染
-            if (slot != null && !slot.isActive()) {
-                Logger.w(TAG, "A-13: 视频生成完成但生成已失效(新一轮生成),跳过媒体写入")
-                return "视频已生成,但当前生成已失效,结果未展示(如需可重新请求)"
+            val task = mediaGenerationManager?.generateToolVideo(providerConfig, request)
+            val details = task?.let { mapOf("mediaTaskId" to it.taskId) }.orEmpty()
+            val reference = task?.let { " 在创作工坊查看任务 ${it.taskId}。" }.orEmpty()
+            if (task != null && (task.status == null || task.status == MediaGenTaskEntity.STATUS_CANCELLED)) {
+                slot.safeReport(MediaGenResult.Cancelled)
+                return ToolOutcome.error("视频任务已停止。$reference", details)
             }
-            val persistedVideoUri = mediaGenerationManager?.recordExternalVideoResult(
-                prompt = prompt,
-                providerId = providerConfig.id,
-                modelId = videoModel.id,
-                rawSource = videoUrl,
-                source = io.zer0.muse.data.media.MediaGenTaskEntity.SOURCE_TOOL,
-            ) ?: videoUrl
-            if (slot != null) {
-                slot.safeReport(MediaGenResult.Success(videoFileUri = persistedVideoUri))
-                "视频已生成并展示在对话中"
+            val videoUri = if (task == null) {
+                videoGenerationService.generateVideo(providerConfig, request).getOrThrow()
             } else {
-                "视频已生成(当前无对话界面,未展示),结果位置:\n$persistedVideoUri"
+                task.localUri ?: task.resultUrl
             }
+            if (videoUri == null) {
+                val message = when (task?.recovery) {
+                    MediaTaskRecovery.QUERY_VIDEO -> "已记录供应商任务，可在创作工坊继续查询。"
+                    MediaTaskRecovery.SUBMISSION_UNCERTAIN -> context.getString(R.string.media_studio_submission_unknown)
+                    MediaTaskRecovery.REFERENCES_REQUIRED -> context.getString(R.string.media_studio_references_required)
+                    MediaTaskRecovery.RETRY, MediaTaskRecovery.DOWNLOAD_VIDEO,
+                    MediaTaskRecovery.DOWNLOAD_VIDEO_WITH_REFRESH, null ->
+                        task?.error ?: context.getString(R.string.err_chat_unknown)
+                }
+                slot.safeReport(MediaGenResult.Failure(message))
+                return ToolOutcome.error(message + reference, details)
+            }
+            val canDisplay = slot != null && slot.isActive()
+            if (canDisplay) slot.safeReport(MediaGenResult.Success(videoFileUri = videoUri))
+            val message = when {
+                task != null && task.localUri == null -> "视频已生成，下载未完成。可在创作工坊重新下载。"
+                canDisplay -> "视频已生成并展示在对话中。"
+                slot != null -> "视频已保存，可在创作工坊查看。"
+                else -> "视频已生成。结果位置\n$videoUri"
+            }
+            ToolOutcome.ok(message + reference, details)
         } catch (e: CancellationException) {
             slot.safeReport(MediaGenResult.Cancelled)
             throw e
         } catch (e: Exception) {
             val msg = e.message ?: context.getString(R.string.err_chat_unknown)
             slot.safeReport(MediaGenResult.Failure(msg))
-            "视频生成失败: $msg"
+            ToolOutcome.error("视频生成失败: $msg")
         } finally {
             progressJob?.cancel()
             safeFinish(MediaGenKind.VIDEO)
         }
+    }
+
+    private suspend fun generateForWorkflow(
+        args: Map<String, String>, execution: ToolExecutionContext, kind: String,
+        generate: suspend (WorkflowMediaOwner, suspend () -> Boolean) -> MediaTaskWithAssets?,
+    ): ToolOutcome {
+        val manager = mediaGenerationManager ?: return ToolOutcome.error("创作任务不可用")
+        val workspace = workspace ?: return ToolOutcome.error("工作区不可用")
+        val session = execution.sessionId?.takeIf(String::isNotBlank) ?: return ToolOutcome.error("缺少会话归属")
+        val task = execution.taskId?.takeIf(String::isNotBlank) ?: return ToolOutcome.error("缺少任务归属")
+        val step = execution.stepId?.takeIf(String::isNotBlank) ?: return ToolOutcome.error("缺少任务步骤")
+        val scope = execution.resourceScope.orEmpty()
+        val directory = args["output_dir"]?.trim()?.trimEnd('/')?.takeIf(String::isNotEmpty)
+            ?: return ToolOutcome.error("请指定任务可写范围内的 output_dir")
+        val mounts = workspace.mounts().mapTo(mutableSetOf()) { it.id }
+        val probe = "$directory/muse-media-output.${if (kind == MediaGenTaskEntity.KIND_IMAGE) "png" else "mp4"}"
+        WorkspaceTool.resourceScopeError(WorkspaceTool.NAME_WRITE, mapOf("path" to probe), scope, mounts)
+            ?.let { return ToolOutcome.error(it) }
+        if (workspace.generatedFileState(probe, session) == WorkspaceManager.GeneratedFileState.Unavailable) {
+            return ToolOutcome.error("创作文件的工作区目录不可用")
+        }
+        val canRun: suspend () -> Boolean = { execution.mayExecute?.invoke() != false }
+        if (!canRun()) return ToolOutcome.error("当前任务已停止")
+        val owner = WorkflowMediaOwner(session, task)
+        val taskId = owner.mediaTaskId(kind)
+        val details = mapOf("mediaTaskId" to taskId)
+        val result = resultOf { generate(owner, canRun) }
+            .onError { _, cause -> Logger.w(TAG, "Workflow media generation failed: ${cause?.javaClass?.simpleName}") }
+            .getOrNull() ?: return ToolOutcome.error("无法继续创作任务 $taskId。请核对原请求参数。", details)
+        if (result.task.status != MediaGenTaskEntity.STATUS_SUCCEEDED) {
+            val message = if (kind == MediaGenTaskEntity.KIND_VIDEO &&
+                mediaTaskRecovery(result.task) == MediaTaskRecovery.SUBMISSION_UNCERTAIN
+            ) {
+                context.getString(R.string.media_studio_submission_unknown)
+            } else {
+                "创作任务尚未交付文件，可在创作工坊查看原任务"
+            }
+            return ToolOutcome.error("$message。创作任务 $taskId。", details)
+        }
+        val stage = execution.stageWorkspaceGeneratedFile ?: return ToolOutcome.error("任务未接入文件审核", details)
+        val assets = result.assets.sortedBy { it.id }
+        val files = mutableListOf<Pair<String, ByteArray>>()
+        val prefix = if (kind == MediaGenTaskEntity.KIND_IMAGE) "image" else "video"
+        var remaining = StagedArtifactStore.MAX_GENERATED_FILE_BYTES
+        for (asset in assets) {
+            if (asset.taskId != taskId || asset.kind != kind || !canRun()) return ToolOutcome.error("文件来源已失效", details)
+            val media = manager.readWorkflowAsset(asset, remaining)
+                ?: return ToolOutcome.error("创作文件缺失、格式不支持或超出回传大小限制", details)
+            val name = "$prefix-${asset.id}.${media.format.extension}"
+            val path = "$directory/$name"
+            WorkspaceTool.resourceScopeError(WorkspaceTool.NAME_WRITE, mapOf("path" to path), scope, mounts)
+                ?.let { return ToolOutcome.error(it, details) }
+            files += path to media.bytes
+            remaining -= media.bytes.size
+        }
+        if (files.isEmpty()) return ToolOutcome.error("创作任务 $taskId 没有已下载的文件", details)
+        for ((path, bytes) in files) {
+            val name = path.substringAfterLast('/')
+            if (!canRun() || stage(step, path, name, bytes) == null) return ToolOutcome.error("无法暂存创作文件 $name", details)
+        }
+        val names = files.joinToString("\n") { it.first.substringAfterLast('/') }
+        return ToolOutcome.ok("创作任务 $taskId 的文件已暂存。审核通过后可取回以下文件。\n$names", details)
     }
 
     /**

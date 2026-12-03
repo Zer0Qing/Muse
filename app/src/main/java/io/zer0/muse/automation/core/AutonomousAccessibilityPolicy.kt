@@ -91,6 +91,8 @@ object AutonomousAccessibilityTaskScope {
             RegexOption.IGNORE_CASE,
         )
 
+    private val WHITESPACE = Regex("\\s+")
+
     /**
      * A user request counts as task-level confirmation only when it asks for
      * device operation and names the same foreground package.
@@ -106,7 +108,7 @@ object AutonomousAccessibilityTaskScope {
     }
 
     /** Stable, content-addressed scope; no mutable or monotonic clock involved. */
-    fun fingerprint(latestUserMessage: String): String = sha256(latestUserMessage.trim().replace(Regex("\\s+"), " "), "task")
+    fun fingerprint(latestUserMessage: String): String = sha256(latestUserMessage.trim().replace(WHITESPACE, " "), "task")
 
     /**
      * The raw text intentionally never reaches logs or audit rows.

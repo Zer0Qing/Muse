@@ -312,4 +312,5 @@
     <string name="settings_web_search_status_connected">Conectado</string>
     <string name="settings_web_search_status_failed">Falha na conexão</string>
     <string name="settings_web_search_status_untested">Não testado</string>
+    <string name="diagnostic_export_title">Compartilhar ZIP de diagnóstico</string>
 </resources>

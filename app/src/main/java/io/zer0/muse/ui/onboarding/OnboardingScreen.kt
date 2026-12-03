@@ -57,6 +57,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -71,6 +74,8 @@ import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.HomeLayoutMode
+import io.zer0.muse.data.OnboardingProgress
+import io.zer0.muse.data.OnboardingResume
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.preset.PresetProviders
@@ -95,17 +100,33 @@ import io.zer0.muse.ui.theme.PresetThemes
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.util.AppLocales
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
 // ── 测试连接状态 ──────────────────────────────────────────────
 private sealed class TestStatus {
     data object Idle : TestStatus()
     data object Loading : TestStatus()
+    data object Saving : TestStatus()
     data class Success(val models: List<Model>) : TestStatus()
     data class Error(val message: String) : TestStatus()
 }
+
+private data class InitialOnboardingSettings(
+    val resume: OnboardingResume,
+    val userName: String,
+    val assistantName: String,
+    val memoryEnabled: Boolean,
+    val themeId: String,
+    val homeLayoutMode: HomeLayoutMode,
+)
 
 /**
  * 开机引导页面 — 全屏 HorizontalPager,10 步完成初始配置:
@@ -123,13 +144,71 @@ private sealed class TestStatus {
 @Composable
 fun OnboardingScreen(onComplete: () -> Unit, onRestoreBackup: () -> Unit, onOpenSection: (String) -> Unit = {}) {
     val settings: SettingsRepository = koinInject()
+    var initial by remember { mutableStateOf<InitialOnboardingSettings?>(null) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var loadAttempt by remember { mutableStateOf(0) }
+    LaunchedEffect(settings, loadAttempt) {
+        resultOf {
+            val profile = settings.getUserProfile()
+            InitialOnboardingSettings(
+                resume = settings.readOnboardingResume(),
+                userName = profile.userNickName.orEmpty(),
+                assistantName = profile.assistantName.orEmpty().ifBlank { "Muse" },
+                memoryEnabled = settings.memoryEnabledFlow.first(),
+                themeId = settings.themeIdFlow.first(),
+                homeLayoutMode = settings.homeLayoutModeFlow.first(),
+            )
+        }.onSuccess { initial = it }
+            .onError { _, _ ->
+                Logger.w("Onboarding", "Could not read setup progress")
+                loadFailed = true
+            }
+    }
+    val ready = initial
+    if (ready == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (loadFailed) {
+                Column(
+                    modifier = Modifier.padding(MusePaddings.screen),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                ) {
+                    Text(stringResource(R.string.onboarding_progress_load_failed))
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.common_retry),
+                        onClick = {
+                            loadFailed = false
+                            loadAttempt++
+                        },
+                    )
+                }
+            } else {
+                MuseSpinner()
+            }
+        }
+        return
+    }
+    OnboardingFlow(ready, settings, onComplete, onRestoreBackup, onOpenSection)
+}
+
+@Composable
+private fun OnboardingFlow(
+    initial: InitialOnboardingSettings,
+    settings: SettingsRepository,
+    onComplete: () -> Unit,
+    onRestoreBackup: () -> Unit,
+    onOpenSection: (String) -> Unit,
+) {
     val assistantRepo: AssistantRepository = koinInject()
     val presetProviders: PresetProviders = koinInject()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    // 引导走到第几步存几步:中途按返回退出后再进来,不该从第 1 步重来。
-    var lastPage by rememberSaveable { mutableStateOf(0) }
-    val pagerState = rememberPagerState(initialPage = lastPage, pageCount = { 10 })
+    val connection = initial.resume.connection
+    val initialPage = initial.resume.progress.resumablePage(connection != null)
+    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { OnboardingProgress.FINISH + 1 })
+    LaunchedEffect(initialPage) {
+        if (pagerState.currentPage != initialPage) pagerState.scrollToPage(initialPage)
+    }
 
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -145,25 +224,29 @@ fun OnboardingScreen(onComplete: () -> Unit, onRestoreBackup: () -> Unit, onOpen
             ),
         )
     }
-    var selectedThemeId by rememberSaveable { mutableStateOf("mono") }
-    var userName by rememberSaveable { mutableStateOf("") }
-    var agentName by rememberSaveable { mutableStateOf("Muse") }
-    var selectedPresetId by rememberSaveable { mutableStateOf("") }
-    // 密钥不进 saved state:部分 ROM 会把 Bundle 落盘,引导期填的 key 不该留下磁盘痕迹。
+    var languageChoice by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedThemeId by rememberSaveable { mutableStateOf(initial.themeId) }
+    var userName by rememberSaveable { mutableStateOf(initial.userName) }
+    var agentName by rememberSaveable { mutableStateOf(initial.assistantName) }
+    var selectedPresetId by remember { mutableStateOf(connection?.provider?.id.orEmpty()) }
+    // 未确认的端点也可能包含凭据，与密钥一样只保留在当前进程。
     var apiKey by remember { mutableStateOf("") }
-    var customBaseUrl by rememberSaveable { mutableStateOf("") }
-    var apiKeyVisible by rememberSaveable { mutableStateOf(false) }
-    var testStatus by remember { mutableStateOf<TestStatus>(TestStatus.Idle) }
-    var fetchedModels by remember { mutableStateOf<List<Model>>(emptyList()) }
-    var selectedModelId by rememberSaveable { mutableStateOf("") }
+    var customBaseUrl by remember { mutableStateOf(connection?.provider?.baseUrl.orEmpty()) }
+    var apiKeyVisible by remember { mutableStateOf(false) }
+    var testStatus by remember {
+        mutableStateOf<TestStatus>(connection?.let { TestStatus.Success(it.provider.models) } ?: TestStatus.Idle)
+    }
+    var selectedModelId by remember { mutableStateOf(connection?.modelId.orEmpty()) }
     var modelSearchQuery by rememberSaveable { mutableStateOf("") }
-    var providerSkipped by rememberSaveable { mutableStateOf(false) }
-    // v2.x: 记忆系统开关(新增步骤;默认开,切换即时落库)
-    var memoryEnabled by rememberSaveable { mutableStateOf(true) }
+    var providerSkipped by remember { mutableStateOf(initial.resume.progress.providerSkipped && connection == null) }
+    var memoryEnabled by rememberSaveable { mutableStateOf(initial.memoryEnabled) }
+    var providerCheck by remember { mutableStateOf<Job?>(null) }
+    var transitioning by remember { mutableStateOf(false) }
+    var transitionFailed by remember { mutableStateOf(false) }
     val savedHomeLayoutMode by settings.homeLayoutModeFlow.collectAsStateWithLifecycle(
-        initialValue = HomeLayoutMode.CLASSIC,
+        initialValue = initial.homeLayoutMode,
     )
-    var selectedHomeLayoutModeWire by rememberSaveable { mutableStateOf(HomeLayoutMode.CLASSIC.wireValue) }
+    var selectedHomeLayoutModeWire by rememberSaveable { mutableStateOf(initial.homeLayoutMode.wireValue) }
     var homeLayoutTouched by rememberSaveable { mutableStateOf(false) }
     var homeLayoutSaveFailed by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(savedHomeLayoutMode, homeLayoutTouched) {
@@ -182,19 +265,8 @@ fun OnboardingScreen(onComplete: () -> Unit, onRestoreBackup: () -> Unit, onOpen
         return saved
     }
 
-    // 翻页时收起键盘,并记住走到第几步
     LaunchedEffect(pagerState.currentPage) {
         keyboardController?.hide()
-        lastPage = pagerState.currentPage
-    }
-
-    // 后退目标:跳过供应商后,模型步(6)是空态死角;而前进时被整体跳过(5→7),
-    // 所以从外观步(7)后退同样不能落回那一页 —— 两处一起跳过,回到记忆步(4)。
-    fun previousPage(from: Int): Int = if (providerSkipped && (from == 6 || from == 7)) 4 else from - 1
-
-    // 引导期误触系统返回不该直接退应用:非首页先回上一步,首页才交回系统默认行为。
-    BackHandler(enabled = pagerState.currentPage > 0) {
-        scope.launch { pagerState.animateScrollToPage(previousPage(pagerState.currentPage)) }
     }
 
     // 当前选中的预设供应商（自定义时注入用户填写的 baseUrl）
@@ -210,6 +282,61 @@ fun OnboardingScreen(onComplete: () -> Unit, onRestoreBackup: () -> Unit, onOpen
 
     val pageCount = pagerState.pageCount
     val currentPage = pagerState.currentPage
+
+    fun invalidateProviderCheck() {
+        providerCheck?.cancel()
+        providerCheck = null
+        testStatus = TestStatus.Idle
+        selectedModelId = ""
+    }
+
+    fun providerFormEditable(): Boolean = !transitioning && testStatus !is TestStatus.Saving
+
+    fun canAdvanceFrom(page: Int): Boolean = when (page) {
+        OnboardingProgress.PROVIDER -> testStatus is TestStatus.Success
+        OnboardingProgress.MODEL -> (testStatus as? TestStatus.Success)?.models?.any { it.id == selectedModelId } == true
+        else -> true
+    }
+
+    fun runStepTransition(action: suspend () -> Unit) {
+        if (transitioning || testStatus is TestStatus.Saving) return
+        transitioning = true
+        transitionFailed = false
+        scope.launch {
+            try {
+                resultOf { action() }.onError { _, _ ->
+                    Logger.w("Onboarding", "Could not save setup step")
+                    transitionFailed = true
+                }
+            } finally {
+                transitioning = false
+            }
+        }
+    }
+
+    suspend fun openStep(page: Int, skipped: Boolean = providerSkipped) {
+        settings.saveOnboardingProgress(OnboardingProgress(page, skipped))
+        providerSkipped = skipped
+        pagerState.animateScrollToPage(page)
+    }
+
+    fun goBack() = runStepTransition {
+        if (testStatus is TestStatus.Loading) invalidateProviderCheck()
+        val page = OnboardingProgress(currentPage, providerSkipped)
+            .previousPage(testStatus is TestStatus.Success)
+        openStep(page)
+    }
+
+    fun finishOnboarding(done: () -> Unit) = runStepTransition {
+        if (currentPage == 2 && !persistHomeLayout()) return@runStepTransition
+        // 完成标记会撤下引导，同一次操作还要将完成后的入口交给宿主。
+        withContext(NonCancellable) {
+            settings.saveOnboardingShown()
+            done()
+        }
+    }
+
+    BackHandler(enabled = currentPage > 0) { goBack() }
 
     Column(
         modifier = Modifier
@@ -240,118 +367,120 @@ fun OnboardingScreen(onComplete: () -> Unit, onRestoreBackup: () -> Unit, onOpen
                 1 -> StepLanguage(
                     selectedLanguage = selectedLanguage,
                     onLanguageSelected = { lang ->
-                        selectedLanguage = lang
-                        // I4: 语言热切换 — 保存后由 RuntimeLocaleProvider 即时重组,不重建 Activity
-                        scope.launch { settings.saveLanguage(lang) }
+                        if (!transitioning) {
+                            selectedLanguage = lang
+                            languageChoice = lang
+                            runStepTransition { settings.saveLanguage(lang) }
+                        }
                     },
                 )
                 2 -> StepHomeLayout(
                     selectedMode = selectedHomeLayoutMode,
                     saveFailed = homeLayoutSaveFailed,
                     onSelectMode = { mode ->
-                        selectedHomeLayoutModeWire = mode.wireValue
-                        homeLayoutTouched = true
-                        homeLayoutSaveFailed = false
+                        if (!transitioning) {
+                            selectedHomeLayoutModeWire = mode.wireValue
+                            homeLayoutTouched = true
+                            homeLayoutSaveFailed = false
+                        }
                     },
                 )
                 3 -> StepNames(
                     userName = userName,
-                    onUserNameChange = { userName = it },
+                    onUserNameChange = { if (!transitioning) userName = it },
                     agentName = agentName,
-                    onAgentNameChange = { agentName = it },
+                    onAgentNameChange = { if (!transitioning) agentName = it },
                 )
                 4 -> StepMemory(
                     memoryEnabled = memoryEnabled,
                     onMemoryEnabledChange = { v ->
-                        memoryEnabled = v
-                        scope.launch { settings.saveMemoryEnabled(v) }
+                        if (!transitioning) {
+                            memoryEnabled = v
+                            runStepTransition { settings.saveMemoryEnabled(v) }
+                        }
                     },
                 )
                 5 -> StepProviderConfig(
                     presetProviders = presetProviders,
                     selectedPresetId = selectedPresetId,
                     onPresetSelected = { id ->
-                        selectedPresetId = id
-                        testStatus = TestStatus.Idle
-                        fetchedModels = emptyList()
+                        if (providerFormEditable() && id != selectedPresetId) {
+                            invalidateProviderCheck()
+                            selectedPresetId = id
+                            apiKey = ""
+                            apiKeyVisible = false
+                        }
                     },
                     apiKey = apiKey,
                     onApiKeyChange = {
-                        apiKey = it
-                        testStatus = TestStatus.Idle
+                        if (providerFormEditable()) {
+                            invalidateProviderCheck()
+                            apiKey = it
+                        }
                     },
                     customBaseUrl = customBaseUrl,
                     onCustomBaseUrlChange = {
-                        customBaseUrl = it
-                        testStatus = TestStatus.Idle
+                        if (providerFormEditable()) {
+                            invalidateProviderCheck()
+                            customBaseUrl = it
+                        }
                     },
                     apiKeyVisible = apiKeyVisible,
                     onToggleApiKeyVisible = { apiKeyVisible = !apiKeyVisible },
+                    formEditable = providerFormEditable(),
                     testStatus = testStatus,
                     onTestConnection = {
-                        val preset = selectedPreset
-                        // v1.0.18: allowMissingApiKey 供应商(如 SiliconFlow 免费)允许不填 key 测试连接
-                        if (preset == null || (apiKey.isBlank() && !preset.allowMissingApiKey)) return@StepProviderConfig
+                        val preset = selectedPreset ?: return@StepProviderConfig
+                        if (transitioning || testStatus is TestStatus.Loading || testStatus is TestStatus.Saving ||
+                            (apiKey.isBlank() && !preset.allowMissingApiKey)
+                        ) return@StepProviderConfig
+                        val config = preset.copy(apiKey = apiKey)
                         testStatus = TestStatus.Loading
-                        scope.launch {
-                            val config = preset.copy(apiKey = apiKey)
-                            // 以一次真实对话验证，而不是只看 /models。
-                            // 引导页是用户第一次接触一个供应商的地方，这里判失败等于告诉他“用不了”，
-                            // 而 /models 往往只是没实现或做了单独鉴权。
-                            when (val outcome = ProviderModelFetcher.verify(config)) {
-                                is ProviderModelFetcher.VerifyOutcome.Ready -> {
-                                    fetchedModels = outcome.models
-                                    testStatus = TestStatus.Success(outcome.models)
-                                    selectedModelId = outcome.modelId
-                                    // 测试成功即落库(幂等),不再依赖"下一步"时机 ——
-                                    // 此前测试成功后再点"跳过"会把已填内容静默丢弃。
-                                    val bound = config.copy(
-                                        baseUrl = outcome.usedConfig.baseUrl,
-                                        models = outcome.models,
-                                    )
-                                    settings.upsertProvider(bound)
-                                    settings.setActiveProvider(bound.id)
-                                    settings.saveSelectedModel(outcome.modelId)
-                                }
-                                is ProviderModelFetcher.VerifyOutcome.NotReady -> {
-                                    Logger.w("Onboarding", "测试连接失败: ${outcome.kind} ${outcome.reason}")
-                                    testStatus = TestStatus.Error(
-                                        context.getString(
-                                            R.string.settings_provider_test_error_failed,
-                                            friendlyConnectError(
-                                                raw = outcome.reason,
-                                                context = context,
+                        providerCheck = scope.launch {
+                            resultOf {
+                                val outcome = ProviderModelFetcher.verify(config)
+                                currentCoroutineContext().ensureActive()
+                                when (outcome) {
+                                    is ProviderModelFetcher.VerifyOutcome.Ready -> {
+                                        testStatus = TestStatus.Saving
+                                        val models = outcome.models.ifEmpty {
+                                            listOf(Model(id = outcome.modelId, providerId = outcome.usedConfig.id))
+                                        }
+                                        val bound = outcome.usedConfig.copy(models = models)
+                                        settings.saveVerifiedOnboardingConnection(bound, outcome.modelId)
+                                        selectedModelId = outcome.modelId
+                                        providerSkipped = false
+                                        if (selectedPresetId == "preset_custom_openai") customBaseUrl = bound.baseUrl
+                                        testStatus = TestStatus.Success(models)
+                                    }
+                                    is ProviderModelFetcher.VerifyOutcome.NotReady -> {
+                                        Logger.w("Onboarding", "Provider verification failed: ${outcome.kind}")
+                                        testStatus = TestStatus.Error(
+                                            context.getString(
+                                                R.string.settings_provider_test_error_failed,
+                                                friendlyConnectError(raw = outcome.reason, context = context),
                                             ),
-                                        ),
-                                    )
+                                        )
+                                    }
                                 }
+                            }.onError { _, _ ->
+                                currentCoroutineContext().ensureActive()
+                                Logger.w("Onboarding", "Could not verify or save setup provider")
+                                testStatus = TestStatus.Error(context.getString(R.string.onboarding_progress_save_failed))
                             }
                         }
                     },
                     onSkip = {
-                        // v2.x: 测试成功时配置已在测试环节即时落库;跳过 = 跳过"接入+模型"两步,
-                        // 主题与收尾保留(跳转到"外观"步)。
-                        val preset = selectedPreset
-                        if (testStatus is TestStatus.Success && preset != null) {
-                            scope.launch {
-                                if (selectedModelId.isNotBlank()) {
-                                    settings.saveSelectedModel(selectedModelId)
-                                }
-                                pagerState.animateScrollToPage(7)
-                            }
-                        } else {
-                            providerSkipped = true
-                            scope.launch { pagerState.animateScrollToPage(7) }
+                        runStepTransition {
+                            if (testStatus is TestStatus.Loading) invalidateProviderCheck()
+                            openStep(OnboardingProgress.THEME, skipped = testStatus !is TestStatus.Success)
                         }
                     },
                 )
                 6 -> StepSelectModel(
-                    models = fetchedModels,
+                    models = (testStatus as? TestStatus.Success)?.models.orEmpty(),
                     selectedModelId = selectedModelId,
-                    onSelectModel = { id ->
-                        selectedModelId = id
-                        scope.launch { settings.saveSelectedModel(id) }
-                    },
+                    onSelectModel = { id -> if (!transitioning) selectedModelId = id },
                     searchQuery = modelSearchQuery,
                     onSearchQueryChange = { modelSearchQuery = it },
                     providerSkipped = providerSkipped,
@@ -359,98 +488,62 @@ fun OnboardingScreen(onComplete: () -> Unit, onRestoreBackup: () -> Unit, onOpen
                 7 -> StepTheme(
                     selectedThemeId = selectedThemeId,
                     onThemeSelected = { id ->
-                        selectedThemeId = id
-                        scope.launch { settings.saveThemeId(id) }
+                        if (!transitioning) {
+                            selectedThemeId = id
+                            runStepTransition { settings.saveThemeId(id) }
+                        }
                     },
                 )
                 8 -> StepRuntime()
                 9 -> StepComplete(
-                    onOpenSection = { route ->
-                        scope.launch {
-                            // 走这条路也要落"引导已完成":否则下次冷启动又从头再来一遍。
-                            settings.saveOnboardingShown()
-                            onOpenSection(route)
-                        }
-                    },
+                    onOpenSection = { route -> finishOnboarding { onOpenSection(route) } },
                 )
             }
         }
 
-        if (homeLayoutSaveFailed && currentPage != 2) {
+        if (transitionFailed) {
             Text(
-                text = stringResource(R.string.onboarding_home_layout_save_failed),
+                text = stringResource(R.string.onboarding_progress_save_failed),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = MusePaddings.screen),
+                modifier = Modifier.padding(horizontal = MusePaddings.screen)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
 
-        fun finishOnboarding() {
-            scope.launch {
-                if ((currentPage == 2 || selectedHomeLayoutMode != savedHomeLayoutMode) && !persistHomeLayout()) {
-                    return@launch
-                }
-                saveStepData(
-                    currentPage = currentPage,
-                    settings = settings,
-                    assistantRepo = assistantRepo,
-                    userName = userName,
-                    agentName = agentName,
-                    selectedPreset = selectedPreset,
-                    apiKey = apiKey,
-                    fetchedModels = fetchedModels,
-                    selectedModelId = selectedModelId,
-                    providerSkipped = providerSkipped,
-                )
-                settings.saveOnboardingShown()
-                onComplete()
-            }
-        }
+        val canNavigate = !transitioning && testStatus !is TestStatus.Saving
         if (currentPage == 2) {
             MuseCapsuleButton(
                 text = stringResource(R.string.onboarding_button_open_home),
-                onClick = ::finishOnboarding,
+                onClick = { finishOnboarding(onComplete) },
+                enabled = canNavigate,
                 variant = IosCapsuleButtonVariant.Secondary,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = MusePaddings.screen),
             )
         }
 
-        // 底部按钮区域
         BottomButtons(
             currentPage = currentPage,
-            // 接入步(5)需测试成功才能下一步
-            canGoNext = when (currentPage) {
-                5 -> testStatus is TestStatus.Success
-                else -> true
-            },
-            onPrevious = {
-                scope.launch { pagerState.animateScrollToPage(previousPage(currentPage)) }
-            },
+            enabled = canNavigate,
+            canGoNext = canAdvanceFrom(currentPage),
+            onPrevious = ::goBack,
             onNext = {
-                // 翻页前保存当前步骤数据
-                scope.launch {
-                    if (currentPage == 2 && !persistHomeLayout()) return@launch
-                    saveStepData(
-                        currentPage = currentPage,
-                        settings = settings,
-                        assistantRepo = assistantRepo,
-                        userName = userName,
-                        agentName = agentName,
-                        selectedPreset = selectedPreset,
-                        apiKey = apiKey,
-                        fetchedModels = fetchedModels,
-                        selectedModelId = selectedModelId,
-                        providerSkipped = providerSkipped,
-                    )
-                    val targetPage = when {
-                        // 接入步(5)→ 若已跳过配置则直接去"外观"(7),顺带跳过模型步
-                        currentPage == 5 && providerSkipped -> 7
-                        else -> currentPage + 1
+                runStepTransition {
+                    if (!canAdvanceFrom(currentPage)) return@runStepTransition
+                    when (currentPage) {
+                        0, 5, 8 -> Unit
+                        1 -> languageChoice?.let { settings.saveLanguage(it) }
+                        2 -> if (!persistHomeLayout()) return@runStepTransition
+                        3 -> saveNames(settings, assistantRepo, userName, agentName)
+                        4 -> settings.saveMemoryEnabled(memoryEnabled)
+                        6 -> settings.saveSelectedModel(selectedModelId)
+                        7 -> settings.saveThemeId(selectedThemeId)
+                        else -> error("Unknown onboarding transition")
                     }
-                    pagerState.animateScrollToPage(targetPage)
+                    openStep(currentPage + 1)
                 }
             },
-            onComplete = ::finishOnboarding,
+            onComplete = { finishOnboarding(onComplete) },
         )
     }
 }
@@ -756,7 +849,7 @@ private fun StepTheme(selectedThemeId: String, onThemeSelected: (String) -> Unit
 }
 
 @Composable
-private fun LanguageCard(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun LanguageCard(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val containerColor = MaterialTheme.colorScheme.surfaceContainer
     val borderColor = if (selected) {
         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
@@ -767,7 +860,7 @@ private fun LanguageCard(label: String, selected: Boolean, onClick: () -> Unit) 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
         shape = MuseShapes.medium,
         color = containerColor,
         border = BorderStroke(borderWidth, borderColor),
@@ -1014,6 +1107,7 @@ private fun StepProviderConfig(
     onCustomBaseUrlChange: (String) -> Unit,
     apiKeyVisible: Boolean,
     onToggleApiKeyVisible: () -> Unit,
+    formEditable: Boolean,
     testStatus: TestStatus,
     onTestConnection: () -> Unit,
     onSkip: () -> Unit,
@@ -1063,6 +1157,7 @@ private fun StepProviderConfig(
                     LanguageCard(
                         label = preset.displayName,
                         selected = selectedPresetId == preset.id,
+                        enabled = formEditable,
                         onClick = { onPresetSelected(preset.id) },
                     )
                     Spacer(modifier = Modifier.height(MusePaddings.contentGap))
@@ -1101,6 +1196,7 @@ private fun StepProviderConfig(
                 MuseTextField(
                     value = customBaseUrl,
                     onValueChange = onCustomBaseUrlChange,
+                    enabled = formEditable,
                     label = { Text(stringResource(R.string.onboarding_provider_custom_baseurl_input)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -1119,6 +1215,7 @@ private fun StepProviderConfig(
         MuseTextField(
             value = apiKey,
             onValueChange = onApiKeyChange,
+            enabled = formEditable,
             label = { Text(stringResource(R.string.onboarding_provider_apikey_input)) },
             singleLine = true,
             visualTransformation = if (apiKeyVisible) {
@@ -1134,6 +1231,7 @@ private fun StepProviderConfig(
                         MuseIcons.eye
                     },
                     onClick = onToggleApiKeyVisible,
+                    enabled = formEditable,
                     contentDescription = stringResource(
                         if (apiKeyVisible) {
                             R.string.onboarding_provider_apikey_hide
@@ -1153,7 +1251,8 @@ private fun StepProviderConfig(
         val canTest = selectedPresetId.isNotBlank() &&
             (apiKey.isNotBlank() || selectedPreset?.allowMissingApiKey == true) &&
             (!isCustomSelected || customBaseUrl.isNotBlank())
-        val testEnabled = canTest && testStatus !is TestStatus.Loading
+        val checking = testStatus is TestStatus.Loading || testStatus is TestStatus.Saving
+        val testEnabled = formEditable && canTest && !checking
         Surface(
             onClick = onTestConnection,
             enabled = testEnabled,
@@ -1171,7 +1270,7 @@ private fun StepProviderConfig(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                if (testStatus is TestStatus.Loading) {
+                if (checking) {
                     MuseSpinner(
                         size = 20.dp,
                         color = MaterialTheme.colorScheme.surface,
@@ -1248,8 +1347,15 @@ private fun StepProviderConfig(
         Spacer(modifier = Modifier.height(MusePaddings.sectionGap))
         // 跳过配置
         MuseCapsuleButton(
-            text = stringResource(R.string.onboarding_provider_skip),
+            text = stringResource(
+                if (testStatus is TestStatus.Success) {
+                    R.string.onboarding_provider_keep_model
+                } else {
+                    R.string.onboarding_provider_skip
+                },
+            ),
             onClick = onSkip,
+            enabled = formEditable,
             variant = IosCapsuleButtonVariant.Text,
             fillWidth = false,
             modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -1601,7 +1707,14 @@ private fun TutorialCard(item: FeatureItem, onClick: () -> Unit) {
 // / ── 底部按钮 ──────────────────────────────────────────────────
 
 @Composable
-private fun BottomButtons(currentPage: Int, canGoNext: Boolean, onPrevious: () -> Unit, onNext: () -> Unit, onComplete: () -> Unit) {
+private fun BottomButtons(
+    currentPage: Int,
+    enabled: Boolean,
+    canGoNext: Boolean,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onComplete: () -> Unit,
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
@@ -1612,6 +1725,7 @@ private fun BottomButtons(currentPage: Int, canGoNext: Boolean, onPrevious: () -
                 MuseCapsuleButton(
                     text = stringResource(R.string.onboarding_button_start),
                     onClick = onNext,
+                    enabled = enabled,
                     variant = IosCapsuleButtonVariant.Primary,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1629,6 +1743,7 @@ private fun BottomButtons(currentPage: Int, canGoNext: Boolean, onPrevious: () -
                     MuseCapsuleButton(
                         text = stringResource(R.string.onboarding_button_finish),
                         onClick = onComplete,
+                        enabled = enabled,
                         variant = IosCapsuleButtonVariant.Primary,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1649,6 +1764,7 @@ private fun BottomButtons(currentPage: Int, canGoNext: Boolean, onPrevious: () -
                         text = stringResource(R.string.onboarding_button_previous),
                         leadingIcon = MuseIcons.arrowLeft,
                         onClick = onPrevious,
+                        enabled = enabled,
                         variant = IosCapsuleButtonVariant.Secondary,
                         modifier = Modifier.weight(1f),
                     )
@@ -1656,7 +1772,7 @@ private fun BottomButtons(currentPage: Int, canGoNext: Boolean, onPrevious: () -
                         text = stringResource(R.string.onboarding_button_next),
                         trailingIcon = MuseIcons.arrowRight,
                         onClick = onNext,
-                        enabled = canGoNext,
+                        enabled = enabled && canGoNext,
                         variant = IosCapsuleButtonVariant.Primary,
                         modifier = Modifier.weight(1f),
                     )
@@ -1666,68 +1782,22 @@ private fun BottomButtons(currentPage: Int, canGoNext: Boolean, onPrevious: () -
     }
 }
 
-// ── 步骤数据保存 ──────────────────────────────────────────────
-
-/**
- * 翻页前保存当前步骤的数据到持久化存储。
- *
- * 各步骤对应的保存逻辑：
- *  - 步骤 3：保存用户名（mockLogin）+ 更新默认助手名字
- *  - 步骤 5：创建并保存 ProviderConfig + 设置激活供应商
- *  - 步骤 6：保存选中的模型 id
- *
- * 语言(步骤 1)/记忆开关(步骤 4)/主题(步骤 7)在用户操作时即时保存，此处不重复。
- */
-private suspend fun saveStepData(
-    currentPage: Int,
+private suspend fun saveNames(
     settings: SettingsRepository,
     assistantRepo: AssistantRepository,
     userName: String,
     agentName: String,
-    selectedPreset: ProviderConfig?,
-    apiKey: String,
-    fetchedModels: List<Model>,
-    selectedModelId: String,
-    providerSkipped: Boolean,
 ) {
-    when (currentPage) {
-        3 -> {
-            // 保存用户名 —— 只有真填了才写:空串会把称呼落库成空,
-            // 个人资料页与注入 system prompt 的称呼一起变空。
-            if (userName.isNotBlank()) settings.mockLogin(userName)
-            // 更新默认助手名字
-            val defaultAssistant = assistantRepo.getById("default")
-            if (defaultAssistant != null && agentName.isNotBlank()) {
-                assistantRepo.upsert(defaultAssistant.copy(name = agentName))
-            }
-            // v1.0.27 修复: 引导页填写的称呼同步到 UserProfile,让个人资料页能看到且注入 system prompt
-            // 旧实现只写到 account_user_name + Assistant 表,UserProfileEditPage 读的是 user_profile_json,三套独立存储无同步
-            val profile = settings.getUserProfile()
-            settings.saveUserProfile(
-                profile.copy(
-                    userNickName = userName.ifBlank { profile.userNickName },
-                    assistantName = agentName.ifBlank { profile.assistantName },
-                ),
-            )
-        }
-        5 -> {
-            // 创建并保存供应商配置（仅当测试成功且未跳过时）
-            // v1.0.18: allowMissingApiKey 供应商(如 SiliconFlow 免费)允许不填 key 保存
-            // v2.0: 改用 upsert 幂等保存 — 测试成功时已即时落库,此处为翻页兑底,避免重复条目
-            if (!providerSkipped && selectedPreset != null &&
-                (apiKey.isNotBlank() || selectedPreset.allowMissingApiKey)
-            ) {
-                val config = selectedPreset.copy(
-                    apiKey = apiKey,
-                    models = fetchedModels,
-                )
-                settings.upsertProvider(config)
-                settings.setActiveProvider(config.id)
-            }
-        }
-        6 -> {
-            // 保存选中的模型
-            settings.saveSelectedModel(selectedModelId.ifBlank { null })
-        }
+    if (userName.isNotBlank()) settings.mockLogin(userName)
+    val defaultAssistant = assistantRepo.getById("default")
+    if (defaultAssistant != null && agentName.isNotBlank() && agentName != defaultAssistant.name) {
+        assistantRepo.upsert(defaultAssistant.copy(name = agentName))
     }
+    val profile = settings.getUserProfile()
+    settings.saveUserProfile(
+        profile.copy(
+            userNickName = userName.ifBlank { profile.userNickName },
+            assistantName = agentName.ifBlank { profile.assistantName },
+        ),
+    )
 }

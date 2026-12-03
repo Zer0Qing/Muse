@@ -272,7 +272,7 @@ internal object ToolCallVisuals {
         "make_phone_call" to "拨打电话",
         "send_sms" to "发送了短信",
         "get_contacts_list" to "读取了联系人",
-        "add_contact" to "添加了联系人",
+        "add_contact" to "已打开新建联系人表单",
         "get_location" to "获取了位置",
         "open_maps" to "打开了地图",
         "share_text" to "分享了文本",

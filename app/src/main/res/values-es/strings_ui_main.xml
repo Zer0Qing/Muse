@@ -632,7 +632,7 @@
     <string name="muse_plugins_global_switch_desc">Si está desactivado, ningún plugin se ejecuta. Las instalaciones y los ajustes se conservan.</string>
     <string name="muse_plugins_runtime_label">Entorno de ejecución: %1$s</string>
     <string name="muse_plugins_install_confirm_code">Punto de entrada %1$d bytes · %2$d archivos adicionales · SHA-256 de entrada: %3$s</string>
-    <string name="muse_plugins_install_confirm_summary">Versión %1$s · Autor %2$s · El código externo se ejecutará en un sandbox de JS restringido</string>
+    <string name="muse_plugins_install_confirm_summary">Versión %1$s · Autor %2$s</string>
     <string name="muse_plugins_install_confirm_title">Confirmar instalación: %1$s</string>
     <string name="muse_plugins_install_confirm_tools">Proporciona herramientas: %1$s</string>
     <string name="muse_plugins_install_save_draft">Solo guardar un borrador deshabilitado</string>
@@ -805,7 +805,7 @@
     <string name="channel_conversation_summary">Resumen: %1$s</string>
     <string name="channel_conversation_reset">Reiniciar contexto</string>
     <string name="channel_conversation_reset_confirm_title">¿Reiniciar el contexto?</string>
-    <string name="channel_conversation_reset_confirm_text">Se borrarán el historial y el resumen de esta conversación. Las respuestas futuras ya no recordarán los mensajes anteriores.</string>
+    <string name="channel_conversation_reset_confirm_text">Se borrarán el historial, el resumen y la lista de adjuntos de esta conversación. Las respuestas futuras ya no recordarán los mensajes anteriores.</string>
     <string name="channel_weclaw_logged_in">Sesión iniciada</string>
     <string name="channel_weclaw_need_scan">Sesión no iniciada — escanea el código para continuar</string>
     <string name="channel_weclaw_scan">Escanear para iniciar sesión</string>
@@ -858,4 +858,18 @@
     <string name="assistant_detail_pinned_remove_cd">Dejar de fijar</string>
     <string name="runtime_ready_continue_prompt">El entorno de ejecución está listo. Continúa con la tarea.</string>
     <string name="offline_resources_entry_title">Tiempo de ejecución</string>
+    <string name="muse_plugins_operation_failed">Acción incompleta: %1$s</string>
+    <string name="plugin_market_submit">Enviar complemento</string>
+    <string name="plugin_market_submit_hint">Envía un paquete para revisión en GitHub</string>
+    <string name="plugin_market_submit_failed">No se pudo abrir el formulario</string>
+    <string name="mcp_market_title">Mercado de MCP</string>
+    <string name="mcp_market_search_label">Nombre del servidor</string>
+    <string name="mcp_market_search">Buscar</string>
+    <string name="mcp_market_added">Añadido</string>
+    <string name="mcp_market_load_failed">No se pudo cargar el directorio. Inténtalo de nuevo.</string>
+    <string name="mcp_market_empty">No hay servidores compatibles en esta página.</string>
+    <string name="mcp_market_next">Cargar más</string>
+    <string name="mcp_market_add_hint">El servidor permanece desactivado hasta que lo actives.</string>
+    <string name="mcp_market_add">Añadir servidor</string>
+    <string name="mcp_market_add_failed">No se pudo añadir el servidor. Comprueba si ya está añadido.</string>
 </resources>

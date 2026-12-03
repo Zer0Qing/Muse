@@ -13,7 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 object ProviderTemplateEngine {
 
-    private val PLACEHOLDER = Regex("""("?)\{\{\s*([\w.]+)\s*}}("?)""")
+    private val PLACEHOLDER = Regex("""("?)\{\{\s*([\w.]+)\s*\}\}("?)""")
 
     fun renderRequestTemplate(template: String, variables: Map<String, JsonElement>): String {
         if (template.isBlank()) return template

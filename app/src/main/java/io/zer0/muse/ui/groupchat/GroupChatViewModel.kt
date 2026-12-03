@@ -146,6 +146,9 @@ class GroupChatViewModel(
     private val groupChatMemoryRepository: io.zer0.muse.data.groupchat.GroupChatMemoryRepository? = null,
 ) : ViewModel() {
 
+    /** 同群操作串行：删除与慢取消的提交不能交叉。按 chatId 隔离，其他会话不受影响。 */
+    private val groupOperations = io.zer0.muse.schedule.GroupOperationSerializer()
+
     companion object {
         private const val TAG = "GroupChatViewModel"
 
@@ -157,6 +160,9 @@ class GroupChatViewModel(
 
         /** v1.53-GC: 群聊消息分页 — 上滑加载更多页大小。 */
         private const val LOAD_MORE_PAGE_SIZE = GroupChatRepository.LOAD_MORE_PAGE_SIZE
+
+        /** 删除前等待该群生成收尾的最大轮数（每轮 100ms）。 */
+        private const val DELETE_GENERATION_WAIT_TICKS = 30
     }
 
     private fun auditGroupString(@androidx.annotation.StringRes resourceId: Int): String {
@@ -434,6 +440,8 @@ class GroupChatViewModel(
      * @param chatId 群聊 id
      */
     fun selectChat(chatId: String) {
+        val changedGroup = currentChatId.value != chatId
+        if (changedGroup) visualDraftGeneration += 1
         currentChatId.value = chatId
         // 立即清空旧消息 + 分页状态,避免新群聊首屏加载完成前残留旧群聊内容
         // ActivityHub: 同时清空活动列表,避免旧群聊的 chip 残留(新群聊的活动由 subscriber 重新派生)
@@ -444,6 +452,7 @@ class GroupChatViewModel(
                 isLoadingMore = false,
                 lastHistoryLoadCount = 0,
                 activities = emptyList(),
+                pendingImages = if (changedGroup) emptyList() else it.pendingImages,
             )
         }
         loadInitialPage(chatId)
@@ -552,15 +561,46 @@ class GroupChatViewModel(
         _state.update { it.copy(inputText = text) }
     }
 
-    /**
-     * 添加待发送图片(base64 字符串)。
-     */
-    fun addPendingImage(base64Image: String) {
-        _state.update { state ->
-            if (base64Image in state.pendingImages) {
-                state
-            } else {
-                state.copy(pendingImages = state.pendingImages + base64Image)
+    internal fun applyPromptTemplateDraft(chatId: String, content: String, replaceInput: String?): Boolean {
+        val current = _state.value
+        if (current.currentChat?.id != chatId || content.isBlank()) return false
+        if (replaceInput != null && current.inputText != replaceInput) return false
+        val text = if (replaceInput != null || current.inputText.isBlank()) content else current.inputText + "\n\n" + content
+        return _state.compareAndSet(current, current.copy(inputText = text))
+    }
+
+    private val visualOwner = java.util.UUID.randomUUID().toString()
+    private var visualDraftGeneration = 0L
+
+    internal fun visualAttachmentRecipient(expectedChatId: String? = null): String? {
+        val chatId = currentChatId.value ?: return null
+        if ((expectedChatId != null && chatId != expectedChatId) || io.zer0.common.ProcessWriteGate.restoring) return null
+        return "$visualOwner/$visualDraftGeneration/${io.zer0.common.ProcessWriteGate.generation}/$chatId"
+    }
+
+    internal fun addSelectedImages(recipient: String, uris: List<android.net.Uri>) {
+        viewModelScope.launch {
+            val maxItems = io.zer0.muse.ui.chat.ImageGenCoordinator.MAX_PENDING_IMAGES
+            for (uri in uris) {
+                if (recipient != visualAttachmentRecipient()) return@launch
+                if (_state.value.pendingImages.size >= maxItems) {
+                    io.zer0.muse.ui.common.feedback.MuseToast.show(appContext.getString(R.string.agent_screen_attachment_limit, maxItems))
+                    return@launch
+                }
+                val image = io.zer0.muse.ui.chat.readImageContentBase64(uri, appContext)
+                if (recipient != visualAttachmentRecipient()) return@launch
+                if (image.isEmpty()) {
+                    io.zer0.muse.ui.common.feedback.MuseToast.show(appContext.getString(R.string.err_group_chat_attachment_read_failed))
+                    continue
+                }
+                val dataUri = "data:image/jpeg;base64,$image"
+                _state.update { state ->
+                    if (recipient != visualAttachmentRecipient() || dataUri in state.pendingImages || state.pendingImages.size >= maxItems) {
+                        state
+                    } else {
+                        state.copy(pendingImages = state.pendingImages + dataUri)
+                    }
+                }
             }
         }
     }
@@ -656,6 +696,7 @@ class GroupChatViewModel(
         val now = System.currentTimeMillis()
         if (now - lastSendTimestamp < SEND_DEBOUNCE_MS) return
         lastSendTimestamp = now
+        visualDraftGeneration += 1
         // v2.x: 插话机制 — 轮转进行中不丢弃用户消息:先中断当前轮(已发言内容保留),
         // 待旧轮退场后以本条消息开启新一轮,所有成员都能看到用户的最新发言。
         val interrupting = scheduler.hasActiveGeneration(chatId)
@@ -700,14 +741,12 @@ class GroupChatViewModel(
         )
         _state.update { it.copy(currentMessages = it.currentMessages + optimisticMsg) }
         if (interrupting) {
-            // v2.x: 等待被中断的旧轮退场(最多 3s),避免两轮并发写同一群聊
+            // 等真实旧 Job 退出后再提交新轮，和删除共用同群互斥。
             viewModelScope.launch {
-                var waited = 0
-                while (scheduler.hasActiveGeneration(chatId) && waited < 30) {
-                    delay(100)
-                    waited++
+                groupOperations.runExclusive(chatId) {
+                    scheduler.stopAndAwaitGroup(chatId)
+                    scheduler.launchRoundRobin(chatId, effectiveText, images, fileAttachments)
                 }
-                scheduler.launchRoundRobin(chatId, effectiveText, images, fileAttachments)
             }
         } else {
             scheduler.launchRoundRobin(chatId, effectiveText, images, fileAttachments)
@@ -865,7 +904,10 @@ class GroupChatViewModel(
      */
     fun deleteChat(chatId: String) {
         viewModelScope.launch {
-            try {
+            groupOperations.runExclusive(chatId) {
+              try {
+                // 同群删除与提交串行；等真实 Job 退出，而不是等可被提前清掉的活跃标记。
+                scheduler.stopAndAwaitGroup(chatId)
                 groupChatRepository.deleteChat(chatId)
                 // 若删除的是当前群聊,清空选中状态并通知详情页返回
                 if (currentChatId.value == chatId) {
@@ -882,7 +924,7 @@ class GroupChatViewModel(
                         )
                     }
                 }
-            } catch (e: Exception) {
+              } catch (e: Exception) {
                 Logger.e(TAG, "删除群聊失败", e)
                 _state.update {
                     it.copy(
@@ -894,6 +936,7 @@ class GroupChatViewModel(
                     )
                 }
             }
+        }
         }
     }
 

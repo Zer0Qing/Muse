@@ -71,7 +71,7 @@ object ContentSafetyRules {
             ruleId = "url-local-file",
         ),
         // 写文件类工具的路径硬边界在下方 writePathRules 里按工具名展开:只看 path,不碰正文
-    ) + writePathRules("workspace_write") + writePathRules("workspace_edit")
+    ) + writePathRules("workspace_write") + writePathRules("workspace_edit") + writePathRules(WorkspaceDocumentTool.NAME)
 
     /**
      * 写文件类工具共用的路径硬边界。

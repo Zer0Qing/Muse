@@ -19,6 +19,7 @@ import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -288,14 +289,34 @@ class TtsManager(
      *
      * 各引擎按需取用对应字段;留空/默认值由 [CloudTtsService] 各实现兜底。
      */
-    private fun buildCloudConfig(emotionOverride: String? = null): CloudTtsConfig = CloudTtsConfig(
-        stability = mediaConfig.ttsStability,
-        similarityBoost = mediaConfig.ttsSimilarityBoost,
+    private fun buildCloudConfig(emotionOverride: String? = null, config: MediaConfig = mediaConfig): CloudTtsConfig = CloudTtsConfig(
+        stability = config.ttsStability,
+        similarityBoost = config.ttsSimilarityBoost,
         // 语音消息按参数传情绪：只覆盖本次合成，不改全局（TtsManager 单例，朗读链路可能同时在跑）
-        emotion = emotionOverride?.takeIf { it.isNotBlank() } ?: mediaConfig.ttsEmotion,
-        speed = mediaConfig.ttsCloudSpeed,
-        responseFormat = mediaConfig.ttsResponseFormat.ifBlank { "mp3" },
+        emotion = emotionOverride?.takeIf { it.isNotBlank() } ?: config.ttsEmotion,
+        speed = config.ttsCloudSpeed,
+        responseFormat = config.ttsResponseFormat.ifBlank { "mp3" },
     )
+
+    internal suspend fun checkCloudConnection(config: MediaConfig, providers: List<ProviderConfig>, sample: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val resolved = SpeechProviderResolver.resolveMedia(config, providers)
+            val file = File.createTempFile("speech_check_", ".audio", cacheDir)
+            try {
+                cloudTtsService.synthesizeToFile(
+                    text = sample,
+                    engine = config.ttsEngine,
+                    apiKey = resolved.apiKey,
+                    model = resolved.model,
+                    voice = config.ttsVoice,
+                    endpoint = resolved.baseUrl,
+                    outputFile = file,
+                    cloudConfig = buildCloudConfig(config = config),
+                ) && file.length() > 0L
+            } finally {
+                if (!file.delete()) Logger.w("TtsManager", "语音检查的临时文件清理失败")
+            }
+        }
 
     /** 当前播放速度(由 [setSpeed] 设置,影响 MediaPlayer 播放速率,不影响 TTS 合成)。 */
     @Volatile
@@ -655,6 +676,7 @@ class TtsManager(
         playbackJob = playbackScope.launch {
             updateState {
                 it.copy(
+                    utteranceId = utteranceId,
                     status = PlaybackStatus.Playing,
                     currentChunkIndex = 0,
                     totalChunks = chunks.size,
@@ -675,6 +697,7 @@ class TtsManager(
                 currentChunks = segment
                 updateState {
                     it.copy(
+                        utteranceId = segmentUtterance,
                         currentChunkIndex = 0,
                         totalChunks = segment.size,
                         positionMs = 0L,
@@ -726,10 +749,10 @@ class TtsManager(
      *
      * @param file 待播放的 wav 文件
      */
-    private suspend fun playWithMediaPlayer(file: File) {
+    private suspend fun playWithMediaPlayer(file: File, sharedPlayback: Boolean = true) {
         return kotlinx.coroutines.suspendCancellableCoroutine { cont ->
             val mp = MediaPlayer()
-            mediaPlayer = mp
+            if (sharedPlayback) mediaPlayer = mp
             try {
                 mp.setDataSource(file.absolutePath)
                 mp.setOnPreparedListener { player ->
@@ -740,7 +763,7 @@ class TtsManager(
                         }.onFailure { Logger.w("TtsManager", "apply playback speed failed: ${it.message}", it) }
                     }
                     player.start()
-                    updateState { it.copy(durationMs = player.duration.toLong()) }
+                    if (sharedPlayback) updateState { it.copy(durationMs = player.duration.toLong()) }
                 }
                 mp.setOnCompletionListener { player ->
                     player.release()
@@ -1376,7 +1399,33 @@ class TtsManager(
         }
     }
 
+    internal suspend fun previewClonedVoice(text: String, config: MediaConfig): Boolean = resultOf {
+        val file = File.createTempFile("voice_preview_", ".wav", cacheDir)
+        try {
+            if (!cloudTtsService.synthesizeToFile(
+                    text = text,
+                    engine = config.ttsEngine,
+                    apiKey = config.ttsApiKey,
+                    model = config.ttsModel,
+                    voice = config.ttsVoice,
+                    endpoint = config.ttsEndpoint,
+                    outputFile = file,
+                    cloudConfig = buildCloudConfig(config = config),
+                )
+            ) return@resultOf false
+            stop()
+            playWithMediaPlayer(file, sharedPlayback = false)
+            true
+        } finally {
+            file.delete()
+        }
+    }.onError { _, error -> Logger.w("TtsManager", "试听克隆音色失败", error) }.getOrNull() == true
+
     /** 停止当前朗读(同时停分片播放 + 流式朗读)。 */
+    internal fun stopUtterance(utteranceId: String) {
+        if (currentUtteranceId == utteranceId) stop()
+    }
+
     fun stop() {
         stopInternal(resetState = true)
     }
@@ -1468,6 +1517,7 @@ data class PlaybackState(
     val totalChunks: Int = 0,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
+    val utteranceId: String? = null,
 )
 
 /** v1.4: 播放状态枚举。 */

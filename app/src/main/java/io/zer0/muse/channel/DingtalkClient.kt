@@ -99,9 +99,9 @@ internal object DingtalkClient {
                 put("msgtype", "text")
                 putJsonObject("text") { put("content", text) }
             }.toString()
-            val resp = postJson(webhookUrl, body, emptyMap()).getOrThrow()
-            val obj = runCatching { AppJson.parseToJsonElement(resp).jsonObject }.getOrNull()
-            val errcode = obj?.get("errcode")?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+            val resp = postJson(webhookUrl, body, emptyMap(), delivery = true).getOrThrow()
+            val obj = channelDeliveryObject(resp)
+            val errcode = obj["errcode"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
             if (errcode != null && errcode != 0) {
                 error("钉钉回发失败: errcode=$errcode ${obj["errmsg"]?.jsonPrimitive?.contentOrNull.orEmpty()}")
             }
@@ -149,6 +149,7 @@ internal object DingtalkClient {
                 "$apiBase/robot/oToMessages/batchSend",
                 body,
                 mapOf("x-acs-dingtalk-access-token" to accessToken),
+                delivery = true,
             ).getOrThrow()
             validateRobotResponse(resp)
         }
@@ -173,6 +174,7 @@ internal object DingtalkClient {
                 "$apiBase/robot/groupMessages/send",
                 body,
                 mapOf("x-acs-dingtalk-access-token" to accessToken),
+                delivery = true,
             ).getOrThrow()
             validateRobotResponse(resp)
         }
@@ -180,15 +182,15 @@ internal object DingtalkClient {
 
     /** 钉钉机器人发送接口错误校验(成功时无 errcode / processQueryKey 正常返回)。 */
     private fun validateRobotResponse(resp: String) {
-        val obj = runCatching { AppJson.parseToJsonElement(resp).jsonObject }.getOrNull() ?: return
+        val obj = channelDeliveryObject(resp)
         val code = obj["code"]?.jsonPrimitive?.contentOrNull
         if (!code.isNullOrBlank() && code != "0") {
             error("钉钉发送失败: code=$code ${obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()}")
         }
     }
 
-    private fun postJson(url: String, body: String, headers: Map<String, String>): Result<String> = runCatching {
-        val builder = Request.Builder().url(url).post(body.toRequestBody(JSON_MEDIA))
+    private fun postJson(url: String, body: String, headers: Map<String, String>, delivery: Boolean = false): Result<String> = runCatching {
+        val builder = Request.Builder().url(url).post(body.toRequestBody(JSON_MEDIA).forChannelDelivery(delivery))
         headers.forEach { (k, v) -> builder.header(k, v) }
         HTTP.newCall(builder.build()).execute().use { resp ->
             val text = resp.body.string()
@@ -228,14 +230,15 @@ internal suspend fun restoreDingtalkReplyContextToken(encryptedToken: String): S
 internal object DingtalkSessionCache {
     private data class Entry(val webhookUrl: String, val expireAt: Long)
 
-    private val entries = java.util.concurrent.ConcurrentHashMap<String, Entry>()
+    private val entries = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Entry>()
 
-    fun put(keys: List<String>, webhookUrl: String, expireAt: Long) {
+    fun put(scope: String, keys: List<String>, webhookUrl: String, expireAt: Long) {
         if (webhookUrl.isBlank()) return
         val entry = Entry(webhookUrl, expireAt)
-        keys.filter { it.isNotBlank() }.forEach { entries[it] = entry }
+        keys.filter { it.isNotBlank() }.forEach { entries[scope to it] = entry }
     }
 
     /** 返回未过期的 sessionWebhook;无可用值返回 null。 */
-    fun get(key: String): String? = entries[key]?.takeIf { it.expireAt > System.currentTimeMillis() }?.webhookUrl
+    fun get(scope: String, key: String): String? =
+        entries[scope to key]?.takeIf { it.expireAt > System.currentTimeMillis() }?.webhookUrl
 }

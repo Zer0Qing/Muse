@@ -1,5 +1,7 @@
 package io.zer0.muse.intent
 
+import kotlin.math.abs
+
 /**
  * AUD-20261011-TASKER-ABUSE: Tasker 广播入口的三道成本防线(纯判定,可单测)。
  *
@@ -14,6 +16,10 @@ package io.zer0.muse.intent
  *  3) 限频:同一广播在最小间隔内重复到达即节流。
  */
 internal object TaskerTriggerGuard {
+
+    /** 限频判定与占用必须在同一临界区完成，否则并发广播会共用旧时间戳。 */
+    private val claimLock = Any()
+    private var claimedAtMs: Long? = null
 
     /** 判定结果。 */
     enum class Decision {
@@ -30,6 +36,40 @@ internal object TaskerTriggerGuard {
     /** 最小触发间隔(毫秒):期间内的重复广播一律节流。 */
     const val MIN_INTERVAL_MS = 5_000L
 
+    data class Claim(val decision: Decision, val acceptedAtMs: Long?)
+
+    /**
+     * 原子完成"检查上次时间 + 占用本次时间"。
+     * 只有 ACCEPTED 时才推进 [lastAcceptedAtMs]，并发调用不会同时通过限频。
+     */
+    fun tryClaim(
+        enabled: Boolean,
+        promptLength: Int,
+        nowMs: Long,
+        lastAcceptedAtMs: Long?,
+        maxPromptLength: Int = MAX_PROMPT_LENGTH,
+        minIntervalMs: Long = MIN_INTERVAL_MS,
+    ): Claim = synchronized(claimLock) {
+        val decision = evaluate(enabled, promptLength, maxPromptLength, nowMs, lastAcceptedAtMs, minIntervalMs)
+        Claim(decision, if (decision == Decision.ACCEPTED) nowMs else lastAcceptedAtMs)
+    }
+
+    /** 进程内单一时间戳的原子占用；并发广播不会共用旧值。 */
+    fun claimFromProcess(enabled: Boolean, promptLength: Int): Decision = synchronized(claimLock) {
+        claimFromProcess(enabled, promptLength, android.os.SystemClock.elapsedRealtime())
+    }
+
+    internal fun claimFromProcess(enabled: Boolean, promptLength: Int, nowMs: Long): Decision = synchronized(claimLock) {
+        val claim = tryClaim(enabled, promptLength, nowMs, claimedAtMs)
+        claimedAtMs = claim.acceptedAtMs
+        claim.decision
+    }
+
+    /** 仅供测试复位进程内时间戳。 */
+    internal fun resetClaimForTest() {
+        synchronized(claimLock) { claimedAtMs = null }
+    }
+
     @Suppress("ReturnCount", "CyclomaticComplexMethod", "LongParameterList")
     fun evaluate(
         enabled: Boolean,
@@ -43,8 +83,11 @@ internal object TaskerTriggerGuard {
         if (promptLength <= 0) return Decision.REJECTED_BLANK
         if (promptLength > maxPromptLength) return Decision.REJECTED_TOO_LONG
         val last = lastAcceptedAtMs
-        // 时间回拨(now < last)不得造成永久阻塞:视为间隔已过。
-        if (last != null && nowMs >= last && nowMs - last < minIntervalMs) {
+        // 按与上次放行时刻的绝对差判窗口，而不是只看 now >= last。
+        // 并发广播的到达顺序不定：先放行 now=1005、后到 now=1001，单向比较会把
+        // 更早的时刻当成「间隔已过」再放行一次，限频就形同虚设。
+        // 绝对差同时保留原有容错：真正的时间回拨差得够远仍放行，不会永久阻塞。
+        if (last != null && abs(nowMs - last) < minIntervalMs) {
             return Decision.REJECTED_THROTTLED
         }
         return Decision.ACCEPTED

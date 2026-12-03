@@ -67,6 +67,45 @@ class A2aTaskRegistryTest {
     }
 
     @Test
+    fun `state methods enforce expected preconditions`() {
+        val registry = A2aTaskRegistry()
+        registry.record(task("t1", A2aTaskState.WORKING))
+
+        assertTrue(registry.beginCommit("t1"))
+        assertFalse("提交中不能再次取得提交权", registry.beginCommit("t1"))
+        assertNull("提交中不能被取消", registry.cancelOnce("t1"))
+        assertTrue(registry.finishCommit("t1", task("t1", A2aTaskState.COMPLETED)))
+        assertFalse("普通 record 不能覆盖终态", registry.record(task("t1", A2aTaskState.WORKING)).state == A2aTaskState.WORKING)
+    }
+
+    @Test
+    fun `cancel only wins while working`() {
+        val registry = A2aTaskRegistry()
+        registry.record(task("t2", A2aTaskState.WORKING))
+        assertEquals(A2aTaskState.CANCELED, registry.cancelOnce("t2")?.state)
+        assertFalse(registry.beginCommit("t2"))
+    }
+
+    @Test
+    fun `duplicate task id is rejected by registerWorking`() {
+        val registry = A2aTaskRegistry()
+        assertTrue(registry.registerWorking(task("t3", A2aTaskState.WORKING)))
+        assertFalse("同一 task id 不得重复登记", registry.registerWorking(task("t3", A2aTaskState.WORKING)))
+    }
+
+    @Test
+    fun `only the first terminal transition wins`() {
+        val registry = A2aTaskRegistry()
+        registry.record(task("t1", A2aTaskState.WORKING))
+        val completed = task("t1", A2aTaskState.COMPLETED)
+
+        assertTrue("完成必须抢到终态", registry.finishOnce("t1", completed))
+        assertFalse("取消不能覆盖已完成", registry.finishOnce("t1", task("t1", A2aTaskState.CANCELED)))
+        assertEquals(A2aTaskState.COMPLETED, registry.get("t1")?.state)
+        assertFalse("终态后不再可取消", registry.isCancelable("t1"))
+    }
+
+    @Test
     fun `only working tasks are cancelable`() {
         val registry = A2aTaskRegistry()
         registry.record(task("done", A2aTaskState.COMPLETED))

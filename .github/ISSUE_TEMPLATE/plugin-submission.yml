@@ -1,0 +1,37 @@
+name: Publish a plugin / 插件投稿
+description: Submit a plugin package for review and listing in Muse Market.
+title: "[Plugin] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Do not include credentials or private data.
+        审核通过后，维护者会签名并收录。请勿上传凭据或私有数据。
+  - type: input
+    id: name
+    attributes:
+      label: Plugin name / 插件名称
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Source and license / 源码与许可证
+      description: Link to the source at the submitted version, including its license.
+    validations:
+      required: true
+  - type: textarea
+    id: package
+    attributes:
+      label: Plugin package / 插件包
+      description: Attach a ZIP containing the plugin, or link to the exact release asset.
+      placeholder: Attach .zip here or paste a public package link.
+    validations:
+      required: true
+  - type: textarea
+    id: usage
+    attributes:
+      label: What it does / 用途
+      description: Include one example and list any permissions or runtime it requires.
+    validations:
+      required: true

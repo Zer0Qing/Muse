@@ -85,6 +85,18 @@ class DocumentParserXlsxTest {
     // ── parseWorksheet ──
 
     @Test
+    fun repeatedSharedCellsAreBoundedBeforeTheRowIsComplete() {
+        val row = List(10) { "<c t=\"s\"><v>0</v></c>" }.joinToString("")
+        val xml = "<worksheet><sheetData><row>$row</row></sheetData></worksheet>"
+        val output = StringBuilder()
+
+        parser.parseWorksheet(xml, listOf("x".repeat(100_000)), output)
+
+        assertTrue(output.length in 500_000..524_289)
+        assertTrue(output.startsWith("xxxxx"))
+    }
+
+    @Test
     fun `worksheet 纯数字单元格直接输出 v 值`() {
         val xml = """
             <?xml version="1.0" encoding="UTF-8" standalone="yes"?>

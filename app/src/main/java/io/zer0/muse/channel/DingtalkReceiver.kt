@@ -240,7 +240,7 @@ class DingtalkReceiver(
         val webhook = payload["sessionWebhook"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val expireAt = payload["sessionWebhookExpiredTime"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
         // 群/单聊双键缓存,回发侧无需区分来源类型
-        DingtalkSessionCache.put(listOf(conversationId, senderStaffId), webhook, expireAt)
+        DingtalkSessionCache.put(config.replyScope, listOf(conversationId, senderStaffId), webhook, expireAt)
         val encryptedReplyContextToken = protectDingtalkReplyContextToken(webhook)
         // 群聊(conversationType=2)用会话 id,单聊用发送人 id,与发送侧目标语义一致
         val isGroup = conversationType == "2"
@@ -251,6 +251,7 @@ class DingtalkReceiver(
             from = from,
             channelId = config.id,
             eventId = eventId,
+            replyRouteId = config.replyRouteId,
             encryptedReplyContextToken = encryptedReplyContextToken,
             isGroup = isGroup,
             isMentioned = isInAtList,

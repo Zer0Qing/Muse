@@ -35,6 +35,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.muse.R
+import io.zer0.muse.data.media.MediaGenerationRoute
+import io.zer0.muse.data.media.MediaGenerationRouting
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.VideoGenConfig
 import io.zer0.muse.ui.common.form.MuseChip
@@ -43,6 +45,7 @@ import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
@@ -65,25 +68,22 @@ fun VideoGenSection(settings: SettingsRepository = koinInject(), scope: Coroutin
     val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = null)
 
     // 只显示有视频输出模型的供应商
-    val videoProviders = remember(providers) {
-        providers?.filter { it.enabled && it.apiKey.isNotBlank() && it.models.any { m -> m.supportsVideoOutput() } }
-            ?: emptyList()
+    val videoProviders = remember(providers) { providers.orEmpty().filter(MediaGenerationRouting::videoCandidate) }
+    val route = remember(providers, localConfig.providerId, localConfig.modelId) {
+        MediaGenerationRouting.resolveVideo(providers.orEmpty(), localConfig.providerId, localConfig.modelId)
     }
-    val selectedProvider = remember(localConfig.providerId, videoProviders) {
-        videoProviders.firstOrNull { it.id == localConfig.providerId }
-    }
-    val selectedModel = remember(localConfig.modelId, selectedProvider) {
-        selectedProvider?.models?.firstOrNull { it.id == localConfig.modelId }
+    val ready = route as? MediaGenerationRoute.Ready
+    val selectedProvider = ready?.provider ?: providers?.firstOrNull { it.id == localConfig.providerId }
+    val selectedModelName = ready?.let { current ->
+        current.provider.models.firstOrNull { it.id == current.modelId }?.name ?: current.modelId
     }
 
     fun update(change: (VideoGenConfig) -> VideoGenConfig) {
-        localConfig = change(localConfig)
-        scope.launch { settings.saveVideoGenConfig(localConfig) }
+        val updated = change(localConfig)
+        localConfig = updated
+        scope.launch { settings.saveVideoGenConfig(updated) }
     }
 
-    val selectProviderText = stringResource(R.string.settings_video_gen_select_provider)
-    val selectModelText = stringResource(R.string.settings_video_gen_select_model)
-    val selectDefaultText = stringResource(R.string.settings_video_gen_select_default)
 
     CardGroup(title = { Text(stringResource(R.string.settings_video_gen_section)) }) {
         if (providers == null) {
@@ -110,15 +110,22 @@ fun VideoGenSection(settings: SettingsRepository = koinInject(), scope: Coroutin
                 },
                 headlineContent = {
                     Text(
-                        text = when {
-                            selectedProvider == null -> selectProviderText
-                            selectedModel == null -> selectModelText
-                            else -> selectedModel.name
-                        },
+                        selectedModelName?.takeIf { it.isNotBlank() }
+                            ?: stringResource(R.string.settings_video_gen_select_model),
                     )
                 },
                 supportingContent = {
-                    Text(text = selectedProvider?.displayName ?: selectDefaultText)
+                    val status = when (route) {
+                        is MediaGenerationRoute.Ready -> {
+                            if (localConfig.modelId.isNotBlank() && localConfig.modelId != route.modelId) {
+                                stringResource(R.string.media_creation_video_fallback, route.provider.displayName)
+                            } else {
+                                route.provider.displayName
+                            }
+                        }
+                        is MediaGenerationRoute.Unavailable -> stringResource(route.issue.messageRes)
+                    }
+                    Text(status)
                 },
                 trailingContent = { ChevronRight() },
             )
@@ -163,6 +170,10 @@ private fun VideoModelSelectorDialog(
         title = stringResource(R.string.settings_video_gen_select_model),
         onDismissRequest = onDismiss,
     ) {
+        MuseListItem(
+            onClick = { onSelect("", "") },
+            headlineContent = { Text(stringResource(R.string.media_creation_auto_video)) },
+        )
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),

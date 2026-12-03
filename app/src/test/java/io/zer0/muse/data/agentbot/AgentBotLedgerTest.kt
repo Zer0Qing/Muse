@@ -3,10 +3,17 @@ package io.zer0.muse.data.agentbot
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.ai.core.UsageTokens
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.session.MuseDb
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -72,6 +79,133 @@ class AgentBotLedgerTest {
         assertEquals("只改错字，不改语气", loaded.acceptanceCriteria)
         assertEquals(1, loaded.revision)
         assertEquals(BotTaskStatus.QUEUED, loaded.status)
+    }
+
+    @Test
+    fun `only the original task can continue its parked device workflow`() = runTest {
+        val repository = AgentBotRepository(
+            db.botTaskDao(), db.taskRunDao(), db.taskStepDao(), db.botEventDao(), db.approvalRequestDao(),
+            db.publicationOutboxDao(), db.botBindingDao(), database = db,
+        )
+        val task = task("device-workflow")
+        db.botTaskDao().upsert(task)
+        val first = requireNotNull(repository.claimAndOpenRun(task.taskId)).second
+        val workflowId = "device-workflow-checkpoint"
+        val generation = ProcessWriteGate.generation
+        assertFalse(repository.bindDeviceWorkflow(first, workflowId, generation + 1))
+        assertFalse(repository.bindDeviceWorkflow(first.copy(fenceToken = first.fenceToken + 1), workflowId, generation))
+        assertTrue(repository.bindDeviceWorkflow(first, workflowId, generation))
+        assertFalse(repository.bindDeviceWorkflow(first, "different-workflow", generation))
+        assertTrue(repository.attachRunningThread(first, "device-thread", generation))
+        assertFalse(repository.attachRunningThread(first, "different-thread", generation))
+        assertTrue(repository.parkDeviceWorkflow(first, generation))
+        assertFalse(repository.parkDeviceWorkflow(first, generation))
+        val snapshot = requireNotNull(repository.observeTaskHistory(task.taskId).first())
+        assertEquals(BotTaskStatus.NEEDS_USER, snapshot.task.status)
+        assertEquals(TaskRunStatus.WAITING_USER, snapshot.latestRun?.status)
+        assertEquals(workflowId, snapshot.latestRun?.deviceWorkflowId)
+        assertNull(repository.transition(task.taskId, BotTaskStatusMachine.Event.USER_CONFIRMED_CONTINUE))
+
+        suspend fun continueFrom(sessionId: String, runId: String, revision: Int, verified: String) =
+            repository.continueWithDecision(task.taskId, sessionId, runId, revision, "", verified)
+
+        assertFalse(continueFrom("foreign-session", first.runId, task.revision, workflowId))
+        assertFalse(continueFrom(task.originSessionId, "stale-run", task.revision, workflowId))
+        assertFalse(continueFrom(task.originSessionId, first.runId, task.revision + 1, workflowId))
+        assertFalse(continueFrom(task.originSessionId, first.runId, task.revision, ""))
+        assertTrue(continueFrom(task.originSessionId, first.runId, task.revision, workflowId))
+        assertFalse(continueFrom(task.originSessionId, first.runId, task.revision, workflowId))
+
+        val second = requireNotNull(repository.claimAndOpenRun(task.taskId)).second
+        assertEquals(first.attempt + 1, second.attempt)
+        assertEquals("device-thread", second.threadId)
+        assertEquals(workflowId, second.deviceWorkflowId)
+        assertFalse(repository.finishDeviceWorkflow(first, workflowId, generation))
+        assertTrue(repository.finishDeviceWorkflow(second, workflowId, generation))
+        assertEquals("", repository.listRuns(task.taskId).first().deviceWorkflowId)
+        assertFalse(repository.parkDeviceWorkflow(second, generation))
+    }
+
+    @Test
+    fun `task history updates with reported usage and ignores repeated or foreign samples`() = runTest {
+        val repository = AgentBotRepository(
+            db.botTaskDao(), db.taskRunDao(), db.taskStepDao(), db.botEventDao(), db.approvalRequestDao(),
+            db.publicationOutboxDao(), db.botBindingDao(), database = db,
+        )
+        val task = task("history-usage", BotTaskStatus.RUNNING)
+        db.botTaskDao().upsert(task)
+        val run = TaskRunEntity(runId = "usage-run", taskId = task.taskId, status = TaskRunStatus.RUNNING, startedAt = 1100L)
+        db.taskRunDao().upsert(run)
+        val initial = CompletableDeferred<Unit>()
+        val usageUpdate = async {
+            repository.observeTaskHistory(task.taskId).onEach { initial.complete(Unit) }.first { history ->
+                history?.latestRun?.modelUsage?.responses == 2
+            }
+        }
+        initial.await()
+        val totals = TaskRunModelUsage().record(null).record(UsageTokens(promptTokens = 18, completionTokens = 9, reasoningTokens = 4))
+        val generation = ProcessWriteGate.generation
+        assertTrue(repository.recordModelUsage(run, totals, generation))
+        assertFalse(repository.recordModelUsage(run, totals.copy(inputTokens = 900L), generation))
+        assertFalse(repository.recordModelUsage(run.copy(taskId = "different-task"), totals.copy(responses = 3), generation))
+        assertFalse(repository.recordModelUsage(run, totals.copy(responses = 3), generation - 1L))
+        val entries = requireNotNull(usageUpdate.await()).entries
+        val live = entries.map { it.event }.filterIsInstance<TaskHistoryEvent.RunStarted>().single()
+        assertEquals(TaskRunModelUsage(2, 1, 18L, 9L), live.usage)
+        repository.closeRun(run.runId, TaskRunStatus.CANCELLED)
+        val finished = requireNotNull(repository.observeTaskHistory(task.taskId).first()).entries
+            .map { it.event }.filterIsInstance<TaskHistoryEvent.RunFinished>().single()
+        assertEquals(TaskRunStatus.CANCELLED, finished.status)
+        assertEquals(totals, finished.usage)
+    }
+
+    @Test
+    fun `history preserves review facts and projects only owned approval statuses and redacted step metadata`() = runTest {
+        val repository = AgentBotRepository(
+            db.botTaskDao(), db.taskRunDao(), db.taskStepDao(), db.botEventDao(), db.approvalRequestDao(),
+            db.publicationOutboxDao(), db.botBindingDao(), database = db,
+        )
+        val task = task("history-review", BotTaskStatus.SUCCEEDED)
+        db.botTaskDao().upsert(task)
+        val run = TaskRunEntity(
+            runId = "review-run", taskId = task.taskId, status = TaskRunStatus.COMPLETED, startedAt = 1100L, finishedAt = 1600L,
+        )
+        db.taskRunDao().upsert(run)
+        db.taskStepDao().upsert(TaskStepEntity(
+            stepId = "step-1", runId = run.runId, toolName = "web_search", startedAt = 1300L, finishedAt = 1400L,
+            status = StepExecutionStatus.SUCCEEDED, displayLabel = "private query", summary = "secret=private-output",
+        ))
+        val approval = ApprovalRequestEntity(
+            approvalId = "own-approval", botId = task.botId, originSessionId = task.originSessionId, taskId = task.taskId,
+            runId = run.runId, toolName = "mcp_server__fixture", createdAt = 1200L, readyAt = 1210L, resolvedAt = 1220L,
+            status = ApprovalStatus.EXPIRED, argumentsRef = "private-arguments", decisionReason = "private reason",
+        )
+        db.approvalRequestDao().upsert(approval)
+        db.approvalRequestDao().upsert(approval.copy(approvalId = "foreign-approval", originSessionId = "other", status = ApprovalStatus.DENIED))
+        val review = ReviewDecision(
+            disposition = ReviewDisposition.ACCEPT, publicationAllowed = true, finalState = BotTaskStatus.SUCCEEDED,
+            userVisibleSummary = "done", candidateRefs = listOf("notes.md"),
+        )
+        val reviewEvent = BotEventEntity(
+            eventId = "owned-review", botId = task.botId, originSessionId = task.originSessionId, taskId = task.taskId,
+            runId = run.runId, kind = BotEventKind.REVIEW_READY, sequence = 1L, payloadRef = review.encode(),
+            dedupeKey = "owned-review", createdAt = 1700L, consumedAt = 1800L,
+        )
+        db.botEventDao().upsert(reviewEvent)
+        db.botEventDao().upsert(reviewEvent.copy(
+            eventId = "foreign-review", originSessionId = "other", sequence = 2L, dedupeKey = "foreign-review",
+            payloadRef = review.copy(candidateRefs = listOf("foreign.md")).encode(),
+        ))
+        db.botEventDao().deleteConsumedBefore(2000L)
+        val history = requireNotNull(repository.observeTaskHistory(task.taskId).first())
+        val entries = history.entries
+        assertEquals(entries.map { it.at }.sorted(), entries.map { it.at })
+        assertEquals(listOf("notes.md"), history.latestReview?.candidateRefs)
+        assertEquals(listOf(ApprovalStatus.PENDING, ApprovalStatus.EXPIRED), entries.map { it.event }
+            .filterIsInstance<TaskHistoryEvent.Approval>().map { it.status })
+        assertEquals(TaskHistoryEvent.Step(1, 1, TaskHistorySource.NETWORK, TaskHistoryStepStatus.SUCCEEDED, 100L),
+            entries.map { it.event }.filterIsInstance<TaskHistoryEvent.Step>().single())
+        assertFalse(entries.toString().contains("private"))
     }
 
     @Test

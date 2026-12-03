@@ -256,6 +256,51 @@ class OpenAIProviderCustomTemplateTest {
         }
     }
 
+    @Test
+    fun outputGuidanceAppliesToUtilityRequestsAndCanBeTurnedOff() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val requestBodies = CopyOnWriteArrayList<String>()
+        server.createContext("/v1/chat/completions") { exchange ->
+            requestBodies.add(exchange.requestBody.readBytes().toString(StandardCharsets.UTF_8))
+            respond(
+                exchange,
+                200,
+                """{"choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}""",
+                "application/json",
+            )
+        }
+        server.start()
+        try {
+            val config = ProviderConfig(
+                id = "guide-policy",
+                displayName = "Guide",
+                type = ProviderType.OPENAI,
+                baseUrl = "http://127.0.0.1:${server.address.port}/v1",
+                apiKey = "key",
+                models = listOf(Model(id = "guide-model", providerId = "guide-policy")),
+            )
+            var guide = "Write naturally when the format allows it."
+            val settings = object : ProviderConfigStore {
+                override suspend fun get() = config
+                override suspend fun getOutputGuidance() = guide
+            }
+            val service = ChatService(settings)
+            val messages = listOf(
+                UIMessage(role = MessageRole.SYSTEM, content = "Return only JSON."),
+                UIMessage(role = MessageRole.USER, content = "Report success."),
+            )
+            assertEquals("""{"ok":true}""", service.completeText(messages).text)
+            guide = ""
+            service.completeText(messages)
+            assertTrue(requestBodies[0].contains("Write naturally"))
+            assertTrue(requestBodies[0].contains("Return only JSON."))
+            assertTrue(requestBodies[1].contains("Return only JSON."))
+            assertTrue(!requestBodies[1].contains("Write naturally"))
+        } finally {
+            server.stop(0)
+        }
+    }
+
     private fun respond(exchange: HttpExchange, code: Int, body: String, contentType: String) {
         val bytes = body.toByteArray(StandardCharsets.UTF_8)
         exchange.responseHeaders.add("Content-Type", contentType)

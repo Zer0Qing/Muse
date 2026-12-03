@@ -10,6 +10,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -20,9 +21,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.ai.registry.ModelRegistry
+import io.zer0.common.Result
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.agentbot.AgentModelRouter
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.actionItem
@@ -30,7 +33,6 @@ import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.vision.VisionAnalysisException
 import io.zer0.muse.vision.VisionBridge
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -51,6 +53,8 @@ import org.koin.compose.koinInject
 fun VisionSettingsPage(onBack: () -> Unit) {
     val settings: SettingsRepository = koinInject()
     val visionBridge: VisionBridge = koinInject()
+    val modelRouter: AgentModelRouter = koinInject()
+    val routes by modelRouter.snapshot.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val enabled by settings.visionEnabledFlow.collectAsStateWithLifecycle(initialValue = false)
     val visionModelId by settings.visionModelIdFlow.collectAsStateWithLifecycle(initialValue = null)
@@ -62,8 +66,41 @@ fun VisionSettingsPage(onBack: () -> Unit) {
     //  开启后跳过 supportsVisionInput 过滤,显示所有模型,让用户手动选择未被识别的视觉模型
     var showAllModels by rememberSaveable { mutableStateOf(false) }
 
-    // v1.0.5: 探针测试状态 — Idle / Running / Success / Failed
-    var probeState by remember { mutableStateOf<ProbeState>(ProbeState.Idle) }
+    val mainProviderId by settings.activeProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
+    val mainModelId by settings.selectedModelIdFlow.collectAsStateWithLifecycle(initialValue = null)
+    val probeScope = key(enabled, visionModelId, visionProviderId, providers, routes, mainProviderId, mainModelId) {
+        rememberCoroutineScope()
+    }
+    var probeState by remember(probeScope) {
+        mutableStateOf<ProbeState>(ProbeState.Idle)
+    }
+
+    fun runProbe(deviceControl: Boolean) {
+        if (probeState is ProbeState.Running) return
+        if (!deviceControl && !enabled) {
+            probeState = ProbeState.Failed(context.getString(R.string.agent_route_vision_unavailable))
+            return
+        }
+        probeState = ProbeState.Running(deviceControl)
+        probeScope.launch {
+            val sample = visionProbeSamples.random()
+            val result = resultOf {
+                visionBridge.askWithImage(
+                    prompt = "What is the dominant color in this image? Reply with only RED, GREEN, or BLUE.",
+                    imageBase64 = sample.second,
+                    deviceControl = deviceControl,
+                )
+            }
+            probeState = when (result) {
+                is Result.Success -> if (matchesVisionProbeColor(result.data, sample.first)) {
+                    ProbeState.Success
+                } else {
+                    ProbeState.Failed(context.getString(R.string.agent_route_probe_wrong_color))
+                }
+                is Result.Error -> ProbeState.Failed(context.getString(R.string.settings_provider_probe_failed))
+            }
+        }
+    }
 
     // v1.0.1 (P0): 过滤前调用 enhanceModel 增强,识别中转站模型
     //  中转站拉取的模型列表通常不带 abilities/inputModalities 字段,直接 supportsVisionInput() 返回 false
@@ -183,93 +220,59 @@ fun VisionSettingsPage(onBack: () -> Unit) {
                 }
             }
 
-            item(key = "vision_probe_group") {
-                val isRunning = probeState is ProbeState.Running
-                CardGroup(title = { Text(stringResource(R.string.settings_vision_probe_section)) }) {
-                    content(key = "vision_probe_desc") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(MusePaddings.cardInner),
-                            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.settings_vision_probe_desc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            when (val s = probeState) {
-                                is ProbeState.Idle -> Unit
-                                is ProbeState.Running -> Unit
-                                is ProbeState.Success -> {
-                                    Text(
-                                        text = stringResource(R.string.settings_vision_probe_success, s.chars),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                                is ProbeState.Failed -> {
-                                    Text(
-                                        text = stringResource(R.string.settings_vision_probe_failed, s.message),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                }
+        }
+
+        item(key = "vision_probe_group") {
+            val isRunning = probeState is ProbeState.Running
+            CardGroup(title = { Text(stringResource(R.string.settings_vision_probe_section)) }) {
+                content(key = "vision_probe_desc") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(MusePaddings.cardInner),
+                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_vision_probe_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        when (val s = probeState) {
+                            is ProbeState.Idle -> Unit
+                            is ProbeState.Running -> Unit
+                            is ProbeState.Success -> {
+                                Text(
+                                    text = stringResource(R.string.agent_route_probe_passed),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            is ProbeState.Failed -> {
+                                Text(
+                                    text = stringResource(R.string.settings_vision_probe_failed, s.message),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
                             }
                         }
                     }
+                }
+                if (enabled) {
                     actionItem(
                         key = "vision_probe_run",
-                        title = if (isRunning) {
-                            stringResource(R.string.settings_vision_probe_running)
-                        } else {
-                            stringResource(R.string.settings_vision_probe_button)
-                        },
-                        loading = isRunning,
+                        title = stringResource(R.string.settings_vision_probe_button),
+                        loading = (probeState as? ProbeState.Running)?.deviceControl == false,
                         enabled = !isRunning,
-                        onClick = {
-                            if (visionModelId.isNullOrBlank() || visionProviderId.isNullOrBlank()) {
-                                probeState = ProbeState.Failed(
-                                    context.getString(R.string.settings_vision_probe_no_model),
-                                )
-                                return@actionItem
-                            }
-                            if (!enabled) {
-                                probeState = ProbeState.Failed(
-                                    context.getString(R.string.settings_vision_probe_disabled),
-                                )
-                                return@actionItem
-                            }
-                            probeState = ProbeState.Running
-                            scope.launch {
-                                val result = resultOf {
-                                    visionBridge.prepare(
-                                        text = "探针测试",
-                                        images = listOf(VISION_PROBE_IMAGE_PNG_BASE64),
-                                        userRequest = "探针测试:这张图是什么颜色?",
-                                        sessionId = null,
-                                    )
-                                }
-                                probeState = when {
-                                    result.isError -> {
-                                        val ex = (result as io.zer0.common.Result.Error).throwable
-                                        val msg = (ex as? VisionAnalysisException)?.message
-                                            ?: ex?.message
-                                            ?: result.message
-                                        ProbeState.Failed(msg)
-                                    }
-                                    result.getOrNull()?.success == true -> ProbeState.Success(
-                                        result.getOrNull()?.text?.length ?: 0,
-                                    )
-                                    else -> ProbeState.Failed(
-                                        result.getOrNull()?.text
-                                            ?: context.getString(R.string.code_gap_vision_probe_empty),
-                                    )
-                                }
-                            }
-                        },
+                        onClick = { runProbe(deviceControl = false) },
                     )
                 }
+                actionItem(
+                    key = "vision_probe_device_route",
+                    title = stringResource(R.string.agent_route_probe_device),
+                    loading = (probeState as? ProbeState.Running)?.deviceControl == true,
+                    enabled = !isRunning,
+                    onClick = { runProbe(deviceControl = true) },
+                )
             }
         }
     }
@@ -290,21 +293,22 @@ private data class VisionModelItem(
  *
  *  - [Idle]: 初始状态,未触发过测试
  *  - [Running]: 测试进行中(按钮禁用 + 显示 spinner)
- *  - [Success]: 测试成功,携带视觉模型返回的描述字符数
- *  - [Failed]: 测试失败,携带人类可读的错误信息(已脱敏的 VisionAnalysisException.message)
+ *  - [Success]: 模型返回测试图的颜色
+ *  - [Failed]: 配置不可用、连接失败或颜色不匹配
  */
 private sealed interface ProbeState {
     data object Idle : ProbeState
-    data object Running : ProbeState
-    data class Success(val chars: Int) : ProbeState
+    data class Running(val deviceControl: Boolean) : ProbeState
+    data object Success : ProbeState
     data class Failed(val message: String) : ProbeState
 }
 
-/**
- * v1.0.5: 探针测试用的内置 1x1 红色 PNG(无 data: 前缀)。
- *
- * 选 1x1 是为了最小化测试成本(单次请求只送几十字节图片),
- * 同时验证视觉模型是否真能接收并返回图片描述。
- */
-private const val VISION_PROBE_IMAGE_PNG_BASE64 =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+// Solid color samples let the connection check verify the image was actually used.
+private val visionProbeSamples = listOf(
+    "red" to "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAIAAABt+uBvAAAAj0lEQVR42u3QMQ0AAAgDsGngwb87ZOCAk6tJFTRTzSEKBAkSJEiQIEGCECRIkCBBggQJQpAgQYIECRIkCEGCBAkSJEiQIEEIEiRIkCBBggQhSJAgQYIECRKEIEGCBAkSJEiQIAQJEiRIkCBBghAkSJAgQYIECUKQIEGCBAkSJEgQggQJEiRIkCBBCBIk6M8CfZ5mO+a8BgsAAAAASUVORK5CYII=",
+    "green" to "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAIAAABt+uBvAAAAjklEQVR42u3QMQ0AAAgDsCnADsrxhwNOriZV0NQ0hygQJEiQIEGCBAlCkCBBggQJEiQIQYIECRIkSJAgBAkSJEiQIEGCBCFIkCBBggQJEoQgQYIECRIkSBCCBAkSJEiQIEGCECRIkCBBggQJQpAgQYIECRIkCEGCBAkSJEiQIEEIEiRIkCBBggQhSJCgPwvN/yoOQKYzUAAAAABJRU5ErkJggg==",
+    "blue" to "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAIAAABt+uBvAAAAj0lEQVR42u3QMQ0AAAgDsBnBEf4tYAMHnFxNqqCpHg5RIEiQIEGCBAkShCBBggQJEiRIEIIECRIkSJAgQQgSJEiQIEGCBAlCkCBBggQJEiQIQYIECRIkSJAgBAkSJEiQIEGCBCFIkCBBggQJEoQgQYIECRIkSBCCBAkSJEiQIEGCECRIkCBBggQJQpAgQX8WEOpCwpN7RSIAAAAASUVORK5CYII=",
+)
+
+internal fun matchesVisionProbeColor(answer: String, expected: String): Boolean =
+    answer.trim().trim('`', '*', '_', '.', '!', '"', '\'').trim().equals(expected, ignoreCase = true)

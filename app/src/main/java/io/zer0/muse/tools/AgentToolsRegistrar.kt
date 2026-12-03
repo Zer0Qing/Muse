@@ -126,7 +126,17 @@ class AgentToolsRegistrar(
         // 助手自审：「206 个工具，而且没有地图」。它要的不是更多工具，是边界。
         automationManager?.let { manager ->
             toolRegistry.register(ToolStatusTool.toolDef()) { args ->
-                ToolStatusTool.execute(args, toolRegistry, manager)
+                ToolStatusTool.execute(
+                    args,
+                    toolRegistry,
+                    manager,
+                    runtimePermissionChecks = mapOf(
+                        ToolRequirements.Channel.CONTACTS to (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_CONTACTS) == android.content.pm.PackageManager.PERMISSION_GRANTED),
+                        ToolRequirements.Channel.CALENDAR to (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_CALENDAR) == android.content.pm.PackageManager.PERMISSION_GRANTED),
+                        ToolRequirements.Channel.CALENDAR_WRITE to (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_CALENDAR) == android.content.pm.PackageManager.PERMISSION_GRANTED),
+                        ToolRequirements.Channel.WRITE_SYSTEM_SETTINGS to android.provider.Settings.System.canWrite(context),
+                    ),
+                )
             }
         }
 
@@ -176,20 +186,32 @@ class AgentToolsRegistrar(
         }
 
         // v2.x 终端一期:应用沙盒终端命令(工作目录 = 应用工作区)
-        toolRegistry.register(TerminalExecTool.toolDef()) { args ->
+        val workspaceBindings = io.zer0.muse.workspace.WorkspaceSessionBindingStore(context)
+        toolRegistry.registerOutcomeWithContext(TerminalExecTool.toolDef()) { args, executionContext ->
+            val sessionId = executionContext?.sessionId?.takeIf(String::isNotBlank)
+                ?: return@registerOutcomeWithContext ToolOutcome.error("终端命令需要会话。")
             TerminalExecTool.execute(
                 args,
                 io.zer0.muse.workspace.WorkspaceLocation.resolve(context).apply { mkdirs() },
                 java.io.File(context.filesDir, TOOL_OUTPUTS_DIR),
-            )
+            ) { launch, collect -> workspaceBindings.withUnrestrictedProcess(sessionId, launch, collect) }
         }
         // 手机上下文：统一信封（来源/覆盖范围/权限状态），区分"未授权"与"确实没有"
         toolRegistry.register(PhoneContextTool.toolDef()) { args -> PhoneContextTool.execute(args, context) }
         // 后台终端 job：提交 → 轮询 → 终止（长任务用，terminal_exec 仍负责同步短命令）
-        TerminalJobTools.register(toolRegistry, io.zer0.muse.workspace.WorkspaceLocation.resolve(context).apply { mkdirs() })
+        TerminalJobTools.register(
+            toolRegistry,
+            io.zer0.muse.workspace.WorkspaceLocation.resolve(context).apply { mkdirs() },
+            workspaceBindings,
+        )
         // v2.2.1 Termux 通道:完整 Linux 环境命令执行(需用户安装 Termux 并授权;未就绪时返回配置引导)
-        toolRegistry.register(TermuxExecTool.toolDef()) { args ->
-            TermuxExecTool.execute(args, context)
+        toolRegistry.registerOutcomeWithContext(TermuxExecTool.toolDef()) { args, executionContext ->
+            io.zer0.muse.workspace.WorkspaceScriptScope.execute(context, executionContext?.sessionId) {
+                ToolOutcome.ok(TermuxExecTool.execute(args, context))
+            } ?: ToolOutcome.error(
+                io.zer0.muse.workspace.WorkspaceScriptScope.EXTERNAL_OUTPUT_REFUSED,
+                mapOf("errorType" to "workspace_directory_scope"),
+            )
         }
 
         // 普通聊天里的“许愿”：把当前助手绑定到主动消息调度器。

@@ -3,6 +3,7 @@ package io.zer0.muse
 import io.zer0.muse.tools.SessionPermissionStore
 import io.zer0.muse.tools.ToolConfigStore
 import io.zer0.muse.tools.ToolRegistry
+import kotlinx.coroutines.flow.first
 import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
 
@@ -19,9 +20,21 @@ val appToolModule = module {
     // 注:ToolRegistry 与 UI(浏览器状态胶囊)共享同一实例,AI 操作实时可看
     // v1.0.92: 消息渠道(外部 IM 桥接) — 管理器 + 发送工具注册器
     single { io.zer0.muse.channel.ChannelManager(androidContext()) }
+    single { io.zer0.muse.channel.ChannelWorkflowTickets(androidContext()) }
+    single { io.zer0.muse.channel.ChannelWorkflowService(androidContext(), get(), get(), get(), get(), get()) }
+    single {
+        val settings = get<io.zer0.muse.data.SettingsRepository>()
+        io.zer0.muse.channel.ChannelWorkflowNoticeDelivery(
+            androidContext(), get(), get(), get(), enabled = { settings.scheduleWorkEnabledFlow.first() },
+        )
+    }
     single { io.zer0.muse.tools.ChannelToolsRegistrar(get(), get()) }
     // v2.0: 渠道自动回复(入站消息 → 跑一轮 → 回发到来源)
-    single { io.zer0.muse.channel.ChannelAutoReply(get(), get(), get(), androidContext(), get(), get(), get(), get()) }
+    single {
+        io.zer0.muse.channel.ChannelAutoReply(
+            get(), get(), get(), androidContext(), get(), get(), get(), get(), documentParser = get(), workflows = get(),
+        )
+    }
     // v2.0: ClawBot(iLink)长轮询接收器
     single { io.zer0.muse.channel.WeClawReceiver(get(), androidContext(), get()) }
     // v2.0.1: QQ 机器人 WebSocket Gateway 接收器(免公网)

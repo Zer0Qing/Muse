@@ -1,5 +1,6 @@
 package io.zer0.muse.runtime
 
+import io.zer0.muse.workspace.WorkspaceScriptScope
 import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.muse.tools.TOOL_OUTPUTS_DIR
@@ -106,12 +107,19 @@ object PythonRuntime {
             binds = listOf("${context.filesDir.absolutePath}:${RuntimeBridge.GUEST_FILES}"),
             env = buildEnv(context, env),
             workdirGuest = guestWorkdir,
+            terminateChildrenOnExit = true,
         ) ?: return@withContext ExecResult.failure("运行环境未安装或 proot 不可用")
 
-        val process = builder.start()
+        WorkspaceScriptScope.useProcess(builder::start) { process, script ->
+            collectOutput(context, process, timeoutMs, script)
+        } ?: ExecResult.failure(WorkspaceScriptScope.REFUSED)
+    }
+
+    private fun collectOutput(context: Context, process: Process, timeoutMs: Long, script: WorkspaceScriptScope?): ExecResult {
         val outputDirectory = File(context.filesDir, TOOL_OUTPUTS_DIR)
-        val outCapture = ToolOutputCapture(outputDirectory, "python_stdout")
-        val errCapture = ToolOutputCapture(outputDirectory, "python_stderr")
+        val trackOutput = script?.let { it::trackOutput }
+        val outCapture = ToolOutputCapture(outputDirectory, "python_stdout", onOutputFileStarted = trackOutput)
+        val errCapture = ToolOutputCapture(outputDirectory, "python_stderr", onOutputFileStarted = trackOutput)
         val captureFailure = AtomicReference<Throwable?>(null)
         val stdoutThread = outputReaderThread("muse-proot-python-stdout", process.inputStream, outCapture, captureFailure)
         val stderrThread = outputReaderThread("muse-proot-python-stderr", process.errorStream, errCapture, captureFailure)
@@ -138,7 +146,7 @@ object PythonRuntime {
 
         val outputFailure = captureFailure.get()
         if (outputFailure != null) {
-            return@withContext ExecResult(
+            return ExecResult(
                 exitCode = if (finished) runCatching { process.exitValue() }.getOrDefault(-1) else -1,
                 stdout = finishPartial(outCapture, "stdout"),
                 stderr = finishPartial(errCapture, "stderr"),
@@ -149,7 +157,7 @@ object PythonRuntime {
             )
         }
 
-        ExecResult(
+        return ExecResult(
             exitCode = if (finished) runCatching { process.exitValue() }.getOrDefault(-1) else -1,
             stdout = outCapture.finish(header = "", emptyMessage = ""),
             stderr = errCapture.finish(header = "", emptyMessage = ""),

@@ -50,7 +50,7 @@
     <string name="debug_export_failed_no_crash_logs">导出失败：暂无崩溃日志</string>
     <string name="debug_share_crash_zip_chooser">分享崩溃日志 ZIP</string>
     <string name="debug_share_failed_no_uri">分享失败：无法获取文件 URI</string>
-    <string name="debug_share_crash_log_chooser">分享崩溃日志</string>
+    <string name="debug_share_crash_log_chooser">分享崩溃摘要</string>
 
     <!-- 本地数据分析面板 AnalyticsSheet -->
     <string name="debug_analytics_title">本地数据分析</string>

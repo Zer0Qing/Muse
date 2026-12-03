@@ -2,6 +2,7 @@ package io.zer0.muse.tools
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
@@ -72,6 +73,23 @@ class ToolRegistryDefinitionCacheTest {
             "注销后不得再出现在定义里",
             registry.listToolsAsToolDefinitions().none { it.name == "cache_probe_d" },
         )
+    }
+
+    @Test
+    fun contextual_outcome_handler_is_replaced_and_unregistered_with_its_definition() = runTest {
+        val registry = registry()
+        val definition = echoTool("context_probe")
+        val args = mapOf("text" to "test")
+        val toolContext = ToolExecutionContext(scope = "main", spaceId = "default", sessionId = "chat")
+        registry.registerOutcomeWithContext(definition) { _, _ -> ToolOutcome.ok("context result") }
+        assertEquals("context result", registry.execute(definition.name, args, toolContext).content)
+
+        registry.register(definition) { "new result" }
+        assertEquals("new result", registry.execute(definition.name, args, toolContext).content)
+
+        registry.registerOutcomeWithContext(definition) { _, _ -> ToolOutcome.ok("stale result") }
+        registry.unregister(definition.name)
+        assertTrue(registry.execute(definition.name, args, toolContext).isError)
     }
 
     @Test

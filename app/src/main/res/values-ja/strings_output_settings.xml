@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="plugin_market_approval_unavailable">プラグインマーケットは現在利用できません。時間をおいて再試行してください。</string>
+    <string name="plugin_market_approval_prepare_failed">プラグインをインストールする準備ができませんでした。もう一度お試しください。</string>
+</resources>

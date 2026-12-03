@@ -37,6 +37,24 @@ class ReminderStoreTest {
     }
 
     @Test
+    fun `all failed overdue deliveries survive reopening`() {
+        wipe()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val notifications = context.getSystemService(android.app.NotificationManager::class.java)
+        org.robolectric.Shadows.shadowOf(notifications).setNotificationsEnabled(false)
+        val store = ReminderStore(context)
+        store.add("first", "fixture", 100L, id = "first")
+        store.add("second", "fixture", 200L, id = "second")
+        assertEquals(0, store.rescheduleAll(300L).delivered)
+        val restored = ReminderStore(context).list()
+        assertEquals(listOf("first", "second"), restored.map { it.id })
+        assertTrue(restored.all { it.deliveryFailed })
+        assertEquals(0, store.rescheduleAll(400L).delivered)
+        assertEquals(2, ReminderStore(context).list().size)
+        wipe()
+    }
+
+    @Test
     fun `增删查与排期状态字段如实记录`() {
         wipe()
         val store = ReminderStore(ApplicationProvider.getApplicationContext())
@@ -62,6 +80,23 @@ class ReminderStoreTest {
         assertTrue(store.remove(id))
         assertNull(store.get(id))
         assertFalse("重复删除要如实返回 false，不假装成功", store.remove(id))
+    }
+
+    @Test
+    fun `投递失败会记录到条目并保留待处理状态`() {
+        wipe()
+        val store = ReminderStore(ApplicationProvider.getApplicationContext())
+        val id = store.add(title = "喝水", message = "该补水了", triggerAtMillis = System.currentTimeMillis() + 3_600_000L)
+
+        assertTrue(store.markDelivery(id, delivered = false, atMillis = 1_234L))
+        val failed = store.get(id)
+        assertNotNull(failed)
+        assertTrue("投递失败必须留下可处理的条目", failed!!.deliveryFailed)
+        assertEquals(1_234L, failed.lastTriggerAtMillis)
+
+        assertTrue(store.markDelivery(id, delivered = true, atMillis = 2_345L))
+        assertEquals(false, store.get(id)?.deliveryFailed)
+        wipe()
     }
 
     @Test

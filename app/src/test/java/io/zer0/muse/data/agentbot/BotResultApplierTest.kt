@@ -3,9 +3,14 @@ package io.zer0.muse.data.agentbot
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.common.Hashing
+import io.zer0.muse.data.artifact.WorkspaceDocumentWriter
+import io.zer0.muse.data.media.ReviewedMediaFormat
 import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.workspace.WorkspaceManager
 import kotlinx.coroutines.test.runTest
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,6 +21,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.Base64
+import java.util.UUID
 
 /**
  * 审核 → 应用 的闭环。
@@ -55,6 +62,38 @@ class BotResultApplierTest {
         )
         dir = File(System.getProperty("java.io.tmpdir"), "applier-" + System.nanoTime())
         staging = StagedArtifactStore(dir)
+    }
+
+    @Test
+    fun mediaPreviewReadsExactStagedAndPublishedBytesWithoutCreatingAWorkspaceFile() = runTest {
+        val workspace = WorkspaceManager(ApplicationProvider.getApplicationContext<Context>())
+        val applier = BotResultApplier(repo, staging, BotReviewWorker(), workspaceManager = workspace)
+        val path = "preview-${UUID.randomUUID()}.mp4"
+        val bytes = byteArrayOf(0, 0, 0, 12, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 0, 0, 0, 0)
+        val (task, run) = newTaskAndRun(path)
+        val candidate = StagedArtifactStore.Candidate(
+            targetRef = path, content = "", baseHash = StagedArtifactStore.MISSING_TARGET_HASH,
+            taskRevision = run.taskRevision, sourceRunId = run.runId, contentHash = Hashing.sha256Hex(bytes), hasBaseSnapshot = true,
+            generatedFile = StagedArtifactStore.GeneratedFile(path, Base64.getEncoder().encodeToString(bytes)),
+        )
+        val staged = staging.stageArtifact(candidate)
+        val loaded = requireNotNull(applier.readCandidate(staged.ref))
+        val preview = requireNotNull(applier.readCandidateMedia(loaded))
+        assertEquals(ReviewedMediaFormat.MP4, preview.format)
+        assertArrayEquals(bytes, preview.bytes)
+        assertNull(applier.readCandidateMedia(loaded.copy(contentHash = "changed")))
+        assertNull(applier.readCandidateMedia(loaded.copy(targetRef = "preview.png")))
+        assertNull(applier.readTaskOutputMedia(task.originSessionId, path, ReviewedMediaFormat.MP4))
+
+        val publication = applier.process(
+            task, run, "Media ready\n${BotResultApplier.STAGED_MARKER}${staged.ref}]",
+            StagedArtifactStore.MISSING_TARGET_HASH, task.acceptanceCriteria,
+        )
+        assertTrue(publication.accepted)
+        val published = requireNotNull(applier.readTaskOutputMedia(task.originSessionId, path, ReviewedMediaFormat.MP4))
+        assertArrayEquals(bytes, published.bytes)
+        assertNull(applier.readTaskOutputMedia(task.originSessionId, path, ReviewedMediaFormat.PNG))
+        assertNull(applier.readCandidate(staged.ref))
     }
 
     @After
@@ -110,6 +149,47 @@ class BotResultApplierTest {
         assertTrue("审核通过应真的写目标", outcome.applied)
         assertEquals("改好的内容", targets["notes.md"])
         assertNull("审核事务完成后才清理候选", staging.read(stagedId))
+    }
+
+    @Test
+    fun `generated files keep exact reviewed bytes and refuse changed destinations`() = runTest {
+        val workspace = WorkspaceManager(ApplicationProvider.getApplicationContext<Context>())
+        val bytes = WorkspaceDocumentWriter.docx("Report", "Reviewed document")
+        val hash = Hashing.sha256Hex(bytes)
+        val applier = BotResultApplier(repo, staging, BotReviewWorker(), workspaceManager = workspace)
+
+        for (collision in listOf(false, true)) {
+            val path = "report-${UUID.randomUUID()}.docx"
+            val (task, run) = newTaskAndRun(path)
+            val candidate = StagedArtifactStore.Candidate(
+                targetRef = path, content = "", baseHash = StagedArtifactStore.MISSING_TARGET_HASH,
+                taskRevision = run.taskRevision, sourceRunId = run.runId, contentHash = hash, hasBaseSnapshot = true,
+                generatedFile = StagedArtifactStore.GeneratedFile("Report", Base64.getEncoder().encodeToString(bytes)),
+            )
+            val stagedId = staging.stageArtifact(candidate).ref
+            val restored = StagedArtifactStore(dir).read(stagedId)
+            assertEquals(candidate, restored)
+            val existing = "existing bytes".encodeToByteArray()
+            if (collision) assertTrue(workspace.createGeneratedFile(path, existing, task.originSessionId) is WorkspaceManager.GeneratedFileResult.Created)
+
+            val result = applier.process(
+                task, run, "Report ready\n${BotResultApplier.STAGED_MARKER}$stagedId]",
+                StagedArtifactStore.MISSING_TARGET_HASH, task.acceptanceCriteria,
+            )
+            val review = requireNotNull(db.botEventDao().latestOfKind(task.taskId, run.runId, BotEventKind.REVIEW_READY))
+            val fact = requireNotNull(ReviewDecision.decode(review.payloadRef))
+            if (collision) {
+                assertFalse(result.accepted)
+                assertFalse(fact.publicationAllowed)
+                assertArrayEquals(existing, workspace.readGeneratedFile(path, scope = null))
+            } else {
+                assertTrue(result.accepted)
+                assertEquals(setOf(path), fact.generatedFileRefs)
+                assertEquals(hash, fact.candidateContentHashes[path])
+                assertArrayEquals(bytes, workspace.readGeneratedFile(path, scope = null))
+                assertNull(staging.read(stagedId))
+            }
+        }
     }
 
     @Test

@@ -13,6 +13,28 @@ class TeachSkillCompilerTest {
     private val fixedNow = 1_700_000_000_000L
 
     @Test
+    fun savedReviewDropsDeselectedStepsAndRenumbersConfirmations() = runBlocking {
+        val compiler = compiler()
+        val recorded = draft(
+            goalPrompt = """
+                1. （com.example.calendar）点击「查看日程」
+                2. （com.example.files）点击「删除」
+            """.trimIndent(),
+            stepsSummary = "点击「查看日程」 → 点击「删除」",
+        )
+        val compiled = compiler.compileDetailed(recorded)
+
+        val reviewed = requireNotNull(compiler.revise(compiled, "保留删除确认", setOf(2)))
+
+        assertEquals(compiled.skill.id, reviewed.skill.id)
+        assertEquals("保留删除确认", reviewed.skill.name)
+        assertEquals(1, reviewed.steps.single().index)
+        assertEquals(1, reviewed.confirmationPoints.single().stepIndex)
+        assertFalse(reviewed.executionPrompt.contains("查看日程"))
+        assertEquals(reviewed.executionPrompt, SkillImporter.decodePromptText(reviewed.skill.implementationKotlin))
+    }
+
+    @Test
     fun `compile maps recorded steps into a prompt skill without a model`() = runBlocking {
         val compiler = compiler()
         val compiled = compiler.compileDetailed(draft())

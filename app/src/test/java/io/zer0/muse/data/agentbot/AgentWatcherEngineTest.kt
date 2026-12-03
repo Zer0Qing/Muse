@@ -379,7 +379,7 @@ class AgentWatcherEngineTest {
                 assertTrue(text.contains("https://github.com/org/repo/pull/17"))
                 keys += key
                 if (keys.size == 1) throw java.io.IOException("temporary delivery failure")
-                true
+                GitHubChangePublication.COMMITTED
             },
         )
         val created = requireNotNull(engine.createWatcher(
@@ -422,6 +422,95 @@ class AgentWatcherEngineTest {
         assertEquals(1, notifier.messages.size)
         assertEquals(0, observer.calls)
         assertEquals("", dao.getById(created.watcherId)?.lastError)
+    }
+
+    @Test
+    fun `github retries system notification for an already committed message`() = runTest {
+        val dao = FakeWatcherDao()
+        val collector = FakeCollector(output = "closed|${"b".repeat(40)}|1|2|3|4")
+        val publishedMessages = mutableMapOf<String, String>()
+        val publicationAttempts = mutableListOf<String>()
+        var notificationAttempts = 0
+        val notifier = object : WatcherNotificationSink {
+            override fun notify(watcher: AgentWatcherEntity, message: String) {
+                notificationAttempts++
+                if (notificationAttempts == 1) throw java.io.IOException("notification unavailable")
+                assertEquals(publishedMessages.values.single(), message)
+            }
+        }
+        val engine = AgentWatcherEngine(
+            dao = dao,
+            collector = collector,
+            announcer = RecordingAnnouncer(),
+            notifier = notifier,
+            publishGitHubChange = { _, key, message ->
+                publicationAttempts += key
+                publishedMessages.putIfAbsent(key, message)
+                GitHubChangePublication.COMMITTED
+            },
+        )
+        val watch = githubWatcherWithBaseline()
+        dao.upsert(watch)
+
+        assertTrue(engine.checkDue(at = 1_000L).single() is WatcherCheckOutcome.Changed)
+        assertTrue(dao.getById(watch.watcherId)?.lastError.orEmpty().startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX))
+        engine.checkDue(at = 1_001L)
+        engine.checkDue(at = 1_002L)
+
+        assertEquals(2, notificationAttempts)
+        assertEquals(2, publicationAttempts.size)
+        assertEquals(publicationAttempts[0], publicationAttempts[1])
+        assertEquals(1, publishedMessages.size)
+        assertEquals(1, collector.calls)
+        assertEquals("", dao.getById(watch.watcherId)?.lastError)
+    }
+
+    @Test
+    fun `github pending update waits for background schedule to resume`() = runTest {
+        val dao = FakeWatcherDao()
+        val collector = FakeCollector(output = "closed|${"b".repeat(40)}|1|2|3|4")
+        val notifier = RecordingNotifier()
+        var scheduleEnabled = true
+        var publicationAttempts = 0
+        val engine = AgentWatcherEngine(
+            dao = dao,
+            collector = collector,
+            announcer = RecordingAnnouncer(),
+            notifier = notifier,
+            githubScheduleEnabled = { scheduleEnabled },
+            publishGitHubChange = { _, _, _ ->
+                publicationAttempts++
+                if (publicationAttempts == 1) scheduleEnabled = false
+                GitHubChangePublication.COMMITTED
+            },
+        )
+        val watch = githubWatcherWithBaseline()
+        dao.upsert(watch)
+
+        assertTrue(engine.checkDue(at = 1_000L).single() is WatcherCheckOutcome.Changed)
+        val marker = requireNotNull(dao.getById(watch.watcherId)).lastError
+        assertTrue(marker.startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX))
+        assertTrue(engine.checkDue(at = 1_001L).isEmpty())
+        assertTrue(engine.checkDue(at = 1_002L, githubOnly = true).isEmpty())
+        assertEquals(1, publicationAttempts)
+        assertTrue(notifier.messages.isEmpty())
+        assertEquals(marker, dao.getById(watch.watcherId)?.lastError)
+
+        scheduleEnabled = true
+        engine.checkDue(at = 1_003L)
+
+        assertEquals(2, publicationAttempts)
+        assertEquals(1, notifier.messages.size)
+        assertEquals(1, collector.calls)
+        assertEquals("", dao.getById(watch.watcherId)?.lastError)
+    }
+
+    private fun githubWatcherWithBaseline(): AgentWatcherEntity {
+        val baseline = "open|${"a".repeat(40)}|1|2|3|4"
+        return watcher(
+            lastFingerprint = AgentWatcherEngine.fingerprintOf(baseline),
+            lastResult = baseline,
+        ).copy(script = "https://github.com/org/repo/pull/17", scriptKind = GitHubPullRequestWatcher.KIND)
     }
 
     @Test

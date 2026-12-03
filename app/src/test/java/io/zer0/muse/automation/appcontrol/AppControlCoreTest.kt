@@ -1,8 +1,12 @@
 package io.zer0.muse.automation.appcontrol
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.zer0.muse.automation.core.AutomationManager
@@ -176,6 +180,23 @@ class AppControlCoreTest {
         assertNull(AppControlCore.matchApp(apps, "不存在的应用"))
     }
 
+    @Test
+    fun `duplicate labels do not silently select an application`() {
+        val apps = listOf(app(pkg = "com.example.one"), app(pkg = "com.example.two"))
+        assertEquals(apps, AppControlCore.matchCandidates(apps, "示例"))
+        assertNull(AppControlCore.matchApp(apps, "示例"))
+        assertEquals(apps.first(), AppControlCore.matchApp(apps, "com.example.one"))
+    }
+
+    @Test
+    fun `an exit code and the expected system response are required for destructive actions`() {
+        assertTrue(AppControlCore.reportsSuccess(AppControlAction.CLEAR_DATA, 0, "Success\n"))
+        assertFalse(AppControlCore.reportsSuccess(AppControlAction.CLEAR_DATA, 1, "Success"))
+        assertFalse(AppControlCore.reportsSuccess(AppControlAction.UNINSTALL, 0, "Failure [Success not returned]"))
+        assertTrue(AppControlCore.reportsSuccess(AppControlAction.FORCE_STOP, 0, ""))
+        assertFalse(AppControlCore.reportsSuccess(AppControlAction.FORCE_STOP, 0, "Error: not allowed"))
+    }
+
     // ── 列表渲染 ────────────────────────────────────────────
 
     @Test
@@ -249,5 +270,34 @@ class AppControlCoreTest {
             AppActionResult.Unavailable(UnavailableReason.PACKAGE_NOT_FOUND),
             result,
         )
+    }
+
+    @Test
+    fun `direct package requests inspect system app flags outside the launcher list`() = runTest {
+        val packageName = "com.example.hidden"
+        val pm = mockk<PackageManager>()
+        @Suppress("DEPRECATION")
+        every { pm.getApplicationInfo(packageName, 0) } returns ApplicationInfo().apply {
+            flags = ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+        }
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+        val context = object : ContextWrapper(appContext) {
+            override fun getPackageManager(): PackageManager = pm
+        }
+        val manager = mockk<AutomationManager>().apply {
+            every { permissionState } returns MutableStateFlow(
+                AutomationManager.PermissionState(
+                    accessibilityEnabled = false,
+                    shellEnabled = true,
+                    rootEnabled = false,
+                    shizukuState = ShizukuAuthorizer.ShizukuState.READY,
+                    shizukuMessage = "ready",
+                ),
+            )
+        }
+
+        val result = AndroidAppController(context, manager).perform(AppControlAction.CLEAR_DATA, packageName)
+        assertEquals(AppActionResult.Unavailable(UnavailableReason.BLOCKED_SYSTEM_APP), result)
+        coVerify(exactly = 0) { manager.execTiered(any(), any()) }
     }
 }

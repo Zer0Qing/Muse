@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="routine_workflow_mode">Выполнять по шагам</string>
+    <string name="routine_workflow_steps">Шаги</string>
+    <string name="routine_workflow_step_limit">Введите от 2 до 20 шагов, по одному в строке. В каждом шаге может быть до 2 000 символов.</string>
+    <string name="routine_workflow_input">Ввод для этого запуска (необязательно)</string>
+    <string name="routine_workflow_paused">На паузе</string>
+    <string name="routine_workflow_pausing">Пауза после завершения текущего шага</string>
+    <string name="routine_workflow_pause">Приостановить после этого шага</string>
+    <string name="routine_workflow_stop">Остановить процесс</string>
+    <string name="routine_workflow_stop_message">Остановит текущий и последующие шаги. Уже выполненные действия сохранятся.</string>
+    <string name="routine_workflow_review_message">Сначала проверьте результат шага. При повторной попытке уже выполненные действия могут повториться.</string>
+    <string name="routine_workflow_read_failed">Не удалось загрузить шаги этого запуска.</string>
+    <string name="routine_workflow_update_failed">Запуск изменился или не удалось обновить его. Откройте его снова и повторите попытку.</string>
+    <string name="routine_workflow_result">Результат запуска</string>
+    <string name="routine_workflow_result_entered">Результат введён вручную</string>
+    <string name="routine_workflow_step_skipped">Шаг пропущен</string>
+    <string name="routine_workflow_retry_confirmed">Повтор подтверждён</string>
+    <string name="routine_workflow_summary_complete">Процесс «%1$s» завершён.</string>
+    <string name="routine_workflow_summary_partial">Процесс «%1$s» завершён. Пропущено шагов: %2$d.</string>
+    <string name="routine_workflow_notice_complete">Автоматизация завершена</string>
+    <string name="routine_workflow_notice_partial">Автоматизация завершена с пропуском шагов</string>
+    <string name="routine_workflow_result_unavailable">Эта запись о запуске больше недоступна.</string>
+    <string name="routine_workflow_find_run">Найти по ID запуска</string>
+    <string name="routine_workflow_lookup_no_match">Подходящих запусков нет.</string>
+</resources>

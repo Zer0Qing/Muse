@@ -52,7 +52,11 @@ internal class LocalWirelessDebugging(
     scope: CoroutineScope,
 ) {
     enum class Status { DISCONNECTED, CONNECTED }
-    enum class SetupResult { PAIRED, CONNECTED, INVALID_INPUT, PAIR_FAILED, CONNECT_FAILED, FORGET_FAILED, FORGOTTEN }
+    enum class WirelessSetting { ON, OFF, UNKNOWN }
+    enum class SetupResult {
+        PAIRED, CONNECTED, INVALID_INPUT, DEBUGGING_OFF, NO_IDENTITY, SHELL_UNAVAILABLE,
+        PAIR_FAILED, PAIR_REJECTED, PAIR_TIMED_OUT, CONNECT_FAILED, CONNECT_TIMED_OUT, FORGET_FAILED, FORGOTTEN,
+    }
 
     private val mutex = Mutex()
     private val identityFile = AtomicFile(File(context.noBackupFilesDir, "muse-local-adb-key"))
@@ -61,6 +65,8 @@ internal class LocalWirelessDebugging(
     private var observation: Observation? = null
     private val _status = MutableStateFlow(Status.DISCONNECTED)
     val status = _status.asStateFlow()
+    private val _wirelessSetting = MutableStateFlow(WirelessSetting.UNKNOWN)
+    val wirelessSetting = _wirelessSetting.asStateFlow()
 
     init {
         if (supported) {
@@ -80,41 +86,56 @@ internal class LocalWirelessDebugging(
     suspend fun pair(port: Int?, code: String): SetupResult = mutex.withLock {
         if (!supported || !validPort(port) || !pairingCode.matches(code)) return@withLock SetupResult.INVALID_INPUT
         closeConnection()
-        if (attempt("pair") {
-                val key = identity(create = true) ?: return@attempt false
-                runInterruptible(Dispatchers.IO) {
-                    MuseAdbConnection(key).use { it.pair(LOOPBACK, requireNotNull(port), code) }
-                }
-            } == true
-        ) SetupResult.PAIRED else SetupResult.PAIR_FAILED
+        if (wirelessDebuggingOff()) return@withLock SetupResult.DEBUGGING_OFF
+        attempt("pair", onTimeout = { SetupResult.PAIR_TIMED_OUT }) {
+            val key = identity(create = true) ?: return@attempt SetupResult.PAIR_FAILED
+            val paired = runInterruptible(Dispatchers.IO) {
+                MuseAdbConnection(key).use { it.pair(LOOPBACK, requireNotNull(port), code) }
+            }
+            if (paired) SetupResult.PAIRED else SetupResult.PAIR_REJECTED
+        } ?: SetupResult.PAIR_FAILED
     }
 
     suspend fun connect(port: Int?): SetupResult = mutex.withLock {
         if (!supported || !validPort(port)) return@withLock SetupResult.INVALID_INPUT
         closeConnection()
-        if (wirelessDebuggingOff()) return@withLock SetupResult.CONNECT_FAILED
-        val connected = attempt("connect") {
-            val key = identity(create = false) ?: return@attempt false
+        if (wirelessDebuggingOff()) return@withLock SetupResult.DEBUGGING_OFF
+        attempt("connect", onTimeout = { SetupResult.CONNECT_TIMED_OUT }) {
+            val key = identity(create = false) ?: return@attempt SetupResult.NO_IDENTITY
             val client = withContext(Dispatchers.IO) { MuseAdbConnection(key) }
             try {
-                val ready = runInterruptible(Dispatchers.IO) { client.connect(LOOPBACK, requireNotNull(port)) } &&
-                    shell(client, "id -u")?.trim() == SHELL_UID
-                if (ready && !wirelessDebuggingOff()) {
-                    connection = client
-                    _status.value = Status.CONNECTED
-                    return@attempt true
+                if (!runInterruptible(Dispatchers.IO) { client.connect(LOOPBACK, requireNotNull(port)) }) {
+                    return@attempt SetupResult.CONNECT_FAILED
                 }
-                false
+                if (wirelessDebuggingOff()) return@attempt SetupResult.DEBUGGING_OFF
+                if (shell(client, "id -u")?.trim() != SHELL_UID) return@attempt SetupResult.SHELL_UNAVAILABLE
+                if (wirelessDebuggingOff()) return@attempt SetupResult.DEBUGGING_OFF
+                connection = client
+                _status.value = Status.CONNECTED
+                SetupResult.CONNECTED
             } finally {
                 if (connection !== client) closeClient(client)
             }
-        }
-        if (connected == true) SetupResult.CONNECTED else SetupResult.CONNECT_FAILED
+        } ?: SetupResult.CONNECT_FAILED
     }
 
     suspend fun refresh() = mutex.withLock {
+        val settingOff = wirelessDebuggingOff()
         val client = connection ?: return@withLock
-        if (wirelessDebuggingOff() || !client.isConnected) closeConnection()
+        if (settingOff || !client.isConnected) closeConnection()
+    }
+
+    suspend fun checkConnection(): SetupResult = mutex.withLock {
+        if (wirelessDebuggingOff()) {
+            closeConnection()
+            return@withLock SetupResult.DEBUGGING_OFF
+        }
+        val client = connection ?: return@withLock SetupResult.CONNECT_FAILED
+        if (client.isConnected && attempt("verify connection") { shell(client, "id -u")?.trim() } == SHELL_UID) {
+            return@withLock SetupResult.CONNECTED
+        }
+        closeConnection()
+        SetupResult.SHELL_UNAVAILABLE
     }
 
     suspend fun disconnect() = mutex.withLock { closeConnection() }
@@ -256,11 +277,19 @@ internal class LocalWirelessDebugging(
         key
     }
 
-    private fun wirelessDebuggingOff(): Boolean = try {
-        Settings.Global.getInt(context.contentResolver, ADB_WIFI_ENABLED, -1) == 0
-    } catch (e: SecurityException) {
-        Logger.w(TAG, "Cannot read the wireless debugging switch", e)
-        false
+    private fun wirelessDebuggingOff(): Boolean {
+        val value = try {
+            when (Settings.Global.getInt(context.contentResolver, ADB_WIFI_ENABLED, -1)) {
+                0 -> WirelessSetting.OFF
+                1 -> WirelessSetting.ON
+                else -> WirelessSetting.UNKNOWN
+            }
+        } catch (e: SecurityException) {
+            Logger.w(TAG, "Cannot read the wireless debugging switch", e)
+            WirelessSetting.UNKNOWN
+        }
+        _wirelessSetting.value = value
+        return value == WirelessSetting.OFF
     }
 
     private suspend fun closeConnection() {
@@ -279,11 +308,11 @@ internal class LocalWirelessDebugging(
         }
     }
 
-    private suspend fun <T> attempt(action: String, block: suspend () -> T): T? = try {
+    private suspend fun <T> attempt(action: String, onTimeout: () -> T? = { null }, block: suspend () -> T): T? = try {
         withTimeout(OPERATION_TIMEOUT_MS) { block() }
     } catch (e: TimeoutCancellationException) {
         Logger.w(TAG, "Local ADB $action timed out")
-        null
+        onTimeout()
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

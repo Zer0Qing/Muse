@@ -3,12 +3,18 @@ package io.zer0.muse.data.agentbot
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.common.AppJson
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
+import io.zer0.muse.notification.MuseNotificationTarget
+import io.zer0.muse.notification.QueuedNotificationDelivery
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -62,6 +68,151 @@ class PublicationServiceTest {
     fun tearDown() {
         db.close()
     }
+
+    @Test
+    fun workflowNoticeFailureRetriesAfterReenableWithoutWritingAnotherMessage() = runTest {
+        val sessionId = sessionRepo.createAgentSession("bot-a")
+        val otherSessionId = sessionRepo.createAgentSession("bot-b")
+        val run = completedWorkflow("completed-run", sessionId)
+        val runs = db.routineWorkflowRunDao()
+        runs.upsert(run)
+        var enabled = true
+        val attempts = mutableListOf<String>()
+        val firstDelivery = workflowDelivery(enabled = { enabled }) { due ->
+            attempts += due.runId
+            error("Simulated Android notification failure")
+        }
+        firstDelivery.tick()
+        val pending = requireNotNull(runs.get(run.runId))
+        val firstMessage = db.messageDao().getRecentBySession(sessionId, limit = 2).single()
+        assertEquals("Fixture workflow\nReviewed output", firstMessage.content)
+        assertFalse(pending.summaryPending)
+        assertEquals(1, pending.noticeAttempts)
+        assertEquals(clock + 30_000L, pending.noticeDueAt)
+        assertEquals(0, db.messageDao().countBySession(otherSessionId))
+
+        enabled = false
+        clock += 60_000L
+        val restarted = workflowDelivery(enabled = { enabled }) { due ->
+            attempts += due.runId
+            QueuedNotificationDelivery.PostResult.HANDLED
+        }
+        restarted.tick()
+        assertEquals(listOf(run.runId), attempts)
+        assertEquals(pending.noticeDueAt, runs.get(run.runId)?.noticeDueAt)
+
+        enabled = true
+        restarted.tick()
+        restarted.tick()
+        assertEquals(listOf(run.runId, run.runId), attempts)
+        assertEquals(0L, runs.get(run.runId)?.noticeDueAt)
+        assertEquals(2, runs.get(run.runId)?.noticeAttempts)
+        assertEquals(firstMessage.id, db.messageDao().getRecentBySession(sessionId, limit = 2).single().id)
+    }
+
+    @Test
+    fun workflowNoticeStaysPendingWhenScheduleSwitchChangesDuringPreparation() = runTest {
+        val run = completedWorkflow("switch-run", sessionRepo.createAgentSession("bot-a"))
+        val runs = db.routineWorkflowRunDao()
+        runs.upsert(run)
+        var enabled = false
+        var disableOnRead = false
+        var posts = 0
+        val delivery = workflowDelivery(
+            enabled = { enabled },
+            policy = {
+                if (disableOnRead) enabled = false
+                "always"
+            },
+        ) {
+            posts++
+            QueuedNotificationDelivery.PostResult.HANDLED
+        }
+        delivery.tick()
+        assertEquals(1, db.messageDao().countBySession(run.originSessionId))
+        assertEquals(clock, runs.get(run.runId)?.noticeDueAt)
+        enabled = true
+        disableOnRead = true
+        delivery.tick()
+        assertEquals(0, posts)
+        assertEquals(0, runs.get(run.runId)?.noticeAttempts)
+        enabled = true
+        disableOnRead = false
+        delivery.tick()
+        assertEquals(1, posts)
+    }
+
+    @Test
+    fun workflowSummaryForForeignSessionIsDiscarded() = runTest {
+        val foreign = sessionRepo.createAgentSession("bot-b")
+        val run = completedWorkflow("wrong-owner", foreign)
+        val runs = db.routineWorkflowRunDao()
+        runs.upsert(run)
+        workflowDelivery(enabled = { true }) { error("Foreign completion cannot notify") }.tick()
+        assertEquals(0, db.messageDao().countBySession(foreign))
+        assertFalse(requireNotNull(runs.get(run.runId)).summaryPending)
+        assertEquals(0L, runs.get(run.runId)?.noticeDueAt)
+    }
+
+    @Test
+    fun notificationResultReadsOnlyTheSpecifiedPublishedLocalRun() = runTest {
+        val origin = sessionRepo.createAgentSession("bot-a")
+        val other = sessionRepo.createAgentSession("bot-a")
+        val foreign = sessionRepo.createAgentSession("bot-b")
+        val runs = db.routineWorkflowRunDao()
+        val old = completedWorkflow("old-result", origin).copy(previousResult = "Original result", summaryPending = false)
+        val new = completedWorkflow("new-result", origin).copy(previousResult = "Newer result", updatedAt = clock + 1, summaryPending = false)
+        val pending = completedWorkflow("pending-result", origin)
+        val remote = old.copy(runId = "remote-result", remoteOwner = "connection", remoteScope = "scope", remoteGrant = "grant")
+        listOf(old, new, pending, remote, old.copy(runId = "foreign-result", originSessionId = foreign)).forEach { runs.upsert(it) }
+
+        assertEquals(old, runs.observeLocalResult(origin, old.runId).first())
+        assertEquals(new, runs.observeLocalResult(origin, new.runId).first())
+        assertNull(runs.observeLocalResult(other, old.runId).first())
+        assertNull(runs.observeLocalResult(origin, pending.runId).first())
+        assertNull(runs.observeLocalResult(origin, remote.runId).first())
+        assertNull(runs.observeLocalResult(foreign, "foreign-result").first())
+        assertEquals(MuseNotificationTarget.RoutineWorkflowResult(origin, old.runId), routineWorkflowNotificationTarget(old))
+        assertEquals(MuseNotificationTarget.Session(origin), routineWorkflowNotificationTarget(remote))
+
+        db.sessionDao().softDelete(origin, clock + 2)
+        assertNull(runs.observeLocalResult(origin, old.runId).first())
+    }
+
+    @Test
+    fun portableWorkflowHistoryOmitsPendingDeliveryAndRemoteAuthorization() {
+        val run = completedWorkflow("export-run", "session-a").copy(
+            noticeDueAt = clock, noticeAttempts = 2, remoteOwner = "fixture-connection",
+            remoteScope = "fixture-scope", remoteGrant = "fixture-grant",
+        )
+        val serializer = RoutineWorkflowRun.serializer()
+        val restored = AppJson.decodeFromString(serializer, AppJson.encodeToString(serializer, run))
+        assertEquals(run.previousResult, restored.previousResult)
+        assertEquals(run.planJson, restored.planJson)
+        assertFalse(restored.summaryPending)
+        assertEquals(0L, restored.noticeDueAt)
+        assertEquals(0, restored.noticeAttempts)
+        assertEquals(null, restored.remoteAccess)
+    }
+
+    private fun completedWorkflow(runId: String, sessionId: String) = RoutineWorkflowRun(
+        runId = runId, routineId = "routine-a", botId = "bot-a", originSessionId = sessionId,
+        planJson = RoutineWorkflowPlan("Fixture workflow", "Fixture goal", listOf("Read", "Compare"), "", "").encode(),
+        firstTaskId = "first-task", currentTaskId = "last-task", stepIndex = 1, skippedSteps = 0, interventionsJson = "[]",
+        previousResult = "Reviewed output", status = RoutineWorkflowStatus.SUCCEEDED, pauseRequested = false,
+        runAt = clock, scheduledAt = null, createdAt = clock, updatedAt = clock, summaryPending = true,
+    )
+
+    private fun workflowDelivery(
+        enabled: suspend () -> Boolean,
+        policy: suspend () -> String = { "always" },
+        post: (RoutineWorkflowRun) -> QueuedNotificationDelivery.PostResult,
+    ) = RoutineWorkflowDelivery(
+        db = db, publication = service, enabled = enabled,
+        notifications = RoutineWorkflowDelivery.Notifications(policy, { it != "never" }, { run, _ -> post(run) }),
+        text = { run, plan -> "${plan.title}\n${run.previousResult}" },
+        now = { clock },
+    )
 
     @Test
     fun `publishing a single text item commits outbox and message together`() = runTest {

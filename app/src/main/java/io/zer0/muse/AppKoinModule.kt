@@ -5,6 +5,8 @@ import io.zer0.ai.aiModule
 import io.zer0.memory.llm.MemoryLlmClient
 import io.zer0.memory.memoryModule
 import io.zer0.muse.data.MemoryLlmClientImpl
+import io.zer0.muse.data.media.MediaGenerationRoute
+import io.zer0.muse.data.media.resolveImageToolDefaults
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.audit.AuditLogger
@@ -283,7 +285,7 @@ val appModule = module {
     single { io.zer0.muse.worldbook.WorldBookRepository(get()) } // P1-2: Worldbook 动态世界书
     single { QuickMessageRepository(get()) } // Phase 8.5
     single { PromptInjectionRepository(get(), androidContext()) } // Phase 8.5
-    single { io.zer0.muse.data.skill.SkillRepository(get()) } // Phase 8.8
+    single { io.zer0.muse.data.skill.SkillRepository(get(), get<MuseDb>().scopedSkillDao()) }
     single {
         io.zer0.muse.data.session.FolderRepository(get(), get(), get(), androidContext())
     } // Phase 9.1 (M13) +MuseDb: deleteFolder 事务(M-SESS8)
@@ -335,7 +337,11 @@ val appModule = module {
     // v0.23: 定时任务执行器(后台轮询,每 60s 检查到期任务并执行:调 AI + 写会话 + 通知)
     // H-SC1: executionDao 已移除 — 执行历史+next_run_at 通过 ScheduledTaskDao.@Transaction 原子写入
     // 真正执行改为注入 ChatService / SessionRepository / AssistantRepository(同 ProactiveMessageRunner)
-    single { io.zer0.muse.schedule.ScheduledTaskRunner(get(), get(), get(), get(), androidContext(), get(), get(), get(), get()) }
+    single {
+        io.zer0.muse.schedule.ScheduledTaskRunner(
+            get(), get(), get(), get(), androidContext(), get(), get(), get(), get(), get(), toolConfigStore = get(),
+        )
+    }
 
     // 主动消息调度(陪伴助手定时主动给用户发消息 + 弹通知)
     // ── v2.6.9 重建：牵挂账本模型 ──
@@ -674,6 +680,10 @@ val appModule = module {
     // 仓储是唯一写入口：状态转移、事件生成、审批 CAS 全在这里。
     single {
         val database = get<io.zer0.muse.data.session.MuseDb>()
+        val settings = get<io.zer0.muse.data.SettingsRepository>()
+        val connections = io.zer0.muse.web.a2a.A2aConnectionStore.forApplication(androidContext())
+        val channels = get<io.zer0.muse.channel.ChannelManager>()
+        val channelWorkflows = get<io.zer0.muse.channel.ChannelWorkflowTickets>()
         io.zer0.muse.data.agentbot.AgentBotRepository(
             daos = io.zer0.muse.data.agentbot.AgentBotRepositoryDaos(
                 task = database.botTaskDao(),
@@ -687,7 +697,19 @@ val appModule = module {
                 card = database.botMessageCardDao(),
                 routine = database.botRoutineDao(),
             ),
-            runtime = io.zer0.muse.data.agentbot.AgentBotRepositoryRuntime(database = database),
+            runtime = io.zer0.muse.data.agentbot.AgentBotRepositoryRuntime(
+                database = database,
+                isRemoteRoutineAllowed = { access ->
+                    if (access.owner == io.zer0.muse.channel.CHANNEL_WORKFLOW_OWNER) {
+                        channels.refresh()
+                        channelWorkflows.authorizes(access, channels.channels.value)
+                    } else {
+                        val config = settings.webServerConfigFlow.first()
+                        config.enabled && io.zer0.muse.web.a2a.a2aIdentityDigest(config.jwtSecret) == access.signingScope &&
+                            connections.getActive(access.owner, access.signingScope)?.workflowRunGrant == access.grant
+                    }
+                },
+            ),
         )
     }
 
@@ -770,6 +792,7 @@ val appModule = module {
             repository = get(),
             scheduler = get(),
             scheduledTaskDao = get<io.zer0.muse.data.session.MuseDb>().scheduledTaskDao(),
+            teachAppVersions = io.zer0.muse.data.agentbot.TeachAppVersionReader.installed(androidContext()),
         )
     }
 
@@ -799,10 +822,12 @@ val appModule = module {
             ),
             githubScheduleEnabled = { settings.scheduleWorkEnabledFlow.first() },
             publishGitHubChange = publish@{ watcher, deliveryKey, text ->
-                val binding = bots.getBinding(watcher.botId) ?: return@publish false
-                val session = sessions.getSessionById(watcher.originSessionId) ?: return@publish false
-                if (!binding.enabled || session.deletedAt != null || !session.isAgentSession || session.assistantId != binding.assistantId) {
-                    return@publish false
+                val binding = bots.getBinding(watcher.botId)
+                val session = sessions.getSessionById(watcher.originSessionId)
+                if (binding == null || !binding.enabled || session == null || session.deletedAt != null ||
+                    !session.isAgentSession || session.assistantId != binding.assistantId
+                ) {
+                    return@publish io.zer0.muse.data.agentbot.GitHubChangePublication.OUT_OF_SCOPE
                 }
                 val result = publication.publishIdempotent(
                     publicationKey = "github-pr:${watcher.botId}:${watcher.originSessionId}:${watcher.watcherId}:$deliveryKey",
@@ -813,7 +838,7 @@ val appModule = module {
                     content = io.zer0.muse.data.agentbot.PublicationService.PublishedContent(text = text),
                 )
                 check(result.allCommitted) { "GitHub PR change has not been delivered" }
-                result.created
+                io.zer0.muse.data.agentbot.GitHubChangePublication.COMMITTED
             },
         ).also { it.start(get<CoroutineScope>()) }
     }
@@ -917,8 +942,7 @@ val appModule = module {
             workspaceManager = get(),
         )
     }
-    // 关闭再启用中枢时的对账（V22）。不是重启对账 —— 语义不同：
-    // 关掉期间没人跑，所以 RUNNING 的 run 一定是死租约。
+    // 初始化审批与状态汇总，避免重复处理调度器持有的运行。
     single {
         io.zer0.muse.data.agentbot.AgentBotModeReconciler(
             repository = get(),
@@ -1012,12 +1036,17 @@ val appModule = module {
     }
     // 后台收件箱消费者：页面不可见时也把结果发出去，并在后台时补一条通知。
     single {
+        io.zer0.muse.data.agentbot.RoutineWorkflowDelivery.forApp(androidContext(), get(), get(), get())
+    }
+    single {
         io.zer0.muse.data.agentbot.AgentBotBackgroundDriver(
             context = androidContext(),
             repository = get(),
             inbox = get(),
             results = get(),
             settings = get(),
+            workflowDelivery = get(),
+            channelWorkflowNotices = get(),
         )
     }
     // 云端电脑事件桥接器：消费重连、上线消卡与离机 outbox 结果。
@@ -1069,6 +1098,7 @@ val appModule = module {
                     approvalService = get(),
                     progressBus = get(),
                     annotationService = get(),
+                    deviceWorkflowRecovery = get(),
                 ),
                 models = io.zer0.muse.data.agentbot.BotTaskSchedulerDependencies.Models(
                     modelRouter = get(),
@@ -1076,6 +1106,7 @@ val appModule = module {
                     settings = get(),
                     assistantRepository = get(),
                     toolConfigStore = get(),
+                    skillRepository = get(),
                 ),
             ),
         )
@@ -1105,10 +1136,10 @@ val appModule = module {
 
     // P2-7: 工作区目录管理器(根目录 /data/data/io.zer0.muse/files/workspace/,
     // 提供路径安全校验的 listDir/readFile/writeFile/delete/mkdir/move/copy)
-    single { io.zer0.muse.workspace.WorkspaceManager(androidContext()) }
+    single { io.zer0.muse.workspace.WorkspaceManager(androidContext(), get<io.zer0.muse.data.artifact.ArtifactRepository>()) }
     // P2-7: 工作区工具注册器(把 workspace_list/read/write/delete/mkdir/move 注册到 ToolRegistry)
     // 依赖 ToolRegistry + WorkspaceManager,init 块自动完成注册
-    single { io.zer0.muse.tools.WorkspaceToolsRegistrar(get(), get()) }
+    single { io.zer0.muse.tools.WorkspaceToolsRegistrar(get(), get(), get()) }
     // v1.0.47 P2: 文件与链接工具注册器(read_file/create_download/parse_link)
     single {
         io.zer0.muse.tools.FileToolsRegistrar(
@@ -1243,6 +1274,7 @@ val appModule = module {
             },
             voiceMessageStore = get<io.zer0.muse.ui.speech.VoiceMessageStore>(),
             mediaGenerationManager = get<io.zer0.muse.data.media.MediaGenerationManager>(),
+            workspace = get(),
         )
     }
     // P2-23: 媒体生成工具注册器(init 块自动注册到 ToolRegistry)。
@@ -1373,18 +1405,10 @@ val appModule = module {
             get(),
             get(),
             {
-                get<io.zer0.muse.data.SettingsRepository>().imageGenConfigFlow.first().let { cfg ->
-                    (
-                        if (cfg.providerId.isBlank()) {
-                            null
-                        } else {
-                            runCatching {
-                                kotlinx.coroutines.runBlocking {
-                                    get<io.zer0.muse.data.SettingsRepository>().getProviderById(cfg.providerId)
-                                }
-                            }.getOrNull()
-                        }
-                        ) to cfg.modelId
+                val settings = get<io.zer0.muse.data.SettingsRepository>()
+                when (val route = settings.resolveImageToolDefaults()) {
+                    is MediaGenerationRoute.Ready -> route.provider to route.modelId
+                    is MediaGenerationRoute.Unavailable -> error(androidContext().getString(route.issue.messageRes))
                 }
             },
             get(),
@@ -1490,14 +1514,10 @@ val appModule = module {
             imageService = get(),
             imageDrawConfigProvider = suspend {
                 val settings = get<io.zer0.muse.data.SettingsRepository>()
-                val cfg = settings.imageGenConfigFlow.first()
-                val provider = if (cfg.providerId.isNotBlank()) {
-                    kotlin.runCatching { settings.getProviderById(cfg.providerId) }.getOrNull()
-                } else {
-                    null
+                when (val route = settings.resolveImageToolDefaults()) {
+                    is MediaGenerationRoute.Ready -> route.provider to route.modelId
+                    is MediaGenerationRoute.Unavailable -> error(androidContext().getString(route.issue.messageRes))
                 }
-                val modelId = if (provider != null && cfg.modelId.isNotBlank()) cfg.modelId else null
-                provider to modelId
             },
             multiAgentConfigProvider = { get<io.zer0.muse.data.SettingsRepository>().multiAgentConfigCache },
             llmAggregator = get(),
@@ -1588,6 +1608,7 @@ val appModule = module {
             resultCipher = io.zer0.muse.data.SecureKeyStore,
         )
     }
+    single { io.zer0.muse.automation.tools.DeviceWorkflowRecovery(get()) }
     // v1.202: 异步委派任务结果回灌(非阻塞委派核心基础设施,主 agent 立即返回 taskId)
     single { io.zer0.muse.tools.DeferredResultStore() }
 

@@ -119,6 +119,115 @@ internal object MigrationsB {
         }
     }
 
+    val MIGRATION_142_143 = object : Migration(142, 143) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE skills ADD COLUMN teach_profile TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE skills ADD COLUMN owner_assistant_id TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE skills ADD COLUMN owner_space_id TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE skills ADD COLUMN source_session_id TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE skills ADD COLUMN source_message_id TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE scheduled_task_executions ADD COLUMN notice_title TEXT")
+            db.execSQL("ALTER TABLE scheduled_task_executions ADD COLUMN notice_due_at INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE scheduled_task_executions ADD COLUMN notice_attempts INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE scheduled_task_executions ADD COLUMN battery_baseline INTEGER")
+            db.execSQL("ALTER TABLE scheduled_task_executions ADD COLUMN result_assistant_id TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE scheduled_task_executions ADD COLUMN result_session_id TEXT NOT NULL DEFAULT ''")
+            db.execSQL("CREATE INDEX index_scheduled_task_executions_notice_due_at ON scheduled_task_executions(notice_due_at)")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN external_a2a_session INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE bot_task_runs ADD COLUMN model_responses INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE bot_task_runs ADD COLUMN model_reported_responses INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE bot_task_runs ADD COLUMN model_input_tokens INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE bot_task_runs ADD COLUMN model_output_tokens INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE bot_task_runs ADD COLUMN device_workflow_id TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE bot_routines ADD COLUMN run_step_by_step INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE bot_routines ADD COLUMN owner_space_id TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE bot_tasks ADD COLUMN scoped_skill_space_id TEXT NOT NULL DEFAULT ''")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS bot_routine_workflow_runs (
+                    runId TEXT NOT NULL PRIMARY KEY,
+                    routineId TEXT NOT NULL,
+                    botId TEXT NOT NULL,
+                    originSessionId TEXT NOT NULL,
+                    planJson TEXT NOT NULL,
+                    firstTaskId TEXT NOT NULL,
+                    currentTaskId TEXT NOT NULL,
+                    stepIndex INTEGER NOT NULL,
+                    skippedSteps INTEGER NOT NULL,
+                    interventionsJson TEXT NOT NULL,
+                    previousResult TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    pauseRequested INTEGER NOT NULL,
+                    runAt INTEGER NOT NULL,
+                    scheduledAt INTEGER,
+                    createdAt INTEGER NOT NULL,
+                    updatedAt INTEGER NOT NULL,
+                    summary_pending INTEGER NOT NULL DEFAULT 0,
+                    notice_due_at INTEGER NOT NULL DEFAULT 0,
+                    notice_attempts INTEGER NOT NULL DEFAULT 0,
+                    remote_owner TEXT NOT NULL DEFAULT '',
+                    remote_scope TEXT NOT NULL DEFAULT '',
+                    remote_grant TEXT NOT NULL DEFAULT ''
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_bot_routine_workflow_runs_botId_originSessionId_routineId_createdAt " +
+                    "ON bot_routine_workflow_runs(botId, originSessionId, routineId, createdAt)",
+            )
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS index_bot_routine_workflow_runs_routineId_scheduledAt " +
+                    "ON bot_routine_workflow_runs(routineId, scheduledAt)",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_bot_routine_workflow_runs_status_updatedAt " +
+                    "ON bot_routine_workflow_runs(status, updatedAt)",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_bot_routine_workflow_runs_summary_pending_updatedAt " +
+                    "ON bot_routine_workflow_runs(summary_pending, updatedAt)",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_bot_routine_workflow_runs_notice_due_at " +
+                    "ON bot_routine_workflow_runs(notice_due_at)",
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS a2a_task_receipts (
+                    owner_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    request_hash TEXT NOT NULL,
+                    worker_id TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    task_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    context_id TEXT,
+                    PRIMARY KEY(owner_id, task_id)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_a2a_task_receipts_updated_at ON a2a_task_receipts(updated_at)")
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS index_a2a_task_receipts_owner_id_updated_at_task_id " +
+                    "ON a2a_task_receipts(owner_id, updated_at, task_id)",
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS a2a_context_bindings (
+                    owner_id TEXT NOT NULL,
+                    context_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    touched_at INTEGER NOT NULL,
+                    PRIMARY KEY(owner_id, context_id),
+                    FOREIGN KEY(session_id) REFERENCES sessions(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_a2a_context_bindings_session_id ON a2a_context_bindings(session_id)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_a2a_context_bindings_touched_at ON a2a_context_bindings(touched_at)")
+        }
+    }
+
     /**
      * Linux 轻量云电脑节点表。
      *

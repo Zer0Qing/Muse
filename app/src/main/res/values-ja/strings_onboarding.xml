@@ -64,4 +64,7 @@
     <string name="onboarding_button_open_home">ホームを開く</string>
     <string name="onboarding_button_finish">話してみましょう</string>
     <string name="onboarding_step_progress">%1$d / %2$d ステップ</string>
+    <string name="onboarding_progress_load_failed">設定の進行状況を読み込めませんでした。もう一度お試しください。</string>
+    <string name="onboarding_progress_save_failed">このステップを保存できませんでした。もう一度お試しください。</string>
+    <string name="onboarding_provider_keep_model">確認済みのモデルを使う</string>
 </resources>

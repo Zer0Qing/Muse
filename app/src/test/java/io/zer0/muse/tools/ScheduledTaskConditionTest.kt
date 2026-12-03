@@ -1,6 +1,7 @@
 package io.zer0.muse.tools
 
 import io.zer0.muse.data.schedule.AutomationConfig
+import io.zer0.muse.data.schedule.AutomationConfig.batteryChangeThreshold
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -97,6 +98,19 @@ class ScheduledTaskConditionTest {
         assertNull(build(AutomationConfig.Condition.BATTERY_LEVEL))
         assertNull(build(AutomationConfig.Condition.BATTERY_LEVEL, params(minLevel = "0")))
         assertNull(build(AutomationConfig.Condition.BATTERY_LEVEL, params(minLevel = "101")))
+    }
+
+    @Test
+    fun `battery change carries required percentage points into the runner`() {
+        val type = AutomationConfig.Condition.BATTERY_CHANGE
+        fun buildChange(points: String?) = build(type, ScheduledTaskToolsImpl.Companion.ConditionParams(changePoints = points))
+
+        listOf("1", "12", "100").forEach { value ->
+            val decoded = decode(requireNotNull(buildChange(value)))
+            assertEquals(type, decoded.type)
+            assertEquals(value.toInt(), decoded.batteryChangeThreshold())
+        }
+        listOf(null, "0", "-1", "101", "1.5", "").forEach { assertNull(buildChange(it)) }
     }
 
     @Test

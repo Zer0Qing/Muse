@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_history_title">Execution history</string>
+    <string name="agent_history_search">Search history</string>
+    <string name="agent_history_no_matches">No matching entries</string>
+    <string name="agent_history_show_earlier">Show earlier entries</string>
+    <string name="agent_history_outputs">Workspace outputs</string>
+    <string name="agent_history_file_current">Current workspace file</string>
+    <string name="agent_history_generated_file_pending">Open this file in the workspace once it’s approved.</string>
+    <string name="agent_history_preview_video">Play video</string>
+    <string name="agent_history_candidate_unavailable">Could not open the file for review. Refresh the task and try again.</string>
+    <string name="agent_history_read_failed">Couldn’t load the execution history. Reopen the task to try again.</string>
+    <string name="agent_history_output_unavailable">Couldn’t preview the output. The file may have moved or folder access may have been removed.</string>
+    <string name="agent_history_planned">Task added to the plan</string>
+    <string name="agent_history_instructions_updated">Task instructions updated</string>
+    <string name="agent_history_run_started">Run %1$d started</string>
+    <string name="agent_history_run_finished">Run %1$d: %2$s</string>
+    <string name="agent_history_run_execution_ended">Execution ended</string>
+    <string name="agent_history_step">Run %1$d · Step %2$d</string>
+    <string name="agent_history_review">Result review: %1$s</string>
+    <string name="agent_history_usage">%1$d input tokens, %2$d output tokens</string>
+    <string name="agent_history_usage_coverage">%1$d of %2$d model responses reported usage</string>
+    <string name="agent_history_approval_requested">Approval requested</string>
+    <string name="agent_history_approved">Approved</string>
+    <string name="agent_history_denied">Declined</string>
+    <string name="agent_history_approval_expired">Approval expired</string>
+    <string name="agent_history_approval_invalidated">Approval invalidated</string>
+    <string name="agent_history_approval_cancelled">Approval canceled</string>
+    <string name="agent_history_source_workspace">Workspace</string>
+    <string name="agent_history_source_knowledge">Knowledge base</string>
+    <string name="agent_history_source_memory">Memory</string>
+    <string name="agent_history_source_web">Web sources</string>
+    <string name="agent_history_source_phone">Phone screen</string>
+    <string name="agent_history_source_mcp">MCP service</string>
+    <string name="agent_history_source_tool">Tool</string>
+</resources>

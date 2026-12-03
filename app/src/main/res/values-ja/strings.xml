@@ -72,7 +72,19 @@
 <!-- 前端修复 (i18n-6): stop button a11y label on voice message bar -->
 <string name="voice_stop_recording">Stop recording</string>
     <string name="voice_conversation_cd_idle">タップして会話を開始</string>
-    <string name="voice_conversation_cd_listening">録音中、タップで中断</string>
+    <string name="voice_conversation_open">音声会話</string>
+    <string name="voice_conversation_recognition_local">文字起こしはこの端末で行います</string>
+    <string name="voice_conversation_recognition_cloud">音声は選択したオンライン認識サービスに送信されます</string>
+    <string name="voice_conversation_recognition_setup">音声設定で端末内またはオンライン認識を選んでください</string>
+    <string name="voice_conversation_transcript">文字起こし</string>
+    <string name="voice_conversation_record_more">録音を続ける</string>
+    <string name="voice_conversation_finishing">文字起こしを完了しています…</string>
+    <string name="voice_conversation_send_failed">送信できませんでした。もう一度お試しください。</string>
+    <string name="voice_conversation_reply_failed">返信を受信できませんでした。チャットを確認してください。</string>
+    <string name="voice_conversation_playback_failed">読み上げられませんでした。チャットで返信を確認してください。</string>
+    <string name="voice_conversation_idle_tap_hint">文字起こしを確認して送信すると、返信が読み上げられます。</string>
+    <string name="voice_conversation_listening_finish_hint">話し終わったらタップして文字起こしを確認します。</string>
+    <string name="voice_conversation_cd_listening">録音中。タップして終了します。</string>
     <string name="voice_conversation_cd_thinking">AI思考中、タップで中断</string>
     <string name="voice_conversation_cd_speaking">読み上げ中、タップで中断</string>
 

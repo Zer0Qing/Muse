@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.common.state
 
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -128,6 +129,7 @@ fun MuseProgressBar(
     val fraction = progress.coerceIn(0f, 1f)
     Canvas(
         modifier = modifier
+            .progressSemantics(fraction)
             .fillMaxWidth()
             .height(height),
     ) {
@@ -171,6 +173,7 @@ fun MuseIndeterminateProgressBar(
     }
     Canvas(
         modifier = modifier
+            .progressSemantics()
             .fillMaxWidth()
             .height(height),
     ) {

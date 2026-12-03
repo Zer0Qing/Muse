@@ -19,7 +19,7 @@ import java.util.Locale
  *
  * 局限:
  *  - 依赖系统/Google 应用的语音识别服务(国产 ROM 可能缺失)
- *  - 在线识别(网络依赖)
+ *  - 音频处理位置由系统识别服务决定
  *  - 一次识别一段(不适合连续听写)
  *
  * 返回值: 识别到的文本(取第一条候选),null 表示无结果或被取消。
@@ -49,6 +49,13 @@ object SpeechInput {
     fun parseResult(resultCode: Int, data: Bundle?): String? {
         if (resultCode != android.app.Activity.RESULT_OK) return null
         val list = data?.getStringArrayList(RecognizerIntent.EXTRA_RESULTS) ?: return null
-        return list.firstOrNull()?.takeIf { it.isNotBlank() }
+        return list.firstOrNull { it.isNotBlank() }?.trim()
+    }
+
+    internal fun appendSegment(draft: String, spoken: String): String {
+        val segment = spoken.trim()
+        if (segment.isEmpty()) return draft
+        val base = draft.trimEnd()
+        return if (base.isEmpty()) segment else "$base $segment"
     }
 }

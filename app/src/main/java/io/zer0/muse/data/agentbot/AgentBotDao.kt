@@ -26,11 +26,20 @@ interface BotTaskDao {
     @Query("SELECT * FROM bot_tasks WHERE taskId = :taskId LIMIT 1")
     suspend fun getById(taskId: String): BotTaskEntity?
 
+    @Query("SELECT * FROM bot_tasks WHERE taskId = :taskId LIMIT 1")
+    fun observeById(taskId: String): Flow<BotTaskEntity?>
+
     @Query("SELECT * FROM bot_tasks WHERE botId = :botId ORDER BY updatedAt DESC")
     suspend fun listByBot(botId: String): List<BotTaskEntity>
 
     @Query("SELECT * FROM bot_tasks WHERE originSessionId = :sessionId")
     suspend fun listByOriginSession(sessionId: String): List<BotTaskEntity>
+
+    @Query(
+        "SELECT * FROM bot_tasks WHERE originSessionId = :sessionId AND (botId = :botId OR :includeDelegated = 1) " +
+            "ORDER BY updatedAt DESC, taskId LIMIT :limit",
+    )
+    suspend fun listRecentConversationTasks(sessionId: String, botId: String, includeDelegated: Boolean, limit: Int): List<BotTaskEntity>
 
     @Query(
         "SELECT * FROM bot_tasks WHERE botId IN " +
@@ -44,6 +53,9 @@ interface BotTaskDao {
     @Query("SELECT * FROM bot_tasks WHERE status = 'RUNNING'")
     suspend fun listRunningTasks(): List<BotTaskEntity>
 
+    @Query("SELECT * FROM bot_tasks WHERE status = 'CANCEL_REQUESTED'")
+    suspend fun listCancellingTasks(): List<BotTaskEntity>
+
     /**
      * 页面投影用：只观察当前 assistant 与 canonical 会话的任务。
      *
@@ -52,6 +64,19 @@ interface BotTaskDao {
      */
     @Query("SELECT * FROM bot_tasks WHERE botId = :botId AND originSessionId = :sessionId ORDER BY updatedAt DESC")
     fun observeByScope(botId: String, sessionId: String): Flow<List<BotTaskEntity>>
+
+    @Query(
+        "SELECT * FROM bot_tasks WHERE botId = :botId AND originSessionId = :sessionId " +
+            "AND substr(requestMessageId, 1, length(:routinePrefix)) = :routinePrefix " +
+            "ORDER BY createdAt DESC, taskId DESC LIMIT 20",
+    )
+    fun observeRoutineRuns(botId: String, sessionId: String, routinePrefix: String): Flow<List<BotTaskEntity>>
+
+    @Query(
+        "SELECT * FROM bot_tasks WHERE botId = :botId AND originSessionId = :sessionId AND status = 'SUCCEEDED' " +
+            "AND substr(requestMessageId, 1, length(:prefix)) = :prefix ORDER BY createdAt, taskId",
+    )
+    suspend fun listSucceededRoutineWorkflowSteps(botId: String, sessionId: String, prefix: String): List<BotTaskEntity>
 
     @Query("SELECT * FROM bot_tasks WHERE botId = :botId AND status IN (:statuses) ORDER BY priority DESC, createdAt ASC")
     fun observeByStatuses(botId: String, statuses: List<String>): Flow<List<BotTaskEntity>>
@@ -106,6 +131,27 @@ interface TaskRunDao {
 
     @Query("SELECT * FROM bot_task_runs WHERE taskId = :taskId ORDER BY attempt DESC")
     suspend fun listByTask(taskId: String): List<TaskRunEntity>
+
+    @Query("SELECT * FROM bot_task_runs WHERE taskId = :taskId ORDER BY attempt DESC LIMIT 1")
+    suspend fun latestByTask(taskId: String): TaskRunEntity?
+
+    @Query("SELECT * FROM bot_task_runs WHERE taskId = :taskId AND attempt = :attempt LIMIT 1")
+    suspend fun getByTaskAndAttempt(taskId: String, attempt: Int): TaskRunEntity?
+
+    @Query(
+        "UPDATE bot_task_runs SET model_responses = :responses, model_reported_responses = :reportedResponses, " +
+            "model_input_tokens = :inputTokens, model_output_tokens = :outputTokens " +
+            "WHERE runId = :runId AND taskId = :taskId AND taskRevision = :revision AND model_responses < :responses",
+    )
+    suspend fun recordModelUsage(
+        runId: String,
+        taskId: String,
+        revision: Int,
+        responses: Int,
+        reportedResponses: Int,
+        inputTokens: Long,
+        outputTokens: Long,
+    ): Int
 
     @Query("SELECT * FROM bot_task_runs WHERE status = 'RUNNING'")
     suspend fun listRunning(): List<TaskRunEntity>
@@ -206,6 +252,12 @@ interface BotEventDao {
     )
     suspend fun latestOfKind(taskId: String, runId: String, kind: String): BotEventEntity?
 
+    @Query(
+        "SELECT * FROM bot_events WHERE taskId = :taskId AND botId = :botId AND originSessionId = :sessionId " +
+            "AND kind IN ('ReviewReady', 'TaskSteered', 'TaskUserDecision') ORDER BY sequence ASC",
+    )
+    suspend fun listHistoryEvents(taskId: String, botId: String, sessionId: String): List<BotEventEntity>
+
     /** 未消费事件，按序号升序 —— 顺序对"先接单后汇报"是语义要求。 */
     @Query("SELECT * FROM bot_events WHERE botId = :botId AND consumedAt = 0 ORDER BY sequence ASC LIMIT :limit")
     suspend fun pending(botId: String, limit: Int): List<BotEventEntity>
@@ -255,10 +307,12 @@ interface BotEventDao {
      * 仍 PENDING 的候选从页面上消失（文件还在磁盘上，用户却再也看不到）。
      * 这些行由 [consumedStagedBefore] + [deleteByIds] 在候选文件消失后收走。
      * 非终态任务的用户决定也保留：重跑会从账本恢复这条指令。
+     * 任务仍在时保留审核事实，历史结果与工作区入口依赖这些记录。
      */
     @Query(
         "DELETE FROM bot_events WHERE consumedAt > 0 AND consumedAt < :cutoff " +
             "AND kind != 'ComputeExecOwner' " +
+            "AND (kind != 'ReviewReady' OR NOT EXISTS (SELECT 1 FROM bot_tasks WHERE bot_tasks.taskId = bot_events.taskId)) " +
             "AND ((kind != 'TaskUserDecision' AND payloadRef NOT LIKE '%[staged=%') " +
             "OR (kind = 'TaskUserDecision' AND NOT EXISTS (SELECT 1 FROM bot_tasks " +
             "WHERE bot_tasks.taskId = bot_events.taskId " +
@@ -274,7 +328,8 @@ interface BotEventDao {
      */
     @Query(
         "SELECT * FROM bot_events WHERE consumedAt > 0 AND consumedAt < :cutoff " +
-            "AND kind != 'TaskUserDecision' AND payloadRef LIKE '%[staged=%'",
+            "AND kind != 'TaskUserDecision' AND payloadRef LIKE '%[staged=%' " +
+            "AND (kind != 'ReviewReady' OR NOT EXISTS (SELECT 1 FROM bot_tasks WHERE bot_tasks.taskId = bot_events.taskId))",
     )
     suspend fun consumedStagedBefore(cutoff: Long): List<BotEventEntity>
 
